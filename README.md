@@ -40,7 +40,7 @@
 
 ## App screens
 
-Elephanto v1.150.0 screenshots in Light and Dark appearance, shown with example data. See also the [official app gallery](https://www.elephantoapp.com/inside-the-app).
+**Elephanto v1.150.0 screenshots** in Light and Dark appearance, shown with example data. See also the [official app gallery](https://www.elephantoapp.com/inside-the-app).
 
 ### Dashboard — every Elephanto, in view
 

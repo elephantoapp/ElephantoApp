@@ -267,4 +267,4 @@ Open proposed changes as pull requests against `Elephanto_Main`. Keep changes fo
 
 ## License
 
-ElephantoApp is proprietary. Copyright (c) 2026 Elephantoapp.com. Authorized users may modify the code privately and propose improvements under [LICENSE](LICENSE). Accepted copyrightable contributions require a separate signed copyright assignment; see [CONTRIBUTING.md](CONTRIBUTING.md). Distributed builds use the separate [End User License Agreement (EULA)](https://www.elephantoapp.com/eula.html). All rights reserved.
+ElephantoApp is proprietary. Copyright (c) 2026 Elephantoapp.com. Authorized users may modify the code privately and propose improvements under [LICENSE](LICENSE). Accepted copyrightable contributions require a separate signed copyright assignment; see [CONTRIBUTING.md](CONTRIBUTING.md). Distributed builds use the separate [End User License Agreement (EULA)](https://www.elephantoapp.com/eula). All rights reserved.

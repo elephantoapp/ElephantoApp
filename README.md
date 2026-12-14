@@ -1,8 +1,16 @@
-<p align="center"><img src="https://www.elephantoapp.com/elephanto-icon.png" width="144" height="144" alt="Elephanto app icon"></p>
+<p align="center"><img src="docs/media/brand/elephanto-icon-large.png" width="180" height="180" alt="Elephanto app icon"></p>
 
-# Elephanto for macOS
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/elephanto-wordmark-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/brand/elephanto-wordmark-light.png">
+    <img src="docs/media/brand/elephanto-wordmark-fallback.png" width="760" height="90" alt="ElephantoApp — Back up what matters. Across your external drives.">
+  </picture>
+</p>
 
-<p align="center"><a href="https://www.elephantoapp.com/">Elephanto Website</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest GitHub Release</a> · <strong><a href="https://www.elephantoapp.com/api/download">Download for Mac</a></strong> · <a href="https://www.elephantoapp.com/release-notes">Release Notes</a></p>
+<p align="center"><a href="https://www.elephantoapp.com/">Elephanto Website</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest GitHub Release</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases">GitHub Release History</a> · <strong><a href="https://www.elephantoapp.com/api/download">Download for Mac</a></strong> · <a href="https://www.elephantoapp.com/release-notes">Release Notes</a></p>
+
+<p align="center"><a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Stable release</a> · <a href="LICENSE">Proprietary license</a> · <a href="https://github.com/elephantoapp/ElephantoApp/stargazers">GitHub stars</a></p>
 
 <p align="center"><strong>Keep what matters. Make room for more.</strong></p>
 
@@ -24,115 +32,125 @@
 
 ## App screens
 
-Screenshots from the [official app gallery](https://www.elephantoapp.com/inside-the-app), shown with example data in Light and Dark appearance.
+Elephanto v1.150.0 screenshots in Light and Dark appearance, shown with example data. See also the [official app gallery](https://www.elephantoapp.com/inside-the-app).
 
 ### Dashboard — every Elephanto, in view
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/dashboard-settled-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/dashboard-settled.png" alt="Dashboard — every Elephanto, in view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/dashboard-settled-dark.png">
+  <img src="docs/media/v1.150.0/dashboard-settled.png" alt="Dashboard — every Elephanto, in view">
 </picture>
 
 ### Storage Explorer — see where your space goes
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/storage-explorer-results-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/storage-explorer-results.png" alt="Storage Explorer — see where your space goes">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/storage-explorer-results-dark.png">
+  <img src="docs/media/v1.150.0/storage-explorer-results.png" alt="Storage Explorer — see where your space goes">
 </picture>
 
 ### Duplicates — review file names, locations and sizes
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/duplicates-list-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/duplicates-list.png" alt="Duplicates in list view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/duplicates-list-dark.png">
+  <img src="docs/media/v1.150.0/duplicates-list.png" alt="Duplicates in list view">
 </picture>
 
 ### Duplicates — compare copies side by side
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/duplicates-thumbnails-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/duplicates-thumbnails.png" alt="Duplicates in thumbnails view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/duplicates-thumbnails-dark.png">
+  <img src="docs/media/v1.150.0/duplicates-thumbnails.png" alt="Duplicates in thumbnails view">
 </picture>
 
 ### Cache Review — less clutter, more room
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/cache-review-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/cache-review.png" alt="Cache Review — less clutter, more room">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/cache-review-dark.png">
+  <img src="docs/media/v1.150.0/cache-review.png" alt="Cache Review — less clutter, more room">
 </picture>
 
 ### Elephanto Plan
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/elephanto-plan-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/elephanto-plan.png" alt="Elephanto Plan">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/elephanto-plan-dark.png">
+  <img src="docs/media/v1.150.0/elephanto-plan.png" alt="Elephanto Plan">
 </picture>
 
 ### History
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/history-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/history.png" alt="History">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/history-dark.png">
+  <img src="docs/media/v1.150.0/history.png" alt="History">
 </picture>
 
 ### Restore
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/restore-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/restore.png" alt="Restore">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/restore-dark.png">
+  <img src="docs/media/v1.150.0/restore.png" alt="Restore">
 </picture>
 
 ### Preferences
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/preferences-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/preferences.png" alt="Preferences">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/preferences-dark.png">
+  <img src="docs/media/v1.150.0/preferences.png" alt="Preferences">
 </picture>
 
 ### Calendar
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/calendar-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/calendar.png" alt="Calendar">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/calendar-dark.png">
+  <img src="docs/media/v1.150.0/calendar.png" alt="Calendar">
 </picture>
 
 ### Notifications
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/notifications-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/notifications.png" alt="Notifications">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/notifications-dark.png">
+  <img src="docs/media/v1.150.0/notifications.png" alt="Notifications">
 </picture>
 
+### Notification preview
+
+Open the relevant History timeline from a notification, or slide to dismiss it. [Watch in Light](https://www.elephantoapp.com/app-scroll/notification-swipe.mp4) · [Watch in Dark](https://www.elephantoapp.com/app-scroll/notification-swipe-dark.mp4)
+
 <details>
-<summary>More app screens</summary>
+<summary>More app screens and scrolling previews</summary>
 
 ### Dashboard details
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/dashboard-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/dashboard.png" alt="Dashboard details">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/dashboard-dark.png">
+  <img src="docs/media/v1.150.0/dashboard.png" alt="Dashboard details">
 </picture>
 
 ### Storage Explorer start
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/storage-explorer-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/storage-explorer.png" alt="Storage Explorer start">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/storage-explorer-dark.png">
+  <img src="docs/media/v1.150.0/storage-explorer.png" alt="Storage Explorer start">
 </picture>
 
 ### Savings for all plans
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/calendar-savings-all-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/calendar-savings-all.png" alt="Savings for all plans">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/calendar-savings-all-dark.png">
+  <img src="docs/media/v1.150.0/calendar-savings-all.png" alt="Savings for all plans">
 </picture>
 
 ### Savings for one plan
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://www.elephantoapp.com/app-screens/calendar-savings-single-dark.png">
-  <img src="https://www.elephantoapp.com/app-screens/calendar-savings-single.png" alt="Savings for one plan">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/v1.150.0/calendar-savings-single-dark.png">
+  <img src="docs/media/v1.150.0/calendar-savings-single.png" alt="Savings for one plan">
 </picture>
+
+**More scrolling previews** (recorded on an earlier version):
+
+- **Elephanto Plan:** [Light](https://www.elephantoapp.com/app-scroll/elephanto-plan.mp4) · [Dark](https://www.elephantoapp.com/app-scroll/elephanto-plan-dark.mp4)
+- **Restore:** [Light](https://www.elephantoapp.com/app-scroll/restore.mp4) · [Dark](https://www.elephantoapp.com/app-scroll/restore-dark.mp4)
+- **Preferences:** [Light](https://www.elephantoapp.com/app-scroll/preferences.mp4) · [Dark](https://www.elephantoapp.com/app-scroll/preferences-dark.mp4)
 
 </details>
 
@@ -206,12 +224,12 @@ Backup operations and Spotlight search run locally between folders mounted on th
 
 Not to get started. Elephanto can back up and scan folders macOS already lets it access. Protected locations may be skipped or shown as incomplete. Full Disk Access can make backups, Storage Explorer and Cache Review more complete in those locations; it does not start a cleanup. You still review and confirm the selected items. [Permission help](https://www.elephantoapp.com/support#full-disk-access).
 
-## Build a disposable local copy
+## Build and test
 
 If you just want to use the app, download the stable installer above. To try a code change on Apple silicon, open a shell at the repository root with Xcode and the macOS SDK installed:
 
 ```sh
-scratch="$(mktemp -d /private/tmp/ElephantoContributor.XXXXXX)"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/ElephantoContributor.XXXXXX")"
 xcodebuild -project Elephanto.xcodeproj -scheme Elephanto -configuration Release \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath "$scratch/DerivedData" \
   -jobs 1 ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build
@@ -219,11 +237,33 @@ xcodebuild -project Elephanto.xcodeproj -scheme Elephanto -configuration Release
 
 This produces an unsigned local build in a separate DerivedData directory. Test with synthetic files and disposable destinations, not live backups, credentials, or active schedules. This repository does not include the publisher’s internal QA suite or release-signing tools.
 
+For a lightweight smoke test, use an isolated macOS test account or VM. Create a plan with disposable folders, run a backup, and restore a sample file to a separate folder. Check that the original is unchanged. Don’t switch on Full Disk Access or running schedules just to test a UI change.
+
+## Packaging and test releases
+
+The official installer is signed and notarized. Get it from the [latest GitHub release](https://github.com/elephantoapp/ElephantoApp/releases/latest) or the [official download page](https://www.elephantoapp.com/api/download). Public source snapshots and unsigned local builds are separate from the official installer. Older GitHub entries preserve their release notes; their ZIP and tar.gz files contain notes only, not old app builds. See the [website release history](https://www.elephantoapp.com/release-notes) for the full changelog.
+
+## Source map
+
+| Location | Responsibility |
+| --- | --- |
+| [Elephanto.xcodeproj](Elephanto.xcodeproj) | Xcode project for the app and backup worker |
+| [macos/Features](macos/Features) | Dashboard, Plan, History, Restore, Explorer, and other user-facing features |
+| [macos/App](macos/App) and [macos/Navigation](macos/Navigation) | App shell, sidebar, routing, and shared overlays |
+| [macos/Models](macos/Models), [macos/Services](macos/Services), and [macos/Shared](macos/Shared) | Data models, coordination, and shared controls |
+| [macos/BackupSyncWorker.swift](macos/BackupSyncWorker.swift) and [macos/main.swift](macos/main.swift) | Backup worker and its entry point |
+| [config/updates](config/updates) | Public update verification keys |
+| [scripts](scripts) | Helpers needed by the public build |
+
 ## Contribute and report issues
 
 - For a bug or feature suggestion, use [GitHub Issues](https://github.com/elephantoapp/ElephantoApp/issues). Include your macOS and Elephanto versions, and redact private paths and filenames.
 - To propose a code change, read [CONTRIBUTING.md](CONTRIBUTING.md) and explain in your pull request what you tested and what you didn’t.
 - For a security concern, follow [SECURITY.md](SECURITY.md) and report it privately.
+
+## Branch workflow
+
+Open proposed changes as pull requests against `Elephanto_Main`. Keep changes focused and explain how you verified them. Public pull requests don’t publish installers or update the website.
 
 ## License
 

@@ -21,6 +21,7 @@ struct BackupFailureReason: Equatable, Sendable {
     /// controls historically share the service kind and must remain reviewable.
     private(set) var isAppWideServiceFailure = false
     private(set) var isScheduleControlsFailure = false
+    private(set) var isRecordedServiceDiagnostic = false
     /// Recovery is chosen from the recorded cause, not from the status wording.
     var recoveryActions: [BackupRecoveryAction] {
         // A durable verification hold is cleared only by an explicit verified
@@ -80,6 +81,7 @@ struct BackupFailureReason: Equatable, Sendable {
     private static func unprovenServiceDiagnostic(_ diagnostic: String) -> Self {
         var local = Self.backgroundService(diagnostic)
         local.isAppWideServiceFailure = false
+        local.isRecordedServiceDiagnostic = true
         local.operation = operation(in: diagnostic)
         return local
     }
@@ -166,10 +168,19 @@ struct BackupFailureReason: Equatable, Sendable {
     /// busy messages contain one of these words; positive candidates still use
     /// the authoritative parser, including truncation and precedence rules.
     static func isBackupInProgressDiagnostic(_ text: String) -> Bool {
+        if isTransientFolderHoldCheck(text) { return true }
         let lower = text.lowercased()
         guard lower.contains("progress") || lower.contains("running")
-                || lower.contains("updated") || lower.contains("resource busy") else { return false }
+                || lower.contains("updated") || lower.contains("busy") else { return false }
         return diagnostic(text, source: "", target: "").kind == .backupInProgress
+    }
+
+    /// One Live preflight was deferred before touching files. This exact legacy
+    /// message is diagnostic history, not evidence of an active outage.
+    private static func isTransientFolderHoldCheck(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(
+            "Folder access holds could not be checked. Automatic work is waiting. Schedule controls are busy. Try again."
+        ) == .orderedSame
     }
 
     static func diagnostic(_ text: String, source: String, target: String) -> Self {
@@ -179,6 +190,10 @@ struct BackupFailureReason: Equatable, Sendable {
         let text = (String(text.prefix(4096)) + (storageLine.map { "\n" + String($0.prefix(1024)) } ?? ""))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = text.lowercased()
+        if isTransientFolderHoldCheck(text) {
+            return Self(kind: .backupInProgress, title: "Waiting to check folder access", detail: text,
+                recovery: "Elephanto will check again automatically. This attempt made no backup changes.", path: nil)
+        }
         if lower.hasPrefix("schedule controls:") { return .scheduleControls(text) }
         if lower.hasPrefix("background service:") { return .unprovenServiceDiagnostic(text) }
         let endpoint = FolderAccess.endpoint(forRsyncDiagnostic: text, source: source, target: target)

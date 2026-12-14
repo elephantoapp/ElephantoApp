@@ -1549,7 +1549,8 @@ enum ElephantoDiagnosticLog {
         recentRecord(at: url, since: since)?.message
     }
 
-    static func recentRecord(at url: URL, since: Date? = nil) -> (date: Date, message: String)? {
+    static func recentRecord(at url: URL, since: Date? = nil,
+        accepting: ((String) -> Bool)? = nil) -> (date: Date, message: String)? {
         let storage = storageURL(for: url)
         let records: [Record]
         if storage != url {
@@ -1561,7 +1562,7 @@ enum ElephantoDiagnosticLog {
             guard let data = try? handle.read(upToCount: 65_536) else { return nil }
             records = parse(ElephantoLogContext.removingHeader(from: String(decoding: data, as: UTF8.self)))
         }
-        guard let newest = records.enumerated().max(by: {
+        guard let newest = records.enumerated().lazy.filter({ accepting?($0.element.text) ?? true }).max(by: {
             // Imported legacy output retains its original modification date.
             // An older timestamped failure must not hide a newer legacy failure.
             let left = $0.element.date ?? $0.element.legacyModified ?? .distantPast

@@ -880,7 +880,11 @@ final class AppUpdateChecker: ObservableObject {
             primaryButtonTitle: "Restart and Update",
             secondaryButtonTitle: "Ignore",
             details: .init(badge: .update),
-            icon: Self.applicationIcon()
+            icon: Self.applicationIcon(),
+            donationAction: {
+                guard let url = URL(string: ElephantoHelpLinks.donate) else { return }
+                NSWorkspace.shared.open(url)
+            }
         )
         guard shouldInstall else {
             ignore(release)
@@ -986,7 +990,8 @@ final class AppUpdateChecker: ObservableObject {
         title: String, detail: String, primaryButtonTitle: String,
         secondaryButtonTitle: String? = nil, thirdButtonTitle: String? = nil,
         compact: Bool = false, destructive: Bool = false, secondaryDestructive: Bool = false,
-        details: ElephantoAlertDetails? = nil, defaultPrimary: Bool = true, icon: NSImage?
+        details: ElephantoAlertDetails? = nil, defaultPrimary: Bool = true, icon: NSImage?,
+        showsDonateAction: Bool = false
     ) -> NSView {
         if let outcome = details?.manualBackupOutcome, thirdButtonTitle == nil, !destructive, !secondaryDestructive {
             return manualBackupOutcomeDialogContent(outcome: outcome, primaryButtonTitle: primaryButtonTitle,
@@ -994,11 +999,15 @@ final class AppUpdateChecker: ObservableObject {
         }
         let titles = [primaryButtonTitle, secondaryButtonTitle, thirdButtonTitle].compactMap { $0 }
         let buttonIDs = ["update-dialog-primary", "update-dialog-secondary", "update-dialog-third"]
+        let donationTitle = "Donate Us"
+        let donationWidth = showsDonateAction ? CompactDialogButton.width(for: donationTitle, font: .systemFont(ofSize: 12))
+            + CompactDialogButton.symbolSpacing : 0
+        let donationSpace = showsDonateAction ? donationWidth + 12 : 0
         let width = max(compact ? 380 : 400,
             titles.enumerated().reduce(CGFloat(0)) { total, item in
                 total + CompactDialogButton.width(for: item.element, font: .systemFont(ofSize: 12))
                     + (details?.buttonSymbols[buttonIDs[item.offset]] == nil ? 0 : CompactDialogButton.symbolSpacing)
-            } + CGFloat(max(0, titles.count - 1)) * 12 + 40)
+            } + CGFloat(max(0, titles.count - 1)) * 12 + 40 + donationSpace)
         let bodyWidth = width - 40, iconSize: CGFloat = 58, textX: CGFloat = 74
         let textWidth = bodyWidth - textX
         let headingHeight = max(19, measuredDialogTextHeight(title, font: .systemFont(ofSize: 14, weight: .semibold), width: textWidth) + 2)
@@ -1086,10 +1095,10 @@ final class AppUpdateChecker: ObservableObject {
             scroll.contentView.drawsBackground = false; scroll.scrollerStyle = .overlay
             root.addSubview(scroll)
         } else { body.frame.origin = .init(x: 20, y: 32); root.addSubview(body) }
-        func button(_ title: String, id: String, key: String, destructive: Bool) -> CompactDialogButton {
+        func button(_ title: String, id: String, key: String, destructive: Bool, symbol: String? = nil) -> CompactDialogButton {
             let b = CompactDialogButton(title: title, target: nil, action: nil)
             b.identifier = .init(id); b.font = .systemFont(ofSize: 12)
-            b.actionSymbol = details?.buttonSymbols[id]
+            b.actionSymbol = symbol ?? details?.buttonSymbols[id]
             b.keyEquivalent = key; b.advertisedShortcut = key; b.hasDestructiveAction = destructive
             b.translatesAutoresizingMaskIntoConstraints = false
             b.widthAnchor.constraint(equalToConstant: b.intrinsicContentSize.width).isActive = true
@@ -1109,8 +1118,22 @@ final class AppUpdateChecker: ObservableObject {
         stack.orientation = .horizontal; stack.alignment = .centerY; stack.spacing = 12
         let rowWidth = buttons.reduce(CGFloat(0)) { $0 + $1.intrinsicContentSize.width } + CGFloat(max(0, buttons.count - 1)) * 12
         stack.frame = .init(x: width - 20 - rowWidth, y: height - 46, width: rowWidth, height: 30)
+        var keyboardOrder = buttons
+        if showsDonateAction {
+            let donate = button(donationTitle, id: "update-dialog-donate", key: "", destructive: false, symbol: "heart.fill")
+            donate.actionSymbolTint = .systemRed
+            donate.setAccessibilityHelp("Opens the Elephanto donation page in your browser.")
+            let leadingActions = NSStackView(views: [donate])
+            leadingActions.orientation = .horizontal
+            leadingActions.alignment = .centerY
+            leadingActions.frame = .init(x: 20, y: height - 46, width: donationWidth, height: 30)
+            root.addSubview(leadingActions)
+            keyboardOrder.insert(donate, at: 0)
+        }
         root.addSubview(stack)
-        for index in buttons.indices { buttons[index].nextKeyView = buttons[(index + 1) % buttons.count] }
+        for index in keyboardOrder.indices {
+            keyboardOrder[index].nextKeyView = keyboardOrder[(index + 1) % keyboardOrder.count]
+        }
         return dialogSurface(content: root)
     }
 
@@ -1457,6 +1480,7 @@ final class CompactDialogButton: NSButton {
 
     var advertisedShortcut: String?
     var actionSymbol: String?
+    var actionSymbolTint: NSColor?
     static let symbolSpacing: CGFloat = 19
     var isPrimaryAction = false
     var isDefaultAction = false
@@ -1563,10 +1587,11 @@ final class CompactDialogButton: NSButton {
         let groupX = (bounds.width - groupWidth) / 2
         if let actionSymbol, let image = NSImage(systemSymbolName: actionSymbol, accessibilityDescription: nil) {
             let configuration = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+                .applying(NSImage.SymbolConfiguration(paletteColors: [actionSymbolTint ?? color]))
             let symbol = image.withSymbolConfiguration(configuration) ?? image
             symbol.draw(in: NSRect(x: groupX, y: (bounds.height - 12) / 2, width: 12, height: 12),
-                from: .zero, operation: .sourceOver, fraction: isEnabled ? 1 : 0.42)
+                from: .zero, operation: .sourceOver, fraction: isEnabled ? 1 : 0.42,
+                respectFlipped: true, hints: nil)
         }
         let rect = NSRect(x: groupX + symbolWidth,
                           y: (bounds.height - labelSize.height) / 2,
@@ -1732,6 +1757,7 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
     private let panel: NSPanel
     private weak var hostWindow: NSWindow?
     private let playsSelectionSoundOnPrimaryAction: Bool
+    private let donationAction: (() -> Void)?
 
     private init(
         title: String,
@@ -1744,7 +1770,8 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
         secondaryDestructive: Bool,
         details: ElephantoAlertDetails?, defaultPrimary: Bool,
         playsSelectionSoundOnPrimaryAction: Bool,
-        icon: NSImage?
+        icon: NSImage?,
+        donationAction: (() -> Void)?
     ) {
         let content = AppUpdateChecker.updateActionDialogContent(
             title: title,
@@ -1755,7 +1782,8 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
             compact: compact,
             destructive: destructive,
             secondaryDestructive: secondaryDestructive,
-            details: details, defaultPrimary: defaultPrimary, icon: icon
+            details: details, defaultPrimary: defaultPrimary, icon: icon,
+            showsDonateAction: donationAction != nil
         )
         panel = ActionDialogPanel(
             contentRect: content.bounds,
@@ -1764,6 +1792,7 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
             defer: false
         )
         self.playsSelectionSoundOnPrimaryAction = playsSelectionSoundOnPrimaryAction
+        self.donationAction = donationAction
         super.init()
         AppUpdateChecker.configureCurrentVersionDialogPanel(panel)
         panel.isReleasedWhenClosed = false
@@ -1780,6 +1809,8 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
         buttons.first(where: { $0.identifier?.rawValue == "update-dialog-secondary" })?.action = #selector(cancel)
         buttons.first(where: { $0.identifier?.rawValue == "update-dialog-third" })?.target = self
         buttons.first(where: { $0.identifier?.rawValue == "update-dialog-third" })?.action = #selector(thirdAction)
+        buttons.first(where: { $0.identifier?.rawValue == "update-dialog-donate" })?.target = self
+        buttons.first(where: { $0.identifier?.rawValue == "update-dialog-donate" })?.action = #selector(donate)
         AppUpdateChecker.configureDialogKeyboard(panel, content: content, defaultPrimary: defaultPrimary)
     }
 
@@ -1804,13 +1835,14 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
         details: ElephantoAlertDetails? = nil, defaultPrimary: Bool = true,
         playsSelectionSoundOnPrimaryAction: Bool = false,
         icon: NSImage?,
-        owningWindow: NSWindow? = nil
+        owningWindow: NSWindow? = nil,
+        donationAction: (() -> Void)? = nil
     ) -> Bool {
         presentResponse(title: title, detail: detail, primaryButtonTitle: primaryButtonTitle,
                         secondaryButtonTitle: secondaryButtonTitle, compact: compact,
                         destructive: destructive, details: details, defaultPrimary: defaultPrimary,
                         playsSelectionSoundOnPrimaryAction: playsSelectionSoundOnPrimaryAction,
-                        icon: icon, owningWindow: owningWindow) == .alertFirstButtonReturn
+                        icon: icon, owningWindow: owningWindow, donationAction: donationAction) == .alertFirstButtonReturn
     }
 
     static func presentResponse(
@@ -1826,6 +1858,7 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
         playsSelectionSoundOnPrimaryAction: Bool = false,
         icon: NSImage?,
         owningWindow: NSWindow? = nil,
+        donationAction: (() -> Void)? = nil,
         onPresentation: ((NSPanel) -> Void)? = nil
     ) -> NSApplication.ModalResponse {
         let hostWindow = presentationHost(owningWindow: owningWindow,
@@ -1840,7 +1873,8 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
             destructive: destructive,
             secondaryDestructive: secondaryDestructive, details: details, defaultPrimary: defaultPrimary,
             playsSelectionSoundOnPrimaryAction: playsSelectionSoundOnPrimaryAction,
-            icon: icon
+            icon: icon,
+            donationAction: donationAction
         )
         if let hostWindow {
             dialog.hostWindow = hostWindow
@@ -1861,6 +1895,11 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
         let response = NSApp.runModal(for: dialog.panel)
         dialog.dismissPanel()
         return response
+    }
+
+    @objc private func donate() {
+        // The link must not stop the modal or return the Ignore/install result.
+        donationAction?()
     }
 
     @objc private func accept() {

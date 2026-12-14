@@ -106,7 +106,7 @@ struct SyncHistoryView: View {
     @State private var dismissingAll = false
     @State private var readingRecordIDs = Set<String>()
     @State private var readTask: Task<Void, Never>?
-    private enum HeaderAction { case refresh, dismissAll }
+    private enum HeaderAction { case refresh, dismissAll(Section) }
     @State private var pendingHeaderAction: HeaderAction?
     @State private var presentationMutationID = UUID()
     @State private var presentationIssue: String?
@@ -154,7 +154,7 @@ struct SyncHistoryView: View {
         }
     }
 
-    private enum Section { case activity, errors }
+    private typealias Section = SyncHistoryStore.NotificationSection
     @State private var prepared = Prepared()
     struct Prepared: Sendable {
         var calendarKey = Self.currentCalendarKey
@@ -165,12 +165,11 @@ struct SyncHistoryView: View {
         var errors: [SyncHistoryRecord] = []
         var activity: [SyncHistoryRecord] = []
         var errorRows: [SyncHistoryDisplayRow] = []
-        var dismissible: [SyncHistoryRecord] = []
         var activityDays: [PreparedDay] = []
         var errorDays: [PreparedDay] = []
         init() {}
         init(snapshot: SyncHistoryStore.Snapshot, presentation: SyncHistoryPresentationStore.State, hidden: Set<String>) {
-            dismissible = presentation.visibleRecords(snapshot.records).filter { !hidden.contains($0.id) }
+            let dismissible = presentation.visibleRecords(snapshot.records).filter { !hidden.contains($0.id) }
             // The repository compacts the complete visible journal before applying
             // the page cursor and retaining its exact unread membership.
             errors = dismissible.filter { $0.notificationNeedsAttention }
@@ -215,7 +214,8 @@ struct SyncHistoryView: View {
     private var shownRecords: [SyncHistoryRecord] { section == .activity ? activity : errors }
     private var errorRows: [SyncHistoryDisplayRow] { prepared.errorRows }
     private var preparedDays: [PreparedDay] { section == .activity ? prepared.activityDays : prepared.errorDays }
-    private var dismissibleRecords: [SyncHistoryRecord] { prepared.dismissible }
+    private var sectionTitle: String { section == .activity ? "Sync activity" : "Errors & warnings" }
+    private var sectionIDs: Set<String> { snapshot.notificationMembership[section] }
     private var dismissalBusy: Bool { dismissingAll || !dismissingRecordIDs.isEmpty }
     private var hasEarlier: Bool {
         section == .activity ? snapshot.notificationHasEarlierActivity : snapshot.notificationHasEarlierErrors
@@ -223,7 +223,7 @@ struct SyncHistoryView: View {
     private var hasCursor: Bool { section == .activity ? activityBefore != nil : errorsBefore != nil }
     private var canDismissAll: Bool {
         !loading && !dismissingAll && presentationIssue == nil && snapshot.policyIssue == nil
-            && snapshot.unreadableFiles == 0 && !dismissibleRecords.isEmpty
+            && snapshot.unreadableFiles == 0 && !sectionIDs.isEmpty && !shownRecords.isEmpty
     }
     // Match the main canvas and panel's navy hues without inheriting AppKit's
     // charcoal control backgrounds inside this contained dark surface.
@@ -350,7 +350,7 @@ struct SyncHistoryView: View {
             .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.055), lineWidth: 1))
             Spacer(minLength: 0)
-            KeyboardButton { requestHeaderAction(.dismissAll) } label: {
+            KeyboardButton { requestHeaderAction(.dismissAll(section)) } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "xmark.circle").elephantoIconHoverFeedback().accessibilityHidden(true)
                     Text("Dismiss All")
@@ -363,10 +363,10 @@ struct SyncHistoryView: View {
                 .elephantoClickableShape(cornerRadius: 14)
             }
                 .buttonStyle(.plain).elephantoKeyboardFocusable()
-                .keyboardControlLabel("Dismiss all Sync History entries")
+                .keyboardControlLabel("Dismiss all \(sectionTitle) entries")
                 .accessibilityIdentifier("SyncHistoryDismissAll")
-                .accessibilityValue(dismissingAll ? "Dismissing entries" : "\(dismissibleRecords.count) entries")
-                .quickHelp("Hide all retained Sync activity and Errors entries across every page. Recorded history and backups are kept.")
+                .accessibilityValue(dismissingAll ? "Dismissing entries" : "\(sectionIDs.count) entries")
+                .quickHelp("Hide all \(sectionTitle) entries across every page of this tab only. Recorded history and backups are kept.")
                 .disabled(!canDismissAll)
                 .background(NativeLayoutMarker("sync-history-dismiss-all-layout"))
         }.padding(.horizontal, 16).padding(.bottom, 12)
@@ -912,7 +912,7 @@ struct SyncHistoryView: View {
     // that write publishes its success or rollback, then revalidate it.
     private func requestHeaderAction(_ action: HeaderAction) {
         guard !dismissingAll else { return }
-        if case .dismissAll = action, !canDismissAll { return }
+        if case .dismissAll(let target) = action, target != section || !canDismissAll { return }
         if !dismissingRecordIDs.isEmpty {
             pendingHeaderAction = action
             return
@@ -950,7 +950,11 @@ struct SyncHistoryView: View {
             dismissingRecordIDs.subtract(ids)
             prepared = result.2
             if let state = result.0 {
-                for id in ids where state.isDismissed(recordID: id) { removeUnreadEntry(id) }
+                for id in ids where state.isDismissed(recordID: id) {
+                    self.snapshot.notificationMembership.errors.remove(id)
+                    self.snapshot.notificationMembership.activity.remove(id)
+                    removeUnreadEntry(id)
+                }
                 presentation = state
                 if let badge { onUnreadChange?(badge) }
                 refreshID = UUID()
@@ -964,6 +968,7 @@ struct SyncHistoryView: View {
     private func dismissAllEntries() {
         guard canDismissAll, !dismissalBusy else { return }
         let data = notificationData, mutation = notificationData.beginMutation()
+        let target = section, ids = sectionIDs
         dismissingAll = true
         presentationMutationID = UUID()
         let home = home, snapshot = snapshot, hidden = hiddenRecordIDs, directories = directories
@@ -971,20 +976,22 @@ struct SyncHistoryView: View {
         Task {
             let result = await Task.detached(priority: .utility) { () -> (SyncHistoryPresentationStore.State?, String?, Prepared?) in
                 do {
-                    let state = try SyncHistoryStore.dismissAllNotifications(in: directories, home: home, excludingJournalPaths: excludedJournals)
+                    let state = try SyncHistoryStore.dismissAllNotifications(in: directories, home: home, section: target,
+                                                                          matching: ids, excludingJournalPaths: excludedJournals)
                     return (state, nil, Prepared(snapshot: snapshot, presentation: state, hidden: hidden))
                 } catch { return (nil, "Entries could not be dismissed. Recorded history was kept. " + error.localizedDescription, nil) }
             }.value
-            let badge = data.endDismissMutation(mutation, saved: result.0)
+            let badge = data.endDismissMutation(mutation, recordIDs: ids, saved: result.0)
             dismissingAll = false
             if let value = result.2 { prepared = value }
             if let state = result.0 {
                 if let proof = self.snapshot.notificationUnreadProof {
-                    for id in proof.activity.union(proof.errors) where state.isDismissed(recordID: id) {
+                    for id in proof[target] where ids.contains(id) && state.isDismissed(recordID: id) {
                         removeUnreadEntry(id)
                     }
                 }
-                presentation = state; activityBefore = nil; errorsBefore = nil
+                presentation = state
+                if target == .activity { activityBefore = nil } else { errorsBefore = nil }
                 if let badge { onUnreadChange?(badge) }
                 refreshID = UUID(); onSeen?()
             }
@@ -1499,7 +1506,10 @@ final class SyncHistoryNotificationData: ObservableObject {
                 + (record.globalControlIdentity?.utf8.count ?? 0)
                 + (record.notificationAliasIDs ?? []).reduce(0) { $0 + $1.utf8.count + 128 }
         }
-        return records + value.snapshot.recordOrigins.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count + 128 }
+        let membership = value.snapshot.notificationMembership
+        let retainedIDs = membership.activity.reduce(0) { $0 + $1.utf8.count + 128 }
+            + membership.errors.reduce(0) { $0 + $1.utf8.count + 128 }
+        return records + retainedIDs + value.snapshot.recordOrigins.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count + 128 }
             + value.snapshot.destinationRoles.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count + 128 }
             + value.snapshot.notificationErrorGroups.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count + 128 }
             + SyncHistoryPresentationStore.maximumBytes // Bound each presentation payload conservatively.

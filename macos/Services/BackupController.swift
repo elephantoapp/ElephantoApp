@@ -20,6 +20,39 @@ struct ArchivalStatusPresentation: Equatable, Sendable {
     var needsNotice: Bool { [.onHold, .failed, .running].contains(phase) }
 }
 
+/// A preference for the next draft, not a live reference from saved plans.
+struct PrimaryBackupFolderDefaults: Equatable {
+    static let enabledKey = "useDefaultPrimaryBackupFolder"
+    static let folderKey = "defaultPrimaryBackupFolder"
+
+    var enabled: Bool
+    var customFolder: String?
+
+    init(_ defaults: UserDefaults?) {
+        enabled = defaults?.object(forKey: Self.enabledKey) as? Bool ?? true
+        customFolder = defaults?.string(forKey: Self.folderKey).flatMap {
+            $0.hasPrefix("/") && $0 != "/" ? $0 : nil
+        }
+    }
+
+    func store(in defaults: UserDefaults?) {
+        defaults?.set(enabled, forKey: Self.enabledKey)
+        defaults?.set(customFolder, forKey: Self.folderKey)
+    }
+
+    func baseFolder(home: URL) -> URL {
+        customFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? home.appendingPathComponent("ElephantoApp", isDirectory: true)
+    }
+
+    static func destination(for source: String, in base: URL) -> String {
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        let name = URL(fileURLWithPath: source).standardizedFileURL.lastPathComponent
+        guard !name.isEmpty, name != "/" else { return "" }
+        return base.appendingPathComponent(name, isDirectory: true).path
+    }
+}
+
 /// Compare whole path components without opening a folder. The preflight worker
 /// runs this same check again on resolved paths before any device access check.
 struct PlanFolderCheck: Equatable, Sendable {
@@ -35,7 +68,7 @@ struct PlanFolderCheck: Equatable, Sendable {
     var guidance: String? {
         if source != nil { return "Choose a source folder to continue." }
         if let primary, [.missing, .invalid, .root].contains(primary) {
-            return "Choose a Primary Elephanto folder or turn on Use Default."
+            return "Choose a primary backup folder to continue."
         }
         if let secondary, [.missing, .invalid, .root].contains(secondary) {
             return "Choose a Secondary Elephanto folder or turn it off."
@@ -808,11 +841,23 @@ final class BackupController: ObservableObject {
     @Published var source: String {
         didSet {
             if source != oldValue { planFoldersChanged() }
-            if useDefaultDestination { target = BackupPaths.defaultDestination(for: source, home: homeDirectory) }
+            if useDefaultDestination { target = suggestedPrimaryDestination }
         }
     }
     @Published var useDefaultDestination = false { didSet { if useDefaultDestination != oldValue { planFoldersChanged() } } }
     private var customDestination = ""
+    private var draftPrimaryBackupDefaults: PrimaryBackupFolderDefaults?
+    @Published private(set) var primaryBackupFolderDefaults: PrimaryBackupFolderDefaults
+    private let primaryBackupPreferences: UserDefaults?
+
+    var primaryBackupBaseFolder: String { primaryBackupFolderDefaults.baseFolder(home: homeDirectory).path }
+
+    private var suggestedPrimaryDestination: String {
+        if let draftPrimaryBackupDefaults {
+            return PrimaryBackupFolderDefaults.destination(for: source, in: draftPrimaryBackupDefaults.baseFolder(home: homeDirectory))
+        }
+        return BackupPaths.defaultDestination(for: source, home: homeDirectory)
+    }
     @Published var target: String { didSet { if target != oldValue { planFoldersChanged() } } }
     @Published var secondaryDestinationEnabled = false { didSet { if secondaryDestinationEnabled != oldValue { planFoldersChanged() } } }
     @Published var secondaryTarget = "" { didSet { if secondaryTarget != oldValue { planFoldersChanged() } } }
@@ -1507,6 +1552,7 @@ final class BackupController: ObservableObject {
         installedScheduleLoader suppliedInstalledScheduleLoader: (@Sendable () throws -> [InstalledSchedule])? = nil,
         fullDiskAccessOverride: Bool? = nil,
         homeDirectoryOverride: URL? = nil,
+        primaryBackupPreferencesOverride: UserDefaults? = nil,
         nowOverride: Date? = nil,
         currentDateProvider suppliedCurrentDateProvider: (() -> Date)? = nil,
         runtimeControlURLProvider suppliedRuntimeControlURLProvider: ((InstalledSchedule) -> URL)? = nil,
@@ -1548,6 +1594,11 @@ final class BackupController: ObservableObject {
             currentDateProvider = Date.init
         }
         homeDirectory = homeDirectoryOverride ?? BackupPaths.home
+        let primaryBackupPreferences = primaryBackupPreferencesOverride
+            ?? (homeDirectoryOverride == nil && !QAProfiles.enabled
+                && ProcessInfo.processInfo.environment["ELEPHANTO_UI_TEST_HOME"] == nil ? UserDefaults.standard : nil)
+        self.primaryBackupPreferences = primaryBackupPreferences
+        primaryBackupFolderDefaults = PrimaryBackupFolderDefaults(primaryBackupPreferences)
         // Development schedules use an isolated home; personal storage review
         // still describes this Mac. Explicit QA homes isolate both operations.
         personalStorageHome = homeDirectoryOverride
@@ -1645,9 +1696,9 @@ final class BackupController: ObservableObject {
         dailyStopDate = loaded.dailyStopDate
         refreshTime = Self.time(hour: loaded.weeklyHour, minute: loaded.weeklyMinute,
                                 baseDate: now, calendar: calendar)
-        useDefaultDestination = hasActiveSchedule ? (loaded.useDefaultDestination ?? false) : true
+        useDefaultDestination = hasActiveSchedule ? (loaded.useDefaultDestination ?? false) : primaryBackupFolderDefaults.enabled
         customDestination = loaded.customDestination ?? (hasActiveSchedule ? loaded.target : "")
-        if useDefaultDestination { target = BackupPaths.defaultDestination(for: source, home: homeDirectory) }
+        draftPrimaryBackupDefaults = hasActiveSchedule ? nil : primaryBackupFolderDefaults
         installedSchedules = schedules
         selectedScheduleID = selectedSchedule?.id
         isNewElephantoPlan = selectedSchedule == nil
@@ -1804,8 +1855,9 @@ final class BackupController: ObservableObject {
             requiresACPower: requiresACPower,
             dailyStartDate: dailyStartDate,
             dailyStopDate: dailyStopDate,
-            useDefaultDestination: useDefaultDestination,
-            customDestination: useDefaultDestination ? customDestination : target,
+            // Save a concrete folder. The Advanced preference never redirects a saved plan.
+            useDefaultDestination: useDefaultDestination && draftPrimaryBackupDefaults == nil,
+            customDestination: useDefaultDestination && draftPrimaryBackupDefaults == nil ? customDestination : target,
             syncMode: syncMode,
             archiveSecurityKeyID: archiveSecurityKeyID,
             archiveEveryDays: min(max(archiveEveryDays, 1), 365),
@@ -1839,7 +1891,7 @@ final class BackupController: ObservableObject {
 
     /// Keeps the managed destination visible even though its row is read-only.
     var displayedDestination: String {
-        useDefaultDestination ? BackupPaths.defaultDestination(for: source, home: homeDirectory) : target
+        target
     }
 
     /// Dashboard paths describe installed plans, not draft Elephanto Plan values.
@@ -2896,7 +2948,7 @@ final class BackupController: ObservableObject {
         guard let saved = savedEditorConfig else { return }
         clearNewPlanExternalEvidence()
         if isNewElephantoPlan {
-            apply(saved)
+            apply(saved, preservingDraftDefault: true)
             planSetupReviewedSteps = []
             hasVisitedNewPlanScheduleInfo = false
             hasChosenNewPlanSyncMode = false
@@ -3315,7 +3367,8 @@ final class BackupController: ObservableObject {
         newPlanOptionalArchiveIntent = false
         confirmedNewPlanArchiveSettings = nil
         isNewElephantoPlan = true
-        useDefaultDestination = true
+        draftPrimaryBackupDefaults = primaryBackupFolderDefaults
+        useDefaultDestination = primaryBackupFolderDefaults.enabled
         customDestination = ""
         source = ""
         target = ""
@@ -3478,9 +3531,10 @@ final class BackupController: ObservableObject {
         return true
     }
 
-    private func apply(_ loaded: BackupConfig) {
+    private func apply(_ loaded: BackupConfig, preservingDraftDefault: Bool = false) {
         rejectedPlanPick = nil
-        useDefaultDestination = loaded.useDefaultDestination ?? false
+        if !preservingDraftDefault { draftPrimaryBackupDefaults = nil }
+        useDefaultDestination = draftPrimaryBackupDefaults?.enabled ?? loaded.useDefaultDestination ?? false
         source = loaded.source
         target = loaded.target
         secondaryTarget = loaded.secondaryTarget ?? ""
@@ -3602,19 +3656,32 @@ final class BackupController: ObservableObject {
         guard enabled != useDefaultDestination else { return }
         if enabled { customDestination = target }
         useDefaultDestination = enabled
-        target = enabled ? BackupPaths.defaultDestination(for: source, home: homeDirectory) : customDestination
+        target = enabled ? suggestedPrimaryDestination : customDestination
     }
 
     func chooseTarget() {
-        var isDirectory: ObjCBool = false
-        let defaultDestinationIsUnavailable = useDefaultDestination
-            && !(FileManager.default.fileExists(atPath: target, isDirectory: &isDirectory)
-                 && isDirectory.boolValue)
-        guard !useDefaultDestination || defaultDestinationIsUnavailable else { return }
-        chooseFolder(current: target, destination: true, secondaryDraft: false) {
+        chooseFolder(current: target, destination: true, secondaryDraft: false,
+                     destinationTitle: "Choose a primary backup folder") {
             self.useDefaultDestination = false
             self.target = $0
             self.customDestination = $0
+        }
+    }
+
+    func setPrimaryBackupDefaultEnabled(_ enabled: Bool) {
+        primaryBackupFolderDefaults.enabled = enabled
+        primaryBackupFolderDefaults.store(in: primaryBackupPreferences)
+    }
+
+    func setPrimaryBackupDefaultFolder(_ folder: String?) {
+        primaryBackupFolderDefaults.customFolder = folder
+        primaryBackupFolderDefaults.store(in: primaryBackupPreferences)
+    }
+
+    func choosePrimaryBackupDefaultFolder() {
+        chooseFolder(current: primaryBackupBaseFolder, destination: true,
+                     destinationTitle: "Choose a default backup location") { [weak self] folder in
+            self?.setPrimaryBackupDefaultFolder(folder)
         }
     }
 
@@ -3968,7 +4035,7 @@ final class BackupController: ObservableObject {
     }
 
     private func chooseFolder(current: String, destination: Bool = false, secondaryDraft: Bool? = nil,
-                              assign: @escaping (String) -> Void) {
+                              destinationTitle: String = "Choose a Backup Folder", assign: @escaping (String) -> Void) {
         // Configure a directory-only native macOS picker.
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -3976,7 +4043,7 @@ final class BackupController: ObservableObject {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         if destination {
-            panel.title = "Choose a Backup Folder"
+            panel.title = destinationTitle
             panel.message = "Select a folder for this backup, or use New Folder to create and name one."
             panel.prompt = "Use Folder"
         }

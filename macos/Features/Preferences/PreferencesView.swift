@@ -411,6 +411,8 @@ extension RemindersContentView {
                         .padding(.horizontal, ElephantoSectionMetrics.inset).padding(.bottom, 8)
                 }
                 listDivider
+                primaryBackupFolderPreferences
+                listDivider
                 HistoryRetentionPreferences(home: controller.historyHomeDirectory)
                 listDivider
                 DuplicateFileTypesPreferences()
@@ -511,10 +513,57 @@ extension RemindersContentView {
         .background(NativeLayoutMarker("preferences-advanced-group-layout"))
     }
 
+    private var primaryBackupFolderPreferences: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            preferenceRow("Default Backup Location",
+                          subtitle: "Prefill new plans with a folder named after the source. Existing plans are unchanged.",
+                          icon: "folder.badge.gearshape", tint: teal) {
+                KeyboardToggle("Use Default for new backup plans", isOn: Binding(
+                    get: { controller.primaryBackupFolderDefaults.enabled },
+                    set: { controller.setPrimaryBackupDefaultEnabled($0) }))
+                    .labelsHidden()
+                    .toggleStyle(ElephantoLabeledSwitchStyle(accessibilityLabel: "Use Default for new backup plans"))
+                    .fixedSize()
+                    .background(NativeLayoutMarker("preferences-default-backup-switch"))
+            }
+            listDivider
+                .background(NativeLayoutMarker("preferences-default-backup-divider"))
+            preferenceRow("Backup location", subtitle: controller.primaryBackupBaseFolder,
+                          icon: "externaldrive", tint: teal, controlWidth: nil) {
+                HStack(spacing: 8) {
+                    if controller.primaryBackupFolderDefaults.customFolder != nil {
+                        KeyboardButton {
+                            playControlSound()
+                            controller.setPrimaryBackupDefaultFolder(nil)
+                        } label: { Text("Reset Location") }
+                        .buttonStyle(.bordered).elephantoKeyboardFocusable()
+                        .keyboardControlLabel("Reset default backup location")
+                    }
+                    KeyboardButton {
+                        playControlSound()
+                        controller.choosePrimaryBackupDefaultFolder()
+                    } label: {
+                        Label("Choose…", systemImage: "folder")
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(ElephantoSecondaryButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .elephantoKeyboardFocusable()
+                    .keyboardControlLabel("Choose default backup location")
+                    .background(NativeLayoutMarker("preferences-default-backup-choose"))
+                    .quickHelp("Choose where new plans suggest their primary backup folders.")
+                    .frame(minWidth: ElephantoControlMetrics.standardWidth, alignment: .trailing)
+                    .layoutPriority(1)
+                }
+            }
+        }
+        .background(NativeLayoutMarker("preferences-default-primary-backup-folder"))
+    }
+
     private func requestAppPreferencesReset() {
         let confirmed = UpdateActionDialog.present(
             title: "Reset app preferences?",
-            detail: "Restore the default appearance, accent, hour format, sounds, automatic update checks and view options? Plans, backups, exclusions, history limits, passwords, permissions, global pause and plan-specific notifications are kept.",
+            detail: "Restore the default appearance, accent, hour format, sounds, automatic update checks and view options? Plans, backups, exclusions, history limits, passwords, permissions, global pause, the default backup location and plan-specific notifications are kept.",
             primaryButtonTitle: "Reset to Defaults", secondaryButtonTitle: "Cancel",
             details: .init(badge: .information), defaultPrimary: false,
             icon: NSApp.applicationIconImage)

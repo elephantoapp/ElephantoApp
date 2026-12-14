@@ -9413,19 +9413,12 @@ struct LargestStorageFoldersView: View {
                 let groupLabel = groups.count == 1 ? "DUPLICATE GROUP" : "DUPLICATE GROUPS"
                 Text("\(groups.count.formatted()) \(groupLabel)")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(ReviewPalette.mute(colorScheme))
+                    .foregroundStyle(StorageWorkspacePalette.explorerAccent(accentTheme, colorScheme))
+                    .background(NativeLayoutMarker("explorer-duplicate-group-count").allowsHitTesting(false))
+                    .padding(.leading, StorageReviewLayout.duplicateGroupInset)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
                 ForEach(groups.prefix(duplicateVisibleGroupLimit)) { group in
                     duplicateGroupButton(group)
-                        .overlay(alignment: .top) {
-                            // Draw inside the existing 2 pt gap, outside either row's hit area.
-                            if group.id != firstGroupID {
-                                Rectangle().fill(StorageWorkspacePalette.line(colorScheme).opacity(0.6))
-                                    .frame(height: 1 / max(1, displayScale))
-                                    .offset(y: -1)
-                                    .allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
                 }
                 if groups.count > duplicateVisibleGroupLimit {
                     duplicateMoreGroupsButton(groups)
@@ -9629,7 +9622,6 @@ struct LargestStorageFoldersView: View {
             VStack(alignment: .leading, spacing: 0) {
                 duplicateGroupHeader(entry, reclaim: reclaim, thumbnail: thumbnail)
                 if duplicateThumbnails {
-                    Divider().overlay(ReviewPalette.line(colorScheme))
                     let locations = duplicateComparisonLocations(copies)
                     DuplicateComparisonGrid {
                         ForEach(copies, id: \.path) { file in
@@ -9922,8 +9914,6 @@ struct LargestStorageFoldersView: View {
     private func duplicateComparisonCopy(_ file: LargestStorageFolders.SearchFile, in entry: DuplicateResultsPresentation.Entry,
                                          marked: Bool, eligible: Bool, thumbnail: PreparedReviewImage?,
                                          location: String, availableHeight: CGFloat) -> some View {
-        let tint = !eligible ? ReviewPalette.protected(colorScheme)
-            : marked ? ReviewPalette.deletion : accentTheme.fill(for: colorScheme)
         // Reserve the header, a two-line filename, folder, date and full
         // action targets in the first row. Extra copies still scroll below.
         let extraLine: CGFloat = entry.allocationsDiffer ? 18 : 0
@@ -9989,7 +9979,6 @@ struct LargestStorageFoldersView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(colorScheme == .dark ? Color(red: 0.063, green: 0.09, blue: 0.125)
                         : Color(red: 0.973, green: 0.98, blue: 1), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(tint.opacity(eligible ? 0.5 : 0.3)).allowsHitTesting(false))
     }
 
     private func duplicateModifiedDate(_ file: LargestStorageFolders.SearchFile) -> some View {
@@ -10636,10 +10625,20 @@ struct LargestStorageFoldersView: View {
         if fullPage && kind == .duplicates && duplicateThumbnails {
             GeometryReader { geometry in
                 let groups = duplicateGroups
-                HStack(alignment: .top, spacing: 10) {
+                let groupMargin = StorageReviewLayout.rowContentInset
+                HStack(alignment: .top, spacing: groupMargin + 5) {
                     reviewResultsScroll(proxy: proxy)
                         .frame(width: min(340, max(176, geometry.size.width * 0.31)))
-                        .modifier(StorageWorkspacePanel())
+                        .background(colorScheme == .dark ? Color(red: 0.12, green: 0.15, blue: 0.20)
+                                        : Color(red: 0.941, green: 0.957, blue: 0.984),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(alignment: .trailing) {
+                            // Match the group pane's leading margin and leave 5 pt beyond the divider.
+                            Rectangle().fill(StorageWorkspacePalette.line(colorScheme).opacity(0.55))
+                                .frame(width: 1 / max(1, displayScale))
+                                .background(NativeLayoutMarker("explorer-duplicate-group-divider"))
+                                .offset(x: groupMargin).allowsHitTesting(false).accessibilityHidden(true)
+                        }
                         .background(NativeLayoutMarker("explorer-duplicate-group-browser").allowsHitTesting(false))
                     ScrollView {
                         if !busy, !groups.isEmpty, let entry = duplicatePresentation?.comparison {
@@ -10650,11 +10649,11 @@ struct LargestStorageFoldersView: View {
                     .id(duplicatePresentation?.comparison?.id)
                     .modifier(StorageWorkspaceScrollGutter(duplicates: true))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .modifier(StorageWorkspacePanel())
                     .background(NativeLayoutMarker("explorer-duplicate-comparison").allowsHitTesting(false))
                     .overlay { duplicateEmptyOverlay }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                // The comparison scroller reaches the same edge as List. Its content owns the gutter.
+                .padding(.leading, groupMargin).padding(.vertical, 8)
             }
         } else {
             reviewResultsScroll(proxy: proxy)
@@ -10685,6 +10684,9 @@ struct LargestStorageFoldersView: View {
             HStack(spacing: 7) {
                 DuplicatePhotoPreview(file: photo) { thumbnail in
                     duplicateFileThumbnail(file, thumbnail: thumbnail, size: 32, groupID: entry.id)
+                        // The document glyph leaves a 5 pt inset in this tile. Photos fill it.
+                        .offset(x: thumbnail == nil ? -5 : 0)
+                        .background(NativeLayoutMarker("explorer-duplicate-group-thumbnail-" + entry.id).allowsHitTesting(false))
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.title).font(.system(size: 11.5, weight: .semibold))
@@ -10695,9 +10697,8 @@ struct LargestStorageFoldersView: View {
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(7).contentShape(Rectangle())
+            .padding(StorageReviewLayout.duplicateGroupInset).contentShape(Rectangle())
             .background(selected ? accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? accent.opacity(0.5) : .clear))
         }
         .buttonStyle(DuplicateCopyActionStyle()).elephantoKeyboardFocusable()
         .keyboardControlLabel("Compare copies of " + entry.title)
@@ -13208,6 +13209,7 @@ private enum StorageReviewLayout {
     static let contentInset: CGFloat = 20
     static let rowInset: CGFloat = 8
     static let rowContentInset: CGFloat = 12
+    static let duplicateGroupInset: CGFloat = 7
     static let sectionHeaderVerticalInset: CGFloat = 10
 }
 
@@ -17120,6 +17122,8 @@ struct StorageReviewView: View {
         .accessibilityIdentifier("dashboard-cache-review-card")
         .quickHelp(amounts == nil ? "Your cache overview appears after the first scan. Open Cache Review for details." : busy ? "Refreshing cache sizes; previous results stay visible." : cacheScanFailed || lastKnown
             ? "Some cache locations could not be read. Displaying the last available sizes; open Cache Review for details."
+            : amounts?.safeIncomplete == true || amounts?.reviewIncomplete == true
+            ? "Only measured cache locations are included. Open Cache Review for details."
             : "Review cache contents before moving them to Trash. Apps may recreate cache files.")
     }
 
@@ -17133,11 +17137,14 @@ struct StorageReviewView: View {
             Text(formatted(total)).font(.system(size: 24, weight: .bold)).monospacedDigit()
             Text("of Cache")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(ElephantoSecondaryText())
-            if lastKnown || amounts.reviewIncomplete || amounts.safeIncomplete {
-                Text(lastKnown ? "· Last available" : "· Partial")
+            if lastKnown {
+                Text("· Last available")
                     .font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText())
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(!lastKnown && (amounts.reviewIncomplete || amounts.safeIncomplete)
+            ? "Only measured cache locations are included." : "")
         if total > 0 {
             GeometryReader { proxy in
                 let readyWidth = proxy.size.width * (CGFloat(amounts.safeBytes) / CGFloat(total))

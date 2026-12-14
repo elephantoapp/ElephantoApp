@@ -490,7 +490,7 @@ extension RemindersContentView {
             ?? ElephantoDestinationColor.source(for: colorScheme)
         return Group {
             if path.isEmpty && (secondary != nil || controller.isNewElephantoPlan) {
-                Text(secondary == nil ? "\"Choose a folder to get started\"" : "Choose a backup folder")
+                Text(secondary == nil ? "\"Choose a folder to get started\"" : empty)
                     .font(ElephantoTypography.folderPath).fontWeight(.regular)
                     .foregroundStyle(ElephantoSecondaryText())
                     .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
@@ -554,19 +554,16 @@ extension RemindersContentView {
                     }.disabled(compactPlanEditingDisabled)
                 } else { Color.clear.frame(height: 24).allowsHitTesting(false).accessibilityHidden(true) }
             }.frame(width: 24)
-            Group {
-                if secondary != false || !controller.useDefaultDestination || controller.syncState == .destinationUnavailable {
-                    PlanChooseFolderButton {
-                        playControlSound()
-                        if let secondary {
-                            if secondary { controller.chooseSecondaryTarget() } else { controller.chooseTarget() }
-                        } else { controller.chooseSource() }
-                    }
-                    .keyboardControlLabel("Choose \(title)").quickHelp("Choose \(title)")
-                    .disabled(compactPlanEditingDisabled)
-                } else { Color.clear.frame(height: 24).allowsHitTesting(false).accessibilityHidden(true) }
-            }.frame(width: 92, alignment: .trailing)
-                .background(NativeLayoutMarker("compact-plan-choose-slot-" + (secondary.map { $0 ? "secondary" : "primary" } ?? "source")))
+            PlanChooseFolderButton {
+                playControlSound()
+                if let secondary {
+                    if secondary { controller.chooseSecondaryTarget() } else { controller.chooseTarget() }
+                } else { controller.chooseSource() }
+            }
+            .keyboardControlLabel("Choose \(title)").quickHelp("Choose \(title)")
+            .disabled(compactPlanEditingDisabled)
+            .frame(width: 92, alignment: .trailing)
+            .background(NativeLayoutMarker("compact-plan-choose-slot-" + (secondary.map { $0 ? "secondary" : "primary" } ?? "source")))
         }.fixedSize(horizontal: true, vertical: false)
     }
 
@@ -620,25 +617,11 @@ extension RemindersContentView {
                     .elephantoIconEntrance()
                     .background(NativeLayoutMarker("compact-plan-identity-icon-\(secondary ? "secondary" : "primary")"))
                 VStack(alignment: .leading, spacing: path.isEmpty ? 4 : 0) {
-                    Group {
-                        if secondary {
-                            compactPlanDestinationTitle(secondary: true, recovery: recovery)
-                        } else {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 14) {
-                                    compactPlanDestinationTitle(secondary: false, recovery: recovery)
-                                    Spacer(minLength: 8)
-                                    compactPlanDefaultToggle
-                                }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    compactPlanDestinationTitle(secondary: false, recovery: recovery)
-                                    HStack { Spacer(); compactPlanDefaultToggle }
-                                }
-                            }
-                        }
-                    }.frame(minHeight: 32)
+                    compactPlanDestinationTitle(secondary: secondary, recovery: recovery)
+                        .frame(minHeight: 32)
                     if enabled {
-                        compactPlanFolderPathRow(path, secondary: secondary, empty: "Choose a backup folder")
+                        compactPlanFolderPathRow(path, secondary: secondary,
+                            empty: secondary ? "Choose a backup folder" : "\"Choose a primary backup folder\"")
                     }
                 }
                 .background(NativeLayoutMarker("compact-plan-identity-text-\(secondary ? "secondary" : "primary")"))
@@ -781,21 +764,9 @@ extension RemindersContentView {
             ElephantoInfoHelp(text: "Use another drive or a writable network folder.",
                 label: "About Secondary Elephanto folder")
         } else {
-            let guidance = controller.useDefaultDestination
-                ? "Using the default folder. Turn it off to choose your own."
-                : "Choose your own folder, or turn on Use Default."
-            ElephantoInfoHelp(text: guidance, label: "About Use Default for Primary Elephanto")
+            ElephantoInfoHelp(text: "Choose a folder for this plan. To prefill a location for new plans, go to Settings → Advanced Settings.",
+                label: "About Primary Elephanto folder")
         }
-    }
-
-    private var compactPlanDefaultToggle: some View {
-        KeyboardToggle("Use Default", isOn: Binding(
-            get: { controller.useDefaultDestination }, set: { controller.setDefaultDestination($0) }))
-            .toggleStyle(ElephantoNamedToggleStyle(accessibilityLabel: "Use Default for Primary Elephanto",
-                                                   height: 30, cornerRadius: 8))
-            .quickHelp("When on, Primary Elephanto uses the default folder named after the source.")
-            .disabled(compactPlanEditingDisabled)
-            .fixedSize()
     }
 
     @ViewBuilder

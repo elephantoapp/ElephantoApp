@@ -31,6 +31,47 @@ struct ElephantoSecureVisibilityRequest: Identifiable {
     var afterReveal: (() -> Void)? = nil
 }
 
+private struct SecureFieldHeading: View {
+    let title: String
+    var detail: String? = nil
+    var brightInDarkAppearance = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            if brightInDarkAppearance && colorScheme == .dark {
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.white)
+            } else {
+                Text(title).font(.system(size: 13, weight: .semibold))
+            }
+            Spacer(minLength: 8)
+            if let detail {
+                Text(detail).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
+            }
+        }
+    }
+}
+
+private struct SecureFieldSurface: ViewModifier {
+    let focused: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var accent
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let active = focused && enabled
+        content
+            .frame(height: 34)
+            .background(Color(nsColor: .textBackgroundColor), in: shape)
+            .overlay {
+                shape.strokeBorder(active ? accent.border(for: scheme) : Color.primary.opacity(0.25),
+                                   lineWidth: active ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
 /// One input value with an independent, masked-by-default visibility control.
 /// The native host transfers the active editor's selection when the eye changes
 /// field type; recreating a SwiftUI TextField would discard that editing state.
@@ -40,30 +81,41 @@ struct ElephantoSecureInput: View {
     let label: String
     let visibilityLabel: String
     var resetKey = ""
-    var enforcesNewPasswordLimits = false
-    var inputValidationChanged: (String?) -> Void = { _ in }
+    // An attempt counter retriggers feedback even for the same error on retry.
+    var submissionRejections = 0
+    var inputPolicy: SecureCredentialInputPolicy = .password
+    var inputValidationChanged: (ArchiveSecurityError?) -> Void = { _ in }
     @Environment(\.isEnabled) private var isEnabled
     @State private var revealedForKey: String?
     @State private var editing = false
     @State private var rejectionProgress = 0.0
+    @State private var submissionFeedback = 0
     @State private var lastRejectionTime = -Double.infinity
     private var motion = ElephantoMotion()
     private var revealed: Bool { isEnabled && revealedForKey == resetKey }
     private var inputID: String { visibilityLabel.replacingOccurrences(of: " ", with: "-") }
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             ElephantoSecureNativeInput(text: $text, placeholder: placeholder, label: label,
                 inputID: inputID, revealed: revealed, editingChanged: { editing = $0 },
-                enforcesNewPasswordLimits: enforcesNewPasswordLimits,
-                inputValidationChanged: { message in
-                    inputValidationChanged(message)
-                    if message != nil { rejectInput() }
+                inputPolicy: inputPolicy,
+                inputValidationChanged: { error in
+                    // Keep the accepted value, selection and action state on overflow.
+                    // The formatter and delegate restore the edit without a warning.
+                    switch error {
+                    case .longPassword, .longRecoveryKey:
+                        rejectInput()
+                    default:
+                        inputValidationChanged(error)
+                        if error != nil { rejectInput() }
+                    }
                 })
-                .frame(height: 22).keyboardControlLabel(label)
+                .frame(height: 34).keyboardControlLabel(label)
                 .background(NativeLayoutMarker("secure-input-" + inputID + "-text-content"))
             KeyboardButton(action: { revealedForKey = revealed ? nil : resetKey }) {
                 Image(systemName: revealed ? "eye.slash" : "eye")
-                    .frame(width: 24, height: 22)
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 30, height: 30).contentShape(Rectangle())
             }
             .buttonStyle(.plain).elephantoKeyboardFocusable()
             .keyboardControlLabel((revealed ? "Hide " : "Show ") + visibilityLabel)
@@ -71,25 +123,31 @@ struct ElephantoSecureInput: View {
             .quickHelp((revealed ? "Hide " : "Show ") + visibilityLabel)
             .background(NativeLayoutMarker("secure-input-" + inputID + "-visibility-action"))
         }
-        .padding(.horizontal, 6)
-        .frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: 5)
-            .fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 5)
-            .strokeBorder(editing && isEnabled ? Color.accentColor : Color(nsColor: .separatorColor),
-                          lineWidth: editing && isEnabled ? 2 : 1))
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .modifier(SecureFieldSurface(focused: editing))
         .background(NativeLayoutMarker("secure-input-" + inputID + "-border"))
         .background(NativeLayoutMarker("secure-input-" + inputID + "-row"))
         .modifier(SecureInputRejectionShake(progress: rejectionProgress, enabled: motion.enabled))
+        .onChange(of: submissionRejections) { attempt in
+            // Finishing verification also re-enables this input. Let that transaction
+            // settle before reading the shared motion policy for the enabled row.
+            DispatchQueue.main.async { submissionFeedback = attempt }
+        }
+        .onChange(of: submissionFeedback) { _ in signalRejection() }
         .onChange(of: isEnabled) { enabled in if !enabled { revealedForKey = nil } }
         .onChange(of: resetKey) { _ in revealedForKey = nil }
         .onDisappear { revealedForKey = nil }
     }
     private func rejectInput() {
-        guard enforcesNewPasswordLimits, isEnabled else { return }
+        guard isEnabled else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastRejectionTime >= 0.3 else { return }
         lastRejectionTime = now
+        signalRejection()
+    }
+
+    private func signalRejection() {
         ElephantoSoundPlayer.playInputRejection()
         guard motion.enabled else { return }
         withAnimation(SecureInputRejectionShake.animation) { rejectionProgress += 1 }
@@ -109,34 +167,71 @@ struct SecureInputRejectionShake: GeometryEffect {
     }
 }
 
+private func incorrectCredentialMessage(recovery: Bool) -> String {
+    recovery ? "The recovery key is incorrect." : "The password is incorrect."
+}
+
+/// Match the selected verification method without treating formatting as key data.
+private struct VerificationInputLimit {
+    var error: ArchiveSecurityError?
+
+    var message: String? {
+        switch error {
+        case .oversizedPasswordText: return "Password text is too large."
+        default: return error?.localizedDescription
+        }
+    }
+
+    // Byte-limit failures still require a fresh accepted edit.
+    func canAttempt(_ text: String, recovery: Bool = false) -> Bool {
+        guard !text.isEmpty, error == nil else { return false }
+        return recovery ? RecoveryKeyInputPolicy.normalizedHex(text) != nil : NewPasswordPolicy.hasValidLength(text)
+    }
+}
+
+enum SecureCredentialInputPolicy {
+    case password, recoveryKey
+
+    func inputLimitError(_ text: String) -> ArchiveSecurityError? {
+        switch self {
+        case .password: return NewPasswordPolicy.inputLimitError(text)
+        case .recoveryKey: return RecoveryKeyInputPolicy.inputLimitError(text)
+        }
+    }
+}
+
 /// Reject the entire native edit/paste before it changes the field or binding.
 /// Minimum length is checked by the form/service, allowing ordinary typing.
-private final class NewPasswordInputFormatter: Formatter {
-    var validationChanged: (String?) -> Void = { _ in }
+private final class PasswordInputFormatter: Formatter {
+    var inputPolicy: SecureCredentialInputPolicy = .password
+    var validationChanged: (ArchiveSecurityError?) -> Void = { _ in }
+    var restoreRejectedRange: (NSRange) -> Void = { _ in }
+    private(set) var rejectedSelection: NSRange?
     override func string(for obj: Any?) -> String? { obj as? String }
     override func getObjectValue(_ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?,
                                  for string: String,
                                  errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
         obj?.pointee = string as NSString
-        return NewPasswordPolicy.inputLimitError(string) == nil
+        return inputPolicy.inputLimitError(string) == nil
     }
     override func isPartialStringValid(_ partialStringPtr: AutoreleasingUnsafeMutablePointer<NSString>,
         proposedSelectedRange proposedSelRangePtr: NSRangePointer?, originalString origString: String,
         originalSelectedRange origSelRange: NSRange,
         errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
         let proposed = partialStringPtr.pointee as String
-        let violation = NewPasswordPolicy.inputLimitError(proposed)
+        let violation = inputPolicy.inputLimitError(proposed)
+        rejectedSelection = violation == nil ? nil : origSelRange
         // A native formatting follow-up can revisit the restored original text.
         // Only a genuinely different, accepted edit clears a prior rejection.
         if violation != nil || proposed != origString {
-            validationChanged(violation?.localizedDescription)
+            validationChanged(violation)
         }
         guard violation == nil else {
             partialStringPtr.pointee = origString as NSString
             proposedSelRangePtr?.pointee = origSelRange
-            // Accept only the unchanged original value as a formatter replacement.
-            // Returning failure would add AppKit's automatic beep, bypassing mute
-            // and duplicating the explicit, rate-limited rejection cue.
+            restoreRejectedRange(origSelRange)
+            // Avoid AppKit's extra beep. The delegate also restores the live
+            // field editor because it can ignore these replacement pointers.
             return true
         }
         return true
@@ -149,6 +244,7 @@ private func secureCenteredTextRect(_ rect: NSRect, nativeHeight: CGFloat) -> NS
 }
 
 private final class SecureCenteredTextFieldCell: NSTextFieldCell {
+    var selectionForNativeFocus: (() -> NSRange?)?
     override func drawingRect(forBounds rect: NSRect) -> NSRect {
         secureCenteredTextRect(super.drawingRect(forBounds: rect),
                                nativeHeight: super.cellSize(forBounds: rect).height)
@@ -163,12 +259,15 @@ private final class SecureCenteredTextFieldCell: NSTextFieldCell {
     }
     override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText,
                          delegate: Any?, start selStart: Int, length selLength: Int) {
+        let range = selectionForNativeFocus?()
         super.select(withFrame: drawingRect(forBounds: rect), in: controlView,
-                     editor: textObj, delegate: delegate, start: selStart, length: selLength)
+                     editor: textObj, delegate: delegate,
+                     start: range?.location ?? selStart, length: range?.length ?? selLength)
     }
 }
 
 private final class SecureCenteredPasswordFieldCell: NSSecureTextFieldCell {
+    var selectionForNativeFocus: (() -> NSRange?)?
     override func drawingRect(forBounds rect: NSRect) -> NSRect {
         secureCenteredTextRect(super.drawingRect(forBounds: rect),
                                nativeHeight: super.cellSize(forBounds: rect).height)
@@ -183,8 +282,10 @@ private final class SecureCenteredPasswordFieldCell: NSSecureTextFieldCell {
     }
     override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText,
                          delegate: Any?, start selStart: Int, length selLength: Int) {
+        let range = selectionForNativeFocus?()
         super.select(withFrame: drawingRect(forBounds: rect), in: controlView,
-                     editor: textObj, delegate: delegate, start: selStart, length: selLength)
+                     editor: textObj, delegate: delegate,
+                     start: range?.location ?? selStart, length: range?.length ?? selLength)
     }
 }
 
@@ -195,18 +296,18 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
     let inputID: String
     let revealed: Bool
     let editingChanged: (Bool) -> Void
-    let enforcesNewPasswordLimits: Bool
-    let inputValidationChanged: (String?) -> Void
+    let inputPolicy: SecureCredentialInputPolicy
+    let inputValidationChanged: (ArchiveSecurityError?) -> Void
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var scheme
 
     final class Host: NSView {
         let masked = NSSecureTextField()
         let visible = NSTextField()
-        let inputFormatter = NewPasswordInputFormatter()
+        let inputFormatter = PasswordInputFormatter()
         var revealed = false
         var active: NSTextField { revealed ? visible : masked }
-        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 22) }
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 34) }
         override func layout() {
             super.layout()
             masked.frame = bounds; visible.frame = bounds
@@ -217,7 +318,8 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
             masked.cell = SecureCenteredPasswordFieldCell(textCell: "")
             visible.cell = SecureCenteredTextFieldCell(textCell: "")
             for field in [masked, visible] {
-                field.font = .systemFont(ofSize: NSFont.systemFontSize)
+                field.font = .systemFont(ofSize: 13)
+                field.textColor = .labelColor
                 // The input and eye share one outer border. The editable frame
                 // ends before the eye, so long values scroll without overlap.
                 field.isBezeled = false; field.isBordered = false
@@ -238,6 +340,8 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
         var changed: (String) -> Void
         var editingChanged: (Bool) -> Void
         weak var host: Host?
+        private var acceptedText = ""
+        private var restoringEdit = false
         var lastSelection = NSRange(location: NSNotFound, length: 0)
         private var selectionOnNextEdit: NSRange?
         private var selectionObserver: NSObjectProtocol?
@@ -249,7 +353,9 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
                 forName: NSTextView.didChangeSelectionNotification, object: nil, queue: .main) { [weak self] notification in
                     MainActor.assumeIsolated {
                         guard let self, let editor = notification.object as? NSTextView,
-                              self.host?.active.currentEditor() === editor else { return }
+                              let field = self.host?.active, field.currentEditor() === editor,
+                              field.window?.firstResponder === editor,
+                              self.selectionOnNextEdit == nil else { return }
                         self.lastSelection = editor.selectedRange()
                     }
                 }
@@ -259,13 +365,22 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
             selectionObserver = nil
             if let editor = host?.active.currentEditor() as? NSTextView { editor.string = "" }
             host?.masked.stringValue = ""; host?.visible.stringValue = ""
+            acceptedText = ""
             selectionOnNextEdit = nil
             host = nil
+        }
+        /// Supply the range to AppKit's select operation itself, before it
+        /// configures its shared field editor for a keyboard focus transition.
+        func selectionForNativeFocus(_ field: NSTextField) -> NSRange? {
+            guard host?.active === field, let selection = selectionOnNextEdit else { return nil }
+            let length = acceptedText.utf16.count
+            let location = selection.location == NSNotFound ? length : min(selection.location, length)
+            return NSRange(location: location, length: min(selection.length, length - location))
         }
         func controlTextDidBeginEditing(_ notification: Notification) {
             guard let field = notification.object as? NSTextField,
                   let editor = field.currentEditor() as? NSTextView else { return }
-            editingChanged(true)
+            publishEditingAfterNativeTransition()
             configureLiteralEditing(editor)
             if let selection = selectionOnNextEdit {
                 // Tab/Space may focus the eye before the field type changes.
@@ -275,16 +390,75 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
                 let location = selection.location == NSNotFound ? length : min(selection.location, length)
                 let restored = NSRange(location: location, length: min(selection.length, length - location))
                 editor.setSelectedRange(restored)
-                lastSelection = restored; selectionOnNextEdit = nil
+                lastSelection = restored
+                // AppKit may select all after the begin callback. Only undo
+                // that default, never a different range or a subsequent edit.
+                DispatchQueue.main.async { [weak self, weak field, weak editor] in
+                    guard let self, let field, let editor,
+                          self.host?.active === field, field.currentEditor() === editor,
+                          self.selectionOnNextEdit == selection else { return }
+                    if field.window?.firstResponder === editor, editor.string.utf16.count == length,
+                       editor.selectedRange() == NSRange(location: 0, length: length) {
+                        editor.setSelectedRange(restored)
+                    }
+                    self.lastSelection = editor.selectedRange()
+                    self.selectionOnNextEdit = nil
+                }
             } else { lastSelection = editor.selectedRange() }
         }
         func controlTextDidEndEditing(_ notification: Notification) {
-            editingChanged(false)
+            publishEditingAfterNativeTransition()
+        }
+        private func publishEditingAfterNativeTransition() {
+            // Replacing the native field can start/end editing synchronously
+            // from updateNSView. Read the final focus before touching SwiftUI.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let field = self.host?.active else { return }
+                let editing = field.currentEditor().map { field.window?.firstResponder === $0 } ?? false
+                self.editingChanged(editing)
+            }
+        }
+        private var editVersion: UInt64 = 0
+        func restoreRejectedRange(_ range: NSRange) {
+            guard let field = host?.active, let editor = field.currentEditor() as? NSTextView else { return }
+            let version = editVersion
+            DispatchQueue.main.async { [weak self, weak field, weak editor] in
+                guard let self, let field, let editor, self.editVersion == version,
+                      self.host?.active === field, field.window?.firstResponder === editor,
+                      field.currentEditor() === editor, editor.string == self.acceptedText else { return }
+                let length = self.acceptedText.utf16.count
+                let start = range.location == NSNotFound ? length : min(range.location, length)
+                let retained = NSRange(location: start, length: min(range.length, length - start))
+                editor.setSelectedRange(retained)
+                self.lastSelection = retained
+            }
         }
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField, field === host?.active else { return }
-            if let editor = field.currentEditor() as? NSTextView { lastSelection = editor.selectedRange() }
-            changed(field.stringValue)
+            guard !restoringEdit, let field = notification.object as? NSTextField, field === host?.active else { return }
+            let editor = field.currentEditor() as? NSTextView
+            let proposed = editor?.string ?? field.stringValue
+            if let formatter = field.formatter as? PasswordInputFormatter,
+               let violation = formatter.inputPolicy.inputLimitError(proposed) {
+                // AppKit may keep the rejected text in its live editor. Restore
+                // synchronously, before another keystroke or paste can extend it.
+                restoringEdit = true
+                defer { restoringEdit = false }
+                let selection = formatter.rejectedSelection ?? lastSelection
+                if formatter.rejectedSelection == nil { formatter.validationChanged(violation) }
+                field.stringValue = acceptedText
+                if let editor {
+                    if editor.string != acceptedText { editor.string = acceptedText }
+                    let length = acceptedText.utf16.count
+                    let start = min(selection.location, length)
+                    lastSelection = NSRange(location: start, length: min(length - start, selection.length))
+                    editor.setSelectedRange(lastSelection)
+                }
+                return
+            }
+            if let editor { lastSelection = editor.selectedRange() }
+            if proposed != acceptedText { editVersion &+= 1 }
+            acceptedText = proposed
+            changed(proposed)
         }
         func configureLiteralEditing(_ editor: NSTextView) {
             editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -293,18 +467,18 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
             editor.isAutomaticSpellingCorrectionEnabled = false
         }
         func update(_ view: Host, text: String, revealed: Bool, enabled: Bool,
-                    placeholder: String, label: String, inputID: String) {
+                    label: String, inputID: String) {
+            acceptedText = text
             let previous = view.active
             let editor = previous.currentEditor() as? NSTextView
             let editing = editor != nil && view.window?.firstResponder === editor
-            if let editor { lastSelection = editor.selectedRange() }
+            if editing, let editor { lastSelection = editor.selectedRange() }
             let changedField = view.revealed != revealed
-            if changedField { selectionOnNextEdit = lastSelection }
+            if changedField, editing || selectionOnNextEdit == nil { selectionOnNextEdit = lastSelection }
             // Only update changed values: assigning on every render resets a
             // native editor's caret even when the password itself is unchanged.
             for field in [view.masked, view.visible] {
                 if field.stringValue != text { field.stringValue = text }
-                field.placeholderString = placeholder
                 field.setAccessibilityLabel(label)
             }
             view.revealed = revealed
@@ -325,6 +499,9 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
                     let preserved = NSRange(location: location, length: min(selection.length, length - location))
                     next.setSelectedRange(preserved)
                     lastSelection = preserved
+                    // A synchronous editing transfer already consumed the
+                    // handoff. Later selection edits must become authoritative.
+                    selectionOnNextEdit = nil
                 }
             }
         }
@@ -333,25 +510,49 @@ private struct ElephantoSecureNativeInput: NSViewRepresentable {
         Coordinator(changed: { text = $0 }, editingChanged: editingChanged)
     }
     func makeNSView(context: Context) -> Host {
-        let host = Host(frame: .init(x: 0, y: 0, width: 200, height: 22))
+        let host = Host(frame: .init(x: 0, y: 0, width: 200, height: 34))
         context.coordinator.host = host
         host.masked.delegate = context.coordinator; host.visible.delegate = context.coordinator
+        host.inputFormatter.restoreRejectedRange = { [weak coordinator = context.coordinator] range in
+            coordinator?.restoreRejectedRange(range)
+        }
+        let coordinator = context.coordinator
+        (host.masked.cell as? SecureCenteredPasswordFieldCell)?.selectionForNativeFocus = { [weak coordinator, weak host] in
+            guard let host else { return nil }
+            return coordinator?.selectionForNativeFocus(host.masked)
+        }
+        (host.visible.cell as? SecureCenteredTextFieldCell)?.selectionForNativeFocus = { [weak coordinator, weak host] in
+            guard let host else { return nil }
+            return coordinator?.selectionForNativeFocus(host.visible)
+        }
         context.coordinator.observeSelection()
         return host
     }
     func updateNSView(_ view: Host, context: Context) {
         context.coordinator.changed = { text = $0 }
         context.coordinator.editingChanged = editingChanged
-        view.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let appearance: NSAppearance.Name = scheme == .dark ? .darkAqua : .aqua
+        let appearanceChanged = view.appearance?.name != appearance
+        if appearanceChanged { view.appearance = NSAppearance(named: appearance) }
+        view.inputFormatter.inputPolicy = inputPolicy
         view.inputFormatter.validationChanged = inputValidationChanged
         for field in [view.masked, view.visible] {
-            field.formatter = enforcesNewPasswordLimits ? view.inputFormatter : nil
+            if field.formatter !== view.inputFormatter { field.formatter = view.inputFormatter }
+            if appearanceChanged || field.placeholderAttributedString?.string != placeholder {
+                // AppKit can resolve a translucent label against the system theme
+                // when switching credentials. Use the sheet's actual scheme.
+                field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+                    .font: NSFont.systemFont(ofSize: 13),
+                    .foregroundColor: NSColor(white: scheme == .dark ? 0.72 : 0.38, alpha: 1)
+                ])
+            }
         }
         context.coordinator.update(view, text: text, revealed: revealed, enabled: isEnabled,
-            placeholder: placeholder, label: label, inputID: inputID)
+            label: label, inputID: inputID)
     }
     static func dismantleNSView(_ view: Host, coordinator: Coordinator) {
         view.inputFormatter.validationChanged = { _ in }
+        view.inputFormatter.restoreRejectedRange = { _ in }
         view.masked.delegate = nil; view.visible.delegate = nil
         coordinator.stop()
     }
@@ -707,12 +908,18 @@ struct ElephantoSecureVisibilitySheet: View {
     @State private var password = ""
     @State private var busy = false
     @State private var failure: String?
+    @State private var credentialRejections = 0
+    @State private var inputLimit = VerificationInputLimit()
+    @Environment(\.elephantoControlSoundOnActivation) private var soundOnActivation
     @State private var requiresSetup: Bool
     @MainActor init(model: ArchiveSecurityModel, request: ElephantoSecureVisibilityRequest,
          isCurrent: @escaping () -> Bool, onAuthorize: @escaping (ArchiveKeyEnvelope) -> Void) {
         self.model = model; self.request = request
         self.isCurrent = isCurrent; self.onAuthorize = onAuthorize
         _requiresSetup = State(initialValue: model.currentEnvelope == nil && !model.settingsUnreadable)
+    }
+    private var canAuthorize: Bool {
+        !busy && !model.settingsUnreadable && !model.isBusy && inputLimit.canAttempt(password)
     }
     var body: some View {
         Group {
@@ -721,64 +928,70 @@ struct ElephantoSecureVisibilitySheet: View {
                     if isCurrent() { onAuthorize(envelope) }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     ElephantoInlineAlertWindowControls(close: { if !busy { dismiss() } })
                         .frame(width: 58, height: 14).disabled(busy)
                         .background(NativeLayoutMarker("secure-dialog-native-window-controls"))
                     Label("Show hidden Elephantos", systemImage: "lock.shield")
                         .font(.title2.weight(.semibold))
-                    Text("Enter your Elephanto Secure password. This is the same password used for protected archives. Backups and schedules stay unchanged.")
+                    Text("Use the same password as for protected archives. Backups and schedules stay unchanged.")
                         .font(.callout).foregroundStyle(ElephantoSecondaryText())
                         .fixedSize(horizontal: false, vertical: true)
-                    ElephantoSecureInput(placeholder: "Elephanto Secure password", text: $password,
-                        label: "Elephanto Secure password", visibilityLabel: "password")
-                        .disabled(busy || model.settingsUnreadable || model.isBusy)
-                    Text("Forgot your password? Use Change Password in Elephanto Secure with a saved recovery key, then enter the new password here.")
-                        .font(.callout).foregroundStyle(ElephantoSecondaryText())
-                        .fixedSize(horizontal: false, vertical: true)
-                    // Reference messages reserve the same feedback geometry before,
-                    // during and after verification. Only the actual error is exposed
-                    // to accessibility; unexpected longer errors remain scrollable.
-                    ZStack(alignment: .topLeading) {
-                        ForEach(Array([
-                            "Elephanto Secure settings could not be read. Restore them in Preferences before showing hidden Elephantos.",
-                            ArchiveSecurityError.invalidArchive.localizedDescription,
-                            ArchiveSecurityError.wrongCredential.localizedDescription,
-                            ElephantoSecureVisibilityError.settingsChanged.localizedDescription
-                        ].enumerated()), id: \.offset) { _, reference in
-                            Text(reference).font(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .hidden().accessibilityHidden(true)
-                        }
+                    VStack(alignment: .leading, spacing: 6) {
+                        SecureFieldHeading(title: "Elephanto Secure password", detail: NewPasswordPolicy.lengthDescription)
+                        ElephantoSecureInput(placeholder: "Enter your password", text: $password,
+                            label: "Elephanto Secure password", visibilityLabel: "password",
+                            submissionRejections: credentialRejections,
+                            inputPolicy: .password,
+                            inputValidationChanged: { inputLimit.error = $0 })
+                            .disabled(busy || model.settingsUnreadable || model.isBusy)
+                            .onChange(of: password) { value in
+                                if !value.isEmpty { failure = nil }
+                            }
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .overlay(alignment: .topLeading) {
-                        ScrollView(.vertical) {
-                            if let message = model.settingsUnreadable
-                                ? "Elephanto Secure settings could not be read. Restore them in Preferences before showing hidden Elephantos."
-                                : failure {
-                                Text(message).font(.callout).foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Forgot your password? In Elephanto Secure, choose Change Password and use a saved recovery key. Enter the new password here.")
+                            .font(.callout).foregroundStyle(ElephantoSecondaryText())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(NativeLayoutMarker("secure-password-guidance"))
+                        // Reference messages reserve the same feedback geometry before,
+                        // during and after verification. Only the actual error is exposed
+                        // to accessibility; unexpected longer errors remain scrollable.
+                        ZStack(alignment: .topLeading) {
+                            ForEach(Array([
+                                "Elephanto Secure settings could not be read. Restore them in Preferences before showing hidden Elephantos.",
+                                ArchiveSecurityError.invalidArchive.localizedDescription,
+                                incorrectCredentialMessage(recovery: false),
+                                ElephantoSecureVisibilityError.settingsChanged.localizedDescription
+                            ].enumerated()), id: \.offset) { _, reference in
+                                Text(reference).font(.callout)
                                     .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .accessibilityIdentifier("secure-password-error")
+                                    .hidden().accessibilityHidden(true)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .overlay(alignment: .topLeading) {
+                            ScrollView(.vertical) {
+                                if let message = model.settingsUnreadable
+                                    ? "Elephanto Secure settings could not be read. Restore them in Preferences before showing hidden Elephantos."
+                                    : inputLimit.message ?? failure {
+                                    SecureErrorRow(message: message, identifier: "secure-password-error")
+                                }
+                            }
+                        }
+                        .background(NativeLayoutMarker("secure-password-feedback"))
+                        HStack {
+                            Spacer()
+                            ElephantoDialogAction(kind: .cancel) { dismiss() }
+                                .elephantoKeyboardFocusable().disabled(busy)
+                            KeyboardButton("Show Hidden", systemImage: "eye", action: authorize)
+                                .environment(\.elephantoControlSoundOnActivation, false)
+                                .buttonStyle(ElephantoAccentProminentButtonStyle(minimumWidth: 133))
+                                .elephantoKeyboardFocusable().keyboardShortcut(.defaultAction)
+                                .disabled(!canAuthorize)
+                        }
+                        .background(NativeLayoutMarker("secure-password-footer"))
                     }
-                    .background(NativeLayoutMarker("secure-password-feedback"))
-                    HStack {
-                        Group {
-                            if busy { ElephantoOperationIndicator() }
-                            else { Color.clear }
-                        }.frame(width: 16, height: 16).accessibilityHidden(!busy)
-                        Spacer()
-                        ElephantoDialogAction(kind: .cancel) { dismiss() }
-                            .elephantoKeyboardFocusable().disabled(busy)
-                        KeyboardButton("Show Hidden", systemImage: "eye", action: authorize)
-                            .buttonStyle(ElephantoAccentProminentButtonStyle(minimumWidth: 133))
-                            .elephantoKeyboardFocusable().keyboardShortcut(.defaultAction)
-                            .disabled(busy || password.isEmpty || model.settingsUnreadable || model.isBusy)
-                    }
-                    .background(NativeLayoutMarker("secure-password-footer"))
                 }
                 .padding(24).frame(width: 460)
                 .background(NativeLayoutMarker("secure-password-sheet-card"))
@@ -789,18 +1002,27 @@ struct ElephantoSecureVisibilitySheet: View {
         }
     }
     private func authorize() {
-        guard !busy, isCurrent(), !password.isEmpty, let expected = model.currentEnvelope else { return }
+        guard canAuthorize, isCurrent(), let expected = model.currentEnvelope else { return }
         let entered = password
-        password = ""; busy = true; failure = nil
+        // The disabled input masks the entry until rejection or sheet dismissal.
+        busy = true; failure = nil
         Task {
             do {
                 try await model.verifyHiddenElephantosPassword(entered, expected: expected)
-                // Keep the checking footprint until the native sheet detaches;
-                // publishing an idle frame here causes a visible intermediate resize.
+                // Keep the controls locked until the native sheet detaches.
                 guard isCurrent() else { return }
+                if soundOnActivation { ElephantoSoundPlayer.playSelected() }
                 onAuthorize(expected)
                 dismiss()
-            } catch { busy = false; failure = error.localizedDescription }
+            } catch {
+                guard isCurrent() else { return }
+                password = ""
+                busy = false
+                if case ArchiveSecurityError.wrongCredential = error {
+                    failure = incorrectCredentialMessage(recovery: false)
+                    credentialRejections += 1
+                } else { failure = error.localizedDescription }
+            }
         }
     }
 }
@@ -1098,39 +1320,207 @@ struct ArchiveSecurityPreferences: View {
 
 struct ArchiveRecoveryNotice: View {
     @Environment(\.colorScheme) private var scheme
+    var emphasized = false
+
     var body: some View {
+        let lead = "Keep your password and recovery keys safe."
+        let details = "Elephanto does not upload them or offer account recovery. If you lose your password and all recovery keys, encrypted archives cannot be recovered."
+        let shape = RoundedRectangle(cornerRadius: emphasized ? 10 : 11, style: .continuous)
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.shield").elephantoIconHoverFeedback().padding(.top, 1)
-            Text("Keep your password and recovery keys safe. Elephanto does not upload them or offer account recovery. If you lose your password and all recovery keys, encrypted archives cannot be recovered.")
+            Image(systemName: emphasized ? "exclamationmark.triangle" : "exclamationmark.shield")
+                .elephantoIconHoverFeedback().padding(.top, 1)
+            (emphasized ? Text("\(Text(lead).bold()) \(details)") : Text(lead + " " + details))
                 .font(ElephantoTypography.supporting)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.78, blue: 0.43)
                          : Color(red: 0.48, green: 0.29, blue: 0.06))
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(scheme == .dark ? 0.13 : 0.10),
-                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(Color.orange.opacity(scheme == .dark ? 0.13 : 0.10), in: shape)
+        .overlay { if emphasized { shape.strokeBorder(Color.orange.opacity(0.28), lineWidth: 1) } }
+    }
+}
+
+private struct PasswordChangeDetails: View {
+    @Environment(\.elephantoAccentTheme) private var accent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("WHAT CHANGES").font(.system(size: 11, weight: .bold)).tracking(0.6)
+                .foregroundStyle(ElephantoSecondaryText())
+                .background(NativeLayoutMarker("secure-change-details-title"))
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .accessibilityAddTraits(.isHeader)
+            Divider()
+            row("lock", "Hidden Elephantos and future archives", "Use the new password.")
+            Divider()
+            row("archivebox", "Existing archives", "Keep their original password.")
+            Divider()
+            row("shield", "Recovery keys and Archive Protection", "Recovery keys still work. Archive Protection stays on.")
+        }
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1) }
+        .background(NativeLayoutMarker("secure-change-details"))
+    }
+
+    private func row(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Image(systemName: symbol).frame(width: 16)
+                .foregroundStyle(ElephantoReadableTint(accent.fill)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .bold))
+                Text(detail).font(ElephantoTypography.supporting).foregroundStyle(ElephantoSecondaryText())
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct NewPasswordGuidance: View {
+    @Environment(\.colorScheme) private var scheme
+    private let level: Int
+    private enum RuleState: String { case pending, met, unmet }
+    private let length: RuleState
+    private let special: RuleState
+    private let match: RuleState
+    private let compactRules: Bool
+
+    init(password: String, confirmation: String, passwordRejected: Bool, confirmationRejected: Bool,
+         compactRules: Bool = false) {
+        self.compactRules = compactRules
+        let untouched = password.isEmpty && !passwordRejected
+        let validLength = !passwordRejected && NewPasswordPolicy.hasValidLength(password)
+        let hasSpecial = !passwordRejected && NewPasswordPolicy.hasSpecialCharacter(password)
+        length = untouched ? .pending : validLength ? .met : .unmet
+        special = untouched ? .pending : hasSpecial ? .met : .unmet
+        if confirmation.isEmpty && !confirmationRejected {
+            match = .pending
+        } else {
+            // Check equality independently, but never credit a stale value after a refused edit.
+            match = !passwordRejected && !confirmationRejected && password == confirmation ? .met : .unmet
+        }
+        level = passwordRejected || password.isEmpty ? 0 : validLength ? Self.estimate(password) : 1
+    }
+
+    // Advisory only. Never use a strength estimate to authorize a password.
+    private static func estimate(_ password: String) -> Int {
+        let characters = Array(password)
+        let unique = Set(characters).count
+        guard unique >= 5 else { return 1 }
+        for period in 1...(characters.count / 2) {
+            if characters.indices.allSatisfy({ characters[$0] == characters[$0 % period] }) { return 1 }
+        }
+        let sequences = ["abcdefghijklmnopqrstuvwxyz", "01234567890123456789", "qwertyuiopasdfghjklzxcvbnm"]
+        let run = 8
+        for end in characters.indices where end >= run - 1 {
+            let part = String(characters[(end + 1 - run)...end]).lowercased()
+            let reverse = String(part.reversed())
+            if sequences.contains(where: { $0.contains(part) || $0.contains(reverse) }) { return 1 }
+        }
+        if characters.count >= 16 && unique >= 10 { return 4 }
+        if characters.count >= 12 && unique >= 8 { return 3 }
+        return 2
+    }
+
+    var body: some View {
+        let label = ["Strength", "Weak", "Fair", "Good", "Strong"][level]
+        let muted = ElephantoSecondaryText.color(for: scheme)
+        let tint = ElephantoReadableTint.color([muted, .red, .orange, .teal, .green][level], for: scheme)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    ForEach(0..<4, id: \.self) { index in
+                        Capsule().fill(index < level ? tint : Color.primary.opacity(0.14))
+                            .frame(maxWidth: .infinity).frame(height: 4)
+                    }
+                }
+                .background(NativeLayoutMarker("secure-password-strength-bars-\(level)"))
+                Text(label).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint).frame(width: 52, alignment: .trailing)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Password strength")
+            .accessibilityValue(level == 0 ? "Not assessed" : label)
+            HStack(spacing: 12) {
+                rule(NewPasswordPolicy.lengthDescription, state: length, id: "length")
+                rule("Special character", state: special, id: "special")
+                    .quickHelp(NewPasswordPolicy.specialCharacterGuidance)
+                    .accessibilityHint(NewPasswordPolicy.specialCharacterGuidance)
+                rule("Passwords match", state: match, id: "match")
+            }
+        }
+        .background(NativeLayoutMarker("secure-password-strength"))
+    }
+
+    private func rule(_ title: String, state: RuleState, id: String) -> some View {
+        let presentation: (symbol: String, color: Color, value: String)
+        switch state {
+        case .pending:
+            presentation = ("circle", ElephantoSecondaryText.color(for: scheme), "Not entered")
+        case .met:
+            presentation = ("checkmark.circle.fill", scheme == .dark ? .green : Color(red: 0.21, green: 0.54, blue: 0.30), "Met")
+        case .unmet:
+            presentation = ("xmark.circle.fill", scheme == .dark ? .red : Color(red: 0.78, green: 0.28, blue: 0.26), "Not met")
+        }
+        return HStack(spacing: 6) {
+            Image(systemName: presentation.symbol)
+                .font(.system(size: compactRules ? 11 : 13))
+                .foregroundStyle(presentation.color).frame(width: compactRules ? 13 : 15)
+            Text(title).font(.system(size: compactRules ? 10 : 12, weight: .semibold)).foregroundStyle(.primary)
+        }
+        .background(NativeLayoutMarker("secure-password-rule-\(id)-\(state.rawValue)"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(presentation.value)
+    }
+}
+
+private struct SecureErrorRow: View {
+    let message: String
+    let identifier: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let lightAmber = Color(red: 0.60, green: 0.36, blue: 0.04)
+        HStack(alignment: .top, spacing: 5) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.76, blue: 0.28) : lightAmber)
+                .frame(width: 14, height: 15)
+                .background(NativeLayoutMarker("secure-error-icon").allowsHitTesting(false))
+                .accessibilityHidden(true)
+            Text(message).font(.callout).foregroundStyle(scheme == .dark ? Color.orange : lightAmber)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(NativeLayoutMarker("secure-error-text").allowsHitTesting(false))
+                .accessibilityLabel(message)
+                .accessibilityIdentifier(identifier)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NativeLayoutMarker("secure-error-row").allowsHitTesting(false))
     }
 }
 
 private struct ArchivePasswordFormFeedback: View {
     let message: String?
     var guidance: String? = nil
+    var reservedHeight: CGFloat = 48
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let guidance {
                 Text(guidance).font(.callout).fixedSize(horizontal: false, vertical: true)
                     .hidden().accessibilityHidden(true)
+            } else {
+                // Reserve the full width even when there is no guidance text.
+                Color.clear.accessibilityHidden(true)
             }
         }
-        .frame(height: guidance == nil ? 48 : nil)
+        .frame(height: guidance == nil ? reservedHeight : nil)
         .overlay(alignment: .topLeading) {
             ScrollView {
                 if let message {
-                    Text(message).font(.callout).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("secure-new-password-error")
+                    SecureErrorRow(message: message, identifier: "secure-new-password-error")
                 } else if let guidance {
                     Text(guidance).font(.callout).foregroundStyle(ElephantoSecondaryText())
                         .fixedSize(horizontal: false, vertical: true)
@@ -1139,6 +1529,19 @@ private struct ArchivePasswordFormFeedback: View {
             }
         }
         .background(NativeLayoutMarker("secure-new-password-feedback"))
+    }
+}
+
+enum PasswordChangeSubmission: Equatable {
+    case incomplete, mismatch, ready
+
+    init(password: String, confirmation: String) {
+        guard NewPasswordPolicy.isValid(password), !confirmation.isEmpty,
+              NewPasswordPolicy.inputLimitError(confirmation) == nil else {
+            self = .incomplete
+            return
+        }
+        self = password == confirmation ? .ready : .mismatch
     }
 }
 
@@ -1153,10 +1556,22 @@ struct ArchivePasswordChange: View {
     @State private var hint = ""
     @State private var busy = false
     @State private var failure: String?
+    @State private var credentialRejections = 0
+    @State private var inputLimit = VerificationInputLimit()
+    @Environment(\.elephantoControlSoundOnActivation) private var soundOnActivation
     @State private var passwordInputFailure: String?
     @State private var confirmationInputFailure: String?
     @State private var manualSavePassword = ""
     @State private var showManualSave = false
+    @State private var confirmationRejections = 0
+
+    private var submission: PasswordChangeSubmission {
+        guard !busy, inputLimit.canAttempt(credential, recovery: useRecovery), passwordInputFailure == nil, confirmationInputFailure == nil else {
+            return .incomplete
+        }
+        return PasswordChangeSubmission(password: password, confirmation: confirmation)
+    }
+
     var body: some View {
         Group {
             if showManualSave {
@@ -1168,57 +1583,88 @@ struct ArchivePasswordChange: View {
         .onDisappear { credential = ""; password = ""; confirmation = ""; manualSavePassword = "" }
     }
     private var form: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 8) {
             ElephantoInlineAlertWindowControls(close: { if !busy { dismiss() } })
                 .frame(width: 58, height: 14).disabled(busy)
                 .background(NativeLayoutMarker("secure-dialog-native-window-controls"))
-            Label("Change Elephanto Secure Password", systemImage: "lock.rotation").elephantoIconHoverFeedback().font(.title2.weight(.semibold))
+            Label("Change Elephanto Secure Password", systemImage: "lock.rotation")
+                .elephantoIconHoverFeedback()
+                .font(.title2.weight(.semibold))
+                .background(NativeLayoutMarker("secure-change-title"))
+                .padding(.top, 8)
             Picker("Verify with", selection: $useRecovery.withControlSound(deferred: true)) {
                 Text("Current password").tag(false)
                 Text("Recovery key").tag(true)
             }
             .pickerStyle(.segmented).elephantoKeyboardFocusable()
             .keyboardControlLabel("Password verification method").disabled(busy)
-            .onChange(of: useRecovery) { _ in credential = ""; failure = nil }
-            Text("Verify with your current password or a saved recovery key.")
-                .font(.callout).foregroundStyle(ElephantoSecondaryText())
-                .background(NativeLayoutMarker("secure-change-mode-guidance"))
-            Text(useRecovery ? "Recovery key" : "Current password").font(.callout.weight(.semibold))
-            ElephantoSecureInput(placeholder: useRecovery ? "Enter your recovery key" : "Enter your current password",
-                text: $credential, label: useRecovery ? "Recovery key for password change" : "Current archive password",
-                visibilityLabel: useRecovery ? "recovery key" : "current password", resetKey: useRecovery ? "recovery" : "password")
-                .disabled(busy)
-            Text("New password").font(.callout.weight(.semibold))
-            ElephantoSecureInput(placeholder: "12–64 characters", text: $password,
-                label: "New archive password", visibilityLabel: "new password", resetKey: useRecovery ? "recovery" : "password",
-                enforcesNewPasswordLimits: true, inputValidationChanged: { passwordInputFailure = $0 }).disabled(busy)
-            Text("Confirm new password").font(.callout.weight(.semibold))
-            ElephantoSecureInput(placeholder: "Enter it again (12–64 characters)", text: $confirmation,
-                label: "Confirm new archive password", visibilityLabel: "password confirmation", resetKey: useRecovery ? "recovery" : "password",
-                enforcesNewPasswordLimits: true, inputValidationChanged: { confirmationInputFailure = $0 }).disabled(busy)
-            ArchivePasswordHintField(hint: $hint).disabled(busy)
-            ArchivePasswordFormFeedback(message: passwordInputFailure ?? confirmationInputFailure ?? failure,
-                guidance: "Hidden Elephantos and future archives use the new password. Existing archives keep their original password. All saved recovery keys still work, and Archive Protection remains enabled on your plans.")
-            ArchiveRecoveryNotice().background(NativeLayoutMarker("secure-change-warning"))
+            .onChange(of: useRecovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }
+            .background(NativeLayoutMarker("secure-change-mode-guidance"))
+            VStack(alignment: .leading, spacing: 6) {
+                SecureFieldHeading(title: useRecovery ? "Recovery key" : "Current password",
+                    detail: useRecovery ? RecoveryKeyInputPolicy.lengthDescription : nil, brightInDarkAppearance: true)
+                    .background(NativeLayoutMarker("secure-change-credential-label"))
+                ElephantoSecureInput(placeholder: useRecovery ? "Enter your saved recovery key" : "Enter your current password",
+                    text: $credential, label: useRecovery ? "Recovery key for password change" : "Current archive password",
+                    visibilityLabel: useRecovery ? "recovery key" : "current password", resetKey: useRecovery ? "recovery" : "password",
+                    submissionRejections: credentialRejections, inputPolicy: useRecovery ? .recoveryKey : .password,
+                    inputValidationChanged: { inputLimit.error = $0 })
+                    .disabled(busy)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                SecureFieldHeading(title: "New password", brightInDarkAppearance: true)
+                    .background(NativeLayoutMarker("secure-change-password-label"))
+                ElephantoSecureInput(placeholder: "Create a new password", text: $password,
+                    label: "New archive password", visibilityLabel: "new password", resetKey: useRecovery ? "recovery" : "password",
+                    inputPolicy: .password, inputValidationChanged: { passwordInputFailure = $0?.localizedDescription }).disabled(busy)
+                NewPasswordGuidance(password: password, confirmation: confirmation,
+                    passwordRejected: passwordInputFailure != nil, confirmationRejected: confirmationInputFailure != nil,
+                    compactRules: true)
+                    .padding(.bottom, 2)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                SecureFieldHeading(title: "Confirm new password", brightInDarkAppearance: true)
+                    .background(NativeLayoutMarker("secure-change-confirmation-label"))
+                ElephantoSecureInput(placeholder: "Re-enter your new password", text: $confirmation,
+                    label: "Confirm new archive password", visibilityLabel: "password confirmation", resetKey: useRecovery ? "recovery" : "password",
+                    submissionRejections: confirmationRejections, inputPolicy: .password,
+                    inputValidationChanged: { confirmationInputFailure = $0?.localizedDescription }).disabled(busy)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ArchivePasswordHintField(hint: $hint, brightTitleInDarkAppearance: true).disabled(busy)
+                ArchivePasswordFormFeedback(message: inputLimit.message ?? passwordInputFailure ?? confirmationInputFailure ?? failure,
+                    reservedHeight: 18)
+            }
+            PasswordChangeDetails()
+            ArchiveRecoveryNotice(emphasized: true).background(NativeLayoutMarker("secure-change-warning"))
+                .padding(.bottom, 8)
             HStack {
-                if busy { ElephantoOperationIndicator() }
                 Spacer()
                 ElephantoDialogAction(kind: .cancel) { dismiss() }
                     .elephantoKeyboardFocusable().disabled(busy)
                 KeyboardButton("Change Password", systemImage: "key.fill", action: save)
+                    .environment(\.elephantoControlSoundOnActivation, false)
                     .buttonStyle(ElephantoAccentProminentButtonStyle())
                     .elephantoKeyboardFocusable().keyboardShortcut(.defaultAction)
-                    .disabled(busy || passwordInputFailure != nil || confirmationInputFailure != nil || credential.isEmpty || !NewPasswordPolicy.isValid(password)
-                        || !NewPasswordPolicy.isValid(confirmation) || password != confirmation)
+                    .disabled(submission == .incomplete)
             }.background(NativeLayoutMarker("secure-change-footer"))
         }
-        .padding(24).frame(width: 480)
+        .padding(.horizontal, 24).padding(.vertical, 16).frame(width: 520)
+        .onChange(of: credential) { _ in failure = nil }
+        .onChange(of: password) { _ in failure = nil }
+        .onChange(of: confirmation) { _ in failure = nil }
         .interactiveDismissDisabled(busy)
         .keyboardNavigationScope { if !busy { dismiss() } }
     }
     private func save() {
-        guard !busy, passwordInputFailure == nil, confirmationInputFailure == nil, !credential.isEmpty, NewPasswordPolicy.isValid(password),
-              NewPasswordPolicy.isValid(confirmation), password == confirmation else { return }
+        switch submission {
+        case .incomplete: return
+        case .mismatch:
+            failure = "The new passwords don’t match. Enter the same password in both fields."
+            confirmationRejections += 1
+            return
+        case .ready: break
+        }
         busy = true; failure = nil
         let proof = credential, nextPassword = password, recoveryProof = useRecovery, nextHint = hint
         Task {
@@ -1231,10 +1677,17 @@ struct ArchivePasswordChange: View {
             do {
                 let (replacement, key) = try result.get()
                 try await model.replacePassword(replacement, key: key, expected: envelope)
+                if soundOnActivation { ElephantoSoundPlayer.playSelected() }
                 manualSavePassword = nextPassword
                 credential = ""; password = ""; confirmation = ""
                 showManualSave = true; busy = false
-            } catch { failure = error.localizedDescription; busy = false }
+            } catch {
+                busy = false
+                if case ArchiveSecurityError.wrongCredential = error {
+                    failure = incorrectCredentialMessage(recovery: recoveryProof)
+                    credentialRejections += 1
+                } else { failure = error.localizedDescription }
+            }
         }
     }
 }
@@ -1275,28 +1728,37 @@ struct ArchivePasswordSetup: View {
         }
     }
     private var form: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             ElephantoInlineAlertWindowControls(close: { if !busy { dismiss() } })
                 .frame(width: 58, height: 14).disabled(busy)
                 .background(NativeLayoutMarker("secure-dialog-native-window-controls"))
             Label(pending == nil ? "Set up Elephanto Secure" : "Save your five recovery keys", systemImage: "lock.shield").elephantoIconHoverFeedback()
                 .font(.title2.weight(.semibold))
             Text(protectingHiddenElephantos
-                 ? "Set up a password before changing hidden Elephanto visibility. This same password protects future encrypted archives. Cancel leaves visibility unchanged."
-                 : "Save your password and recovery keys. This password also shows hidden Elephantos. Plans with Archive Protection enabled create encrypted archives automatically.")
+                 ? "Use one password for hidden Elephantos and future protected archives. Cancel to leave visibility unchanged."
+                 : "Use one password for hidden Elephantos and future archives. Plans with Archive Protection encrypt archives automatically.")
                 .font(.callout).foregroundStyle(ElephantoSecondaryText())
             if pending == nil {
                 ArchiveRecoveryNotice()
-                Text("Elephanto Secure password").font(.callout.weight(.semibold))
-                ElephantoSecureInput(placeholder: "12–64 characters", text: $password,
-                    label: "Elephanto Secure password", visibilityLabel: "password", enforcesNewPasswordLimits: true,
-                    inputValidationChanged: { passwordInputFailure = $0 }).disabled(busy)
-                Text("Confirm password").font(.callout.weight(.semibold))
-                ElephantoSecureInput(placeholder: "Enter it again (12–64 characters)", text: $confirmation,
-                    label: "Confirm archive password", visibilityLabel: "password confirmation", enforcesNewPasswordLimits: true,
-                    inputValidationChanged: { confirmationInputFailure = $0 }).disabled(busy)
-                ArchivePasswordHintField(hint: $hint).disabled(busy)
-                Text("Only future archives are encrypted. Existing archives and backup folders keep their current protection.")
+                VStack(alignment: .leading, spacing: 6) {
+                    SecureFieldHeading(title: "Elephanto Secure password", detail: NewPasswordPolicy.lengthDescription,
+                        brightInDarkAppearance: true)
+                        .background(NativeLayoutMarker("secure-setup-password-heading"))
+                    ElephantoSecureInput(placeholder: "Create a password", text: $password,
+                        label: "Elephanto Secure password", visibilityLabel: "password", inputPolicy: .password,
+                        inputValidationChanged: { passwordInputFailure = $0?.localizedDescription }).disabled(busy)
+                    NewPasswordGuidance(password: password, confirmation: confirmation,
+                        passwordRejected: passwordInputFailure != nil, confirmationRejected: confirmationInputFailure != nil)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    SecureFieldHeading(title: "Confirm password", brightInDarkAppearance: true)
+                        .background(NativeLayoutMarker("secure-setup-confirm-heading"))
+                    ElephantoSecureInput(placeholder: "Re-enter your password", text: $confirmation,
+                        label: "Confirm archive password", visibilityLabel: "password confirmation", inputPolicy: .password,
+                        inputValidationChanged: { confirmationInputFailure = $0?.localizedDescription }).disabled(busy)
+                }
+                ArchivePasswordHintField(hint: $hint, brightTitleInDarkAppearance: true).disabled(busy)
+                Text("Protection on existing archives and backup folders stays unchanged.")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
             } else {
                 ScrollView {
@@ -1323,7 +1785,6 @@ struct ArchivePasswordSetup: View {
             }
             ArchivePasswordFormFeedback(message: passwordInputFailure ?? confirmationInputFailure ?? failure)
             HStack {
-                if busy { ElephantoOperationIndicator() }
                 Spacer()
                 ElephantoDialogAction(kind: .cancel) { dismiss() }.elephantoKeyboardFocusable().disabled(busy)
                 KeyboardButton(pending == nil ? "Continue" : "Finish Setup", systemImage: pending == nil ? "chevron.right" : "checkmark") { advance() }
@@ -1416,8 +1877,14 @@ struct ArchiveUnlockSheet: View {
     @State private var credential = ""
     @State private var busy = false
     @State private var failure: String?
+    @State private var credentialRejections = 0
+    @State private var inputLimit = VerificationInputLimit()
+    @Environment(\.elephantoControlSoundOnActivation) private var soundOnActivation
+    private var canUnlock: Bool {
+        !busy && inputLimit.canAttempt(credential, recovery: recovery)
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             ElephantoInlineAlertWindowControls(close: { if !busy { dismiss() } })
                 .frame(width: 58, height: 14).disabled(busy)
                 .background(NativeLayoutMarker("secure-dialog-native-window-controls"))
@@ -1427,11 +1894,18 @@ struct ArchiveUnlockSheet: View {
             }.pickerStyle(.segmented).elephantoKeyboardFocusable().disabled(busy)
                 .elephantoClickableShape(cornerRadius: 6)
                 .keyboardControlLabel("Archive unlock method")
-                .onChange(of: recovery) { _ in credential = ""; failure = nil }
-            ElephantoSecureInput(placeholder: recovery ? "Recovery key" : "Archive password", text: $credential,
-                label: recovery ? "Recovery key" : "Archive password", visibilityLabel: recovery ? "recovery key" : "archive password",
-                resetKey: recovery ? "recovery" : "password")
-                .disabled(busy)
+                .onChange(of: recovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }
+            VStack(alignment: .leading, spacing: 6) {
+                SecureFieldHeading(title: recovery ? "Recovery key" : "Archive password",
+                    detail: recovery ? RecoveryKeyInputPolicy.lengthDescription : NewPasswordPolicy.lengthDescription)
+                ElephantoSecureInput(placeholder: recovery ? "Enter your saved recovery key" : "Enter your archive password", text: $credential,
+                    label: recovery ? "Recovery key" : "Archive password", visibilityLabel: recovery ? "recovery key" : "archive password",
+                    resetKey: recovery ? "recovery" : "password", submissionRejections: credentialRejections,
+                    inputPolicy: recovery ? .recoveryKey : .password,
+                    inputValidationChanged: { inputLimit.error = $0 })
+                    .disabled(busy)
+                    .onChange(of: credential) { _ in failure = nil }
+            }
             if let hint = envelope.passwordHint, !hint.isEmpty {
                 Text("Password hint: \(hint)")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
@@ -1440,19 +1914,20 @@ struct ArchiveUnlockSheet: View {
                     .accessibilityHidden(recovery)
             }
             // The existing guidance sets the feedback height, including on retry.
-            ArchivePasswordFormFeedback(message: failure, guidance: scheduled
-                ? "Verify your existing password or a recovery key once. Future encrypted archives will be created automatically."
-                : "Unlocks browsing for this app session. No files are restored when you unlock.")
+            ArchivePasswordFormFeedback(message: inputLimit.message ?? failure,
+                guidance: scheduled
+                ? "Verify once to create protected archives automatically."
+                : "Browse this archive for this session. Unlocking does not restore files.")
             Text(scheduled ? "Enable Archive Protection in each plan you want to protect."
-                 : "Restoring or previewing creates readable files. Archive contents remain encrypted on your backup drive.")
+                 : "Previews and restores create readable files. The backup archive stays encrypted.")
                 .font(.callout).foregroundStyle(ElephantoSecondaryText())
             HStack {
-                if busy { ElephantoOperationIndicator() }
                 Spacer()
                 ElephantoDialogAction(kind: .cancel) { dismiss() }.elephantoKeyboardFocusable().disabled(busy)
                 KeyboardButton(scheduled ? "Update Protection" : "Unlock", systemImage: scheduled ? "lock.shield" : "lock.open") { unlock() }
+                    .environment(\.elephantoControlSoundOnActivation, false)
                     .buttonStyle(ElephantoAccentProminentButtonStyle())
-                    .elephantoKeyboardFocusable().keyboardShortcut(.defaultAction).disabled(credential.isEmpty || busy)
+                    .elephantoKeyboardFocusable().keyboardShortcut(.defaultAction).disabled(!canUnlock)
             }.background(NativeLayoutMarker("secure-unlock-footer"))
         }
         .padding(24).frame(width: 440)
@@ -1461,6 +1936,7 @@ struct ArchiveUnlockSheet: View {
         .onDisappear { credential = "" }
     }
     private func unlock() {
+        guard canUnlock else { return }
         busy = true; failure = nil
         let value = credential, useRecovery = recovery
         Task {
@@ -1473,10 +1949,17 @@ struct ArchiveUnlockSheet: View {
                     guard let setupModel else { throw ArchiveSecurityError.protectionSetupRequired }
                     try await setupModel.prepareAutomaticProtection(key: key, expected: envelope)
                 } else { ArchiveKeychain.rememberSession(key, id: envelope.id, namespace: namespace) }
+                if soundOnActivation { ElephantoSoundPlayer.playSelected() }
                 credential = ""; busy = false; onUnlock(); dismiss()
             } catch {
-                failure = (scheduled ? "Archive Protection could not be updated. " : "This archive could not be unlocked. ") + error.localizedDescription
                 busy = false
+                if case ArchiveSecurityError.wrongCredential = error {
+                    failure = incorrectCredentialMessage(recovery: useRecovery)
+                    credentialRejections += 1
+                } else {
+                    let prefix = scheduled ? "Archive Protection could not be updated. " : "This archive could not be unlocked. "
+                    failure = prefix + error.localizedDescription
+                }
             }
         }
     }
@@ -1484,17 +1967,25 @@ struct ArchiveUnlockSheet: View {
 
 struct ArchivePasswordHintField: View {
     @Binding var hint: String
+    var brightTitleInDarkAppearance = false
+    @FocusState private var focused: Bool
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Password hint (optional)").font(.callout.weight(.semibold))
+        VStack(alignment: .leading, spacing: 6) {
+            SecureFieldHeading(title: "Password hint", detail: "Optional",
+                brightInDarkAppearance: brightTitleInDarkAppearance)
+                .background(NativeLayoutMarker("secure-password-hint-heading"))
             TextField("A reminder only you understand", text: $hint)
                 .literalTextInput()
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($focused)
+                .padding(.horizontal, 10)
+                .modifier(SecureFieldSurface(focused: focused))
                 .keyboardControlLabel("Archive password hint")
                 .onChange(of: hint) { value in
                     if value.count > 160 { hint = String(value.prefix(160)) }
                 }
-            Text("Visible before unlocking and saved with future archives. Do not include your password.")
+            Text("Visible before unlock and saved in future archives. Never include your password.")
                 .font(.callout).foregroundStyle(ElephantoSecondaryText())
                 .fixedSize(horizontal: false, vertical: true)
         }

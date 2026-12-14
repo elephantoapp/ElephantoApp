@@ -779,12 +779,25 @@ enum SyncHistoryStore {
         let journal: Int
         let reason: Reason
     }
-    /// Complete retained unread membership, before either section is paged.
-    /// Nil means unknown/unavailable; an empty value is an authoritative zero.
-    struct NotificationUnreadProof: Sendable, Equatable {
+    enum NotificationSection: Sendable { case activity, errors }
+    struct NotificationMembership: Sendable, Equatable {
         var activity = Set<String>()
         var errors = Set<String>()
+
+        mutating func insert(_ record: SyncHistoryRecord) -> Bool {
+            if record.notificationNeedsAttention {
+                return !activity.contains(record.id) && errors.insert(record.id).inserted
+            }
+            return !errors.contains(record.id) && activity.insert(record.id).inserted
+        }
+
+        subscript(section: NotificationSection) -> Set<String> {
+            section == .activity ? activity : errors
+        }
     }
+    /// Complete retained unread membership, before either section is paged.
+    /// Nil means unknown/unavailable; an empty value is an authoritative zero.
+    typealias NotificationUnreadProof = NotificationMembership
     struct Snapshot: Sendable, Equatable {
         var records: [SyncHistoryRecord] = []
         var destinationRoles: [String: String] = [:]
@@ -793,6 +806,8 @@ enum SyncHistoryStore {
         var notificationUnreadActivity = SyncHistoryPresentationStore.UnreadSummary()
         var notificationUnreadErrors = SyncHistoryPresentationStore.UnreadSummary()
         var notificationUnreadProof: NotificationUnreadProof? = nil
+        // Read and unread entries captured before paging. Never dismiss a later arrival.
+        var notificationMembership = NotificationMembership()
         var unreadableFiles = 0
         var policyIssue: String? = nil
         var diagnosticReadIssues: [DiagnosticReadIssue] = []
@@ -1098,27 +1113,31 @@ enum SyncHistoryStore {
             + (names.count > shown.count ? "\n\(names.count) file changes. Open Sync History for the retained file list." : "")
     }
 
-    /// Bulk dismissal covers retained rows, including those outside the current
+    /// Bulk dismissal covers one section, including rows outside the current
     /// display pages. Read bounded pages into exact compact run/file selections,
     /// validate every page, then persist once. A partial/unreadable set cannot
     /// produce a partial success, and no date watermark can hide future events.
-    static func dismissAllNotifications(in directories: [URL], home: URL,
-                                        excludingJournalPaths: Set<String> = []) throws -> SyncHistoryPresentationStore.State {
+    static func dismissAllNotifications(in directories: [URL], home: URL, section: NotificationSection,
+                                        matching ids: Set<String>? = nil, excludingJournalPaths: Set<String> = []) throws -> SyncHistoryPresentationStore.State {
         var selection = SyncHistoryPresentationStore.DismissalSelection()
-        var activityBefore: NotificationCursor?, errorsBefore: NotificationCursor?
+        var before: NotificationCursor?
+        let errors = section == .errors
         let now = Date()
         repeat {
             guard !Task.isCancelled else { throw CancellationError() }
             let snapshot = load(in: directories, home: home, limit: 100_000, now: now,
-                notificationWindow: .init(activityBefore: activityBefore, errorsBefore: errorsBefore, presentation: .init()),
+                notificationWindow: .init(activityBefore: errors ? nil : before, errorsBefore: errors ? before : nil,
+                                          presentation: .init()),
                 excludingJournalPaths: excludingJournalPaths)
             guard snapshot.unreadableFiles == 0, snapshot.policyIssue == nil else { throw POSIXError(.EIO) }
-            selection.include(snapshot.records)
-            if !snapshot.notificationHasEarlierActivity && !snapshot.notificationHasEarlierErrors { break }
-            let nextActivity = snapshot.notificationActivityCursor ?? activityBefore
-            let nextErrors = snapshot.notificationErrorCursor ?? errorsBefore
-            guard nextActivity != activityBefore || nextErrors != errorsBefore else { throw POSIXError(.EIO) }
-            activityBefore = nextActivity; errorsBefore = nextErrors
+            selection.include(snapshot.records.filter {
+                $0.notificationNeedsAttention == errors && (ids?.contains($0.id) ?? true)
+            })
+            let hasEarlier = errors ? snapshot.notificationHasEarlierErrors : snapshot.notificationHasEarlierActivity
+            if !hasEarlier { break }
+            guard let next = errors ? snapshot.notificationErrorCursor : snapshot.notificationActivityCursor,
+                  next != before else { throw POSIXError(.EIO) }
+            before = next
         } while true
         guard !Task.isCancelled else { throw CancellationError() }
         return try SyncHistoryPresentationStore.dismiss(selection: selection, home: home)
@@ -1193,7 +1212,6 @@ enum SyncHistoryStore {
         let cap = max(1, min(limit, 100_000))
         var globalNotifications: [String: SyncHistoryRecord] = [:]
         var globalAliases: [String: Set<String>] = [:]
-        var countedNotificationIDs = Set<String>()
         var unreadProof = NotificationUnreadProof()
         for (url, lanes) in sources.sorted(by: { $0.key.path < $1.key.path }) {
             guard !Task.isCancelled else { return result }
@@ -1359,7 +1377,7 @@ enum SyncHistoryStore {
                     for record in row.records { result.notificationErrorGroups[record.id] = origin + ":" + row.id }
                 }
                 let allVisible = SyncHistoryPresentationStore.compactRows(window.presentation.visibleRecords(sourceRecords))
-                    .filter { countedNotificationIDs.insert($0.id).inserted }
+                    .filter { result.notificationMembership.insert($0) }
                 let unread = allVisible.filter { !window.presentation.isRead($0) }
                 for record in unread {
                     if record.notificationNeedsAttention { unreadProof.errors.insert(record.id) }
@@ -1400,7 +1418,7 @@ enum SyncHistoryStore {
                 record.notificationAliasIDs = (globalAliases[id] ?? []).filter { $0 != id }.sorted()
                 return record
             }
-            let visibleControls = window.presentation.visibleRecords(controls)
+            let visibleControls = window.presentation.visibleRecords(controls).filter { result.notificationMembership.insert($0) }
             for record in visibleControls where !window.presentation.isRead(record) { unreadProof.activity.insert(record.id) }
             result.notificationUnreadActivity.count = unreadProof.activity.count
             result.records += visibleControls.filter { window.activityBefore?.precedes($0) ?? true }

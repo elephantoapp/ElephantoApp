@@ -308,11 +308,16 @@ enum ArchiveQATrashIsolation {
     #endif
 }
 
-/// Creation policy only. Existing credentials remain verifiable at their original length.
+/// Setup and replacement enforce the full policy. Verification fields use
+/// the length bounds alone so earlier passwords need no special character.
 enum NewPasswordPolicy {
-    static let minimumCharacters = 12
-    static let maximumCharacters = 64
+    static let minimumCharacters = 8
+    static let maximumCharacters = 32
+    static let lengthDescription = "\(minimumCharacters)–\(maximumCharacters) characters"
     static let maximumUTF8Bytes = 4096
+    static let specialCharacterGuidance = "Include a punctuation mark or symbol, such as !, @, # or $."
+    private static let specialCharacters = CharacterSet.punctuationCharacters.union(.symbols)
+
     static func inputLimitError(_ password: String) -> ArchiveSecurityError? {
         // Bound work before counting grapheme clusters: one character may contain
         // arbitrarily many combining scalars. Never truncate the accepted value.
@@ -322,13 +327,50 @@ enum NewPasswordPolicy {
         if password.count > maximumCharacters { return .longPassword }
         return nil
     }
-    static func validationError(_ password: String) -> ArchiveSecurityError? {
+    private static func lengthError(_ password: String) -> ArchiveSecurityError? {
         if let error = inputLimitError(password) { return error }
         return password.count < minimumCharacters ? .shortPassword : nil
+    }
+    static func hasValidLength(_ password: String) -> Bool { lengthError(password) == nil }
+    static func hasSpecialCharacter(_ password: String) -> Bool {
+        password.unicodeScalars.contains { specialCharacters.contains($0) }
+    }
+    static func validationError(_ password: String) -> ArchiveSecurityError? {
+        if let error = lengthError(password) { return error }
+        return hasSpecialCharacter(password) ? nil : .missingSpecialCharacter
     }
     static func isValid(_ password: String) -> Bool { validationError(password) == nil }
     static func validate(_ password: String) throws {
         if let error = validationError(password) { throw error }
+    }
+}
+
+/// Formatting spaces and hyphens do not consume recovery-key positions.
+enum RecoveryKeyInputPolicy {
+    static let maximumDigits = 64
+    static let lengthDescription = "\(maximumDigits) hex digits"
+
+    static func isSeparator(_ character: Character) -> Bool {
+        character.isWhitespace || character == "-"
+    }
+
+    /// Use the same format check for button eligibility and actual verification.
+    static func normalizedHex(_ text: String) -> String? {
+        let hex = text.filter { !isSeparator($0) }
+        guard hex.utf8.count == maximumDigits,
+              hex.utf8.allSatisfy({ (0x30...0x39).contains($0)
+                  || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) })
+        else { return nil }
+        return hex
+    }
+
+    static func inputLimitError(_ text: String) -> ArchiveSecurityError? {
+        var positions = 0
+        for character in text where !isSeparator(character) {
+            positions += 1
+            if positions > maximumDigits { return .longRecoveryKey }
+        }
+        return nil
     }
 }
 
@@ -438,10 +480,11 @@ struct ArchiveKeyEnvelope: Codable, Equatable, Sendable, Identifiable {
         do {
             let wrapping: SymmetricKey
             if recovery {
-                let text = credential.filter { !$0.isWhitespace && $0 != "-" }
-                guard text.count == 64, text.allSatisfy(\.isHexDigit) else { throw ArchiveSecurityError.wrongCredential }
+                guard let text = RecoveryKeyInputPolicy.normalizedHex(credential) else {
+                    throw ArchiveSecurityError.wrongCredential
+                }
                 var bytes = Data()
-                for offset in stride(from: 0, to: 64, by: 2) {
+                for offset in stride(from: 0, to: RecoveryKeyInputPolicy.maximumDigits, by: 2) {
                     let start = text.index(text.startIndex, offsetBy: offset)
                     guard let byte = UInt8(text[start..<text.index(start, offsetBy: 2)], radix: 16) else {
                         throw ArchiveSecurityError.wrongCredential
@@ -469,16 +512,19 @@ struct ArchiveKeyEnvelope: Codable, Equatable, Sendable, Identifiable {
 }
 
 enum ArchiveSecurityError: LocalizedError {
-    case shortPassword, longPassword, oversizedPasswordText, invalidHint, wrongCredential, locked, protectionSetupRequired, invalidArchive, unsafeOwnership, keychain(OSStatus), cancelled
+    case shortPassword, longPassword, oversizedPasswordText, missingSpecialCharacter, longRecoveryKey
+    case invalidHint, wrongCredential, locked, protectionSetupRequired, invalidArchive, unsafeOwnership, keychain(OSStatus), cancelled
     var needsUnlock: Bool {
         switch self { case .locked, .keychain: return true; default: return false }
     }
     var errorDescription: String? {
         switch self {
         case .invalidHint: return "Use a hint of up to 160 characters without including your archive password."
-        case .shortPassword: return "Use an archive password with at least 12 characters."
-        case .longPassword: return "Password is too long. Use 12–64 characters."
+        case .shortPassword: return "Use at least \(NewPasswordPolicy.minimumCharacters) characters."
+        case .longPassword: return "Password is too long. Use \(NewPasswordPolicy.lengthDescription)."
         case .oversizedPasswordText: return "Password is too large. Use a shorter password."
+        case .missingSpecialCharacter: return NewPasswordPolicy.specialCharacterGuidance
+        case .longRecoveryKey: return "Recovery key is too long. Use \(RecoveryKeyInputPolicy.lengthDescription)."
         case .wrongCredential: return "The password or recovery key is incorrect."
         case .locked: return "This archive is locked. Enter its password or a recovery key to access its contents."
         case .protectionSetupRequired: return "Update Archive Protection in Preferences once with your existing password or a recovery key. Future encrypted archives will then be created automatically."

@@ -203,47 +203,139 @@ enum RetainedSavingsReader {
             let planID: String
             let url: URL
             let archive: Bool
+            let useBulk: Bool
         }
         private let requests: [Request]
         private var values: [String: RetainedSavingsMeasurement] = [:]
         private var overall = RetainedSavingsMeasurement()
         private struct FileIdentity: Hashable { let device: dev_t; let inode: ino_t }
         private struct FileFact { let bytes: Int64; let archive: Bool }
-        // Only the active plan needs per-file facts. Overall includes partial
-        // plans, so a separate identity set owns the completed-plan comparison.
-        private var currentFiles: [FileIdentity: FileFact] = [:]
+        // Overall includes pending plans. Price only the deduplicated, completed subset.
         private var measuredFiles = Set<FileIdentity>()
         private var measuredOverall: RetainedSavingsMeasurement?
         private(set) var publishImmediately = false
         private var reportedIssue = false
         private var globalFiles = Set<FileIdentity>()
         private var finishedPlans = Set<String>()
-        private var requestIndex = 0
-        private var destinationIndex = 0
-        private var jobs: [DirectoryJob] = []
-        private var nextJob = 0
-        private var currentJob: DirectoryJob?
-        // Only the current ancestry holds descriptors. Each finished subtree
-        // releases its stream immediately, and cancellation releases the stack.
-        private var directories: [DirectoryStream] = []
+        // A single parked walk lets short plans finish behind an oversized
+        // plan without running multiple scans or losing the open directory position.
+        private final class PlanWalk {
+            let index: Int
+            var destinationIndex = 0
+            var jobs: [DirectoryJob] = []
+            var nextJob = 0
+            var currentJob: DirectoryJob?
+            var directories: [DirectoryStream] = []
+            var files: [FileIdentity: FileFact] = [:]
+            init(_ index: Int) { self.index = index }
+        }
+        private var walk = PlanWalk(0)
+        private var parked: PlanWalk?
+        private var nextPlan = 1
+
+        private func startNextPlan() {
+            walk = PlanWalk(nextPlan)
+            nextPlan += 1
+        }
+
         private final class DirectoryStream {
             static let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
             let descriptor: Int32
-            let stream: UnsafeMutablePointer<DIR>
             let identity: FileIdentity
-            init?(_ descriptor: Int32, expected: FileIdentity? = nil) {
+            private var stream: UnsafeMutablePointer<DIR>?
+            private var buffer: UnsafeMutableRawPointer?
+            private static let capacity = 16_384
+            private var remaining = 0
+            private var offset = 0
+            private static let fields: attrlist = {
+                var list = attrlist()
+                list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+                list.commonattr = UInt32(ATTR_CMN_RETURNED_ATTRS) | UInt32(
+                    ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID)
+                list.fileattr = UInt32(ATTR_FILE_DATALENGTH)
+                return list
+            }()
+
+            init?(_ descriptor: Int32, expected: FileIdentity? = nil, bulk: Bool) {
                 guard descriptor >= 0 else { return nil }
                 var info = stat()
                 guard fstat(descriptor, &info) == 0 else { close(descriptor); return nil }
                 let identity = FileIdentity(device: info.st_dev, inode: info.st_ino)
-                guard expected == nil || identity == expected, let stream = fdopendir(descriptor) else {
-                    close(descriptor); return nil
-                }
+                guard expected == nil || identity == expected else { close(descriptor); return nil }
                 self.descriptor = descriptor
-                self.stream = stream
                 self.identity = identity
+                if bulk && faccessat(descriptor, ".", X_OK, 0) == 0 {
+                    buffer = .allocate(byteCount: Self.capacity, alignment: 8)
+                } else {
+                    stream = fdopendir(descriptor)
+                    guard stream != nil else { return nil }
+                }
             }
-            deinit { closedir(stream) }
+            deinit {
+                buffer?.deallocate()
+                if let stream { closedir(stream) } else { close(descriptor) }
+            }
+
+            // The name borrows the stream's buffer only until the next call.
+            // Batch regular file metadata. Directories still use fstatat/openat
+            // so mount and firmlink boundaries get their actual device and inode.
+            typealias Entry = (name: UnsafePointer<CChar>, length: Int, file: FileIdentity?, size: Int64)
+            func next() throws -> Entry? {
+                if let stream {
+                    errno = 0
+                    guard let entry = readdir(stream) else {
+                        if errno != 0 { throw POSIXError(.EIO) }
+                        return nil
+                    }
+                    let raw = UnsafeRawPointer(entry)
+                    let length = Int(raw.loadUnaligned(fromByteOffset: MemoryLayout<dirent>.offset(of: \.d_namlen)!, as: UInt16.self))
+                    let record = Int(raw.loadUnaligned(fromByteOffset: MemoryLayout<dirent>.offset(of: \.d_reclen)!, as: UInt16.self))
+                    guard length < record - Cursor.nameOffset else { throw POSIXError(.EIO) }
+                    return (raw.advanced(by: Cursor.nameOffset).assumingMemoryBound(to: CChar.self), length, nil, 0)
+                }
+                guard let buffer else { throw POSIXError(.EIO) }
+                if remaining == 0 {
+                    var list = Self.fields
+                    let count = getattrlistbulk(descriptor, &list, buffer, Self.capacity, UInt64(FSOPT_PACK_INVAL_ATTRS))
+                    if count < 0 {
+                        // Switch only before consuming the first record. Never
+                        // publish a truncated directory if a later batch fails.
+                        guard offset == 0, [EINVAL, ENOTSUP, ENOSYS].contains(errno),
+                              lseek(descriptor, 0, SEEK_SET) >= 0,
+                              let fallback = fdopendir(descriptor) else { throw POSIXError(.EIO) }
+                        stream = fallback
+                        return try next()
+                    }
+                    guard count > 0 else { return nil }
+                    remaining = Int(count)
+                    offset = 0
+                }
+                // Darwin packs fields in bitmap order on 4-byte boundaries:
+                // length, returned set, error, name reference, device, type,
+                // file ID and (for regular files) logical data length.
+                guard offset <= Self.capacity - 52 else { throw POSIXError(.EIO) }
+                let raw = UnsafeRawPointer(buffer.advanced(by: offset))
+                let record = Int(raw.loadUnaligned(as: UInt32.self))
+                guard record >= 52, record <= Self.capacity - offset else { throw POSIXError(.EIO) }
+                offset += record
+                remaining -= 1
+                let valid = raw.loadUnaligned(fromByteOffset: 4, as: attribute_set_t.self)
+                let reference = raw.loadUnaligned(fromByteOffset: 28, as: attrreference_t.self)
+                let start = 28 + Int(reference.attr_dataoffset)
+                let size = Int(reference.attr_length)
+                guard valid.commonattr & UInt32(ATTR_CMN_NAME) != 0, start >= 52,
+                      size > 0, size <= record - start else { throw POSIXError(.EIO) }
+                let name = raw.advanced(by: start).assumingMemoryBound(to: CChar.self)
+                let required = UInt32(ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID)
+                guard raw.loadUnaligned(fromByteOffset: 24, as: UInt32.self) == 0,
+                      valid.commonattr & required == required, valid.fileattr & UInt32(ATTR_FILE_DATALENGTH) != 0,
+                      raw.loadUnaligned(fromByteOffset: 40, as: UInt32.self) == 1, start >= 60 else {
+                    return (name, size - 1, nil, 0)
+                }
+                let key = FileIdentity(device: raw.loadUnaligned(fromByteOffset: 36, as: dev_t.self),
+                                       inode: raw.loadUnaligned(fromByteOffset: 44, as: ino_t.self))
+                return (name, size - 1, key, raw.loadUnaligned(fromByteOffset: 52, as: Int64.self))
+            }
         }
         private(set) var isFinished = false
 
@@ -263,7 +355,7 @@ enum RetainedSavingsReader {
                 values[planID, default: .init()].issues.append(message)
             }
         }
-        private func classifyStorage(_ url: URL, planID: String) {
+        private func classifyStorage(_ url: URL, planID: String) -> Bool {
             var ancestor = url.resolvingSymlinksInPath()
             let cloud = ancestor.path.contains("/Library/Mobile Documents/") || ancestor.path.contains("/Library/CloudStorage/")
             while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.path != "/" {
@@ -277,6 +369,7 @@ enum RetainedSavingsReader {
                 let message = "Cloud or network storage fees are not known to Elephanto."
                 if !values[planID, default: .init()].issues.contains(message) { values[planID, default: .init()].issues.append(message) }
             }
+            return local
         }
         private func prepare(_ destination: Request.Destination, planID: String) {
             let target = URL(fileURLWithPath: destination.target).standardizedFileURL
@@ -284,8 +377,8 @@ enum RetainedSavingsReader {
                 if BackupSafety.savedVolumeIsMounted(for: target.path),
                    (try? target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                     let canonical = target.resolvingSymlinksInPath()
-                    classifyStorage(canonical, planID: planID)
-                    jobs.append(.init(planID: planID, url: canonical, archive: false))
+                    let local = classifyStorage(canonical, planID: planID)
+                    walk.jobs.append(.init(planID: planID, url: canonical, archive: false, useBulk: local))
                 } else {
                     values[planID, default: .init()].localDestinationsOnly = false
                     issue("A live backup destination is unavailable.", planID: planID)
@@ -302,14 +395,14 @@ enum RetainedSavingsReader {
                     issue("An archive storage location is unavailable.", planID: planID); continue
                 }
                 let root = URL(fileURLWithPath: location.root)
-                classifyStorage(root, planID: planID)
+                _ = classifyStorage(root, planID: planID)
                 if FileManager.default.fileExists(atPath: root.path) {
                     do { _ = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) }
                     catch { issue("An archive storage location could not be read.", planID: planID); continue }
                 }
                 let oneLocation = BackupArchiveLineage(folder: nil, identity: location.identity, locations: [location])
                 for directory in BackupPaths.archiveDirectories(target: destination.target, lineage: oneLocation) {
-                    jobs.append(.init(planID: planID, url: directory, archive: true))
+                    walk.jobs.append(.init(planID: planID, url: directory, archive: true, useBulk: false))
                 }
             }
         }
@@ -318,19 +411,20 @@ enum RetainedSavingsReader {
         // looking up the entire parent path for every retained file.
         private static let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name)!
         private func readEntry(_ directory: DirectoryStream, job: DirectoryJob) {
-            errno = 0
-            guard let entry = readdir(directory.stream) else {
-                if errno != 0 {
-                    issue(job.archive ? "Some retained archives are unreadable." : "Some retained contents are unreadable.", planID: job.planID)
+            let item: DirectoryStream.Entry
+            do {
+                guard let next = try directory.next() else {
+                    walk.directories.removeLast()
+                    return
                 }
-                directories.removeLast()
+                item = next
+            } catch {
+                issue(job.archive ? "Some retained archives are unreadable." : "Some retained contents are unreadable.", planID: job.planID)
+                walk.directories.removeLast()
                 return
             }
-            let raw = UnsafeRawPointer(entry)
-            let length = Int(raw.loadUnaligned(fromByteOffset: MemoryLayout<dirent>.offset(of: \.d_namlen)!, as: UInt16.self))
-            let record = Int(raw.loadUnaligned(fromByteOffset: MemoryLayout<dirent>.offset(of: \.d_reclen)!, as: UInt16.self))
-            let name = raw.advanced(by: Self.nameOffset).assumingMemoryBound(to: CChar.self)
-            guard length > 0, length < record - Self.nameOffset, length < Int(MAXPATHLEN),
+            let name = item.name, length = item.length
+            guard length > 0, length < Int(MAXPATHLEN),
                   strnlen(name, length + 1) == length, memchr(name, 47, length) == nil else {
                 issue("Some retained files could not be measured.", planID: job.planID); return
             }
@@ -341,28 +435,35 @@ enum RetainedSavingsReader {
                 }
                 guard ArchiveCrypto.isArchive(job.url.appendingPathComponent(component, isDirectory: false)) else { return }
             }
+            if let key = item.file {
+                record(key, bytes: item.size, job: job)
+                return
+            }
             var info = stat()
             guard fstatat(directory.descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
                 issue("Some retained files could not be measured.", planID: job.planID); return
             }
             let key = FileIdentity(device: info.st_dev, inode: info.st_ino)
             if !job.archive, (info.st_mode & S_IFMT) == S_IFDIR {
-                guard !directories.contains(where: { $0.identity == key }),
-                      let child = DirectoryStream(openat(directory.descriptor, name, DirectoryStream.flags), expected: key) else {
+                guard !walk.directories.contains(where: { $0.identity == key }),
+                      let child = DirectoryStream(openat(directory.descriptor, name, DirectoryStream.flags), expected: key,
+                                                  bulk: job.useBulk && walk.directories.count < 16 && key.device == directory.identity.device) else {
                     issue("Some retained contents are unreadable.", planID: job.planID); return
                 }
-                directories.append(child)
+                walk.directories.append(child)
                 return
             }
             guard (info.st_mode & S_IFMT) == S_IFREG else { return }
-            guard info.st_size >= 0 else { issue("Some retained sizes are unavailable.", planID: job.planID); return }
-            guard currentFiles[key] == nil else { return }
-            let bytes = Int64(info.st_size)
+            record(key, bytes: Int64(info.st_size), job: job)
+        }
+        private func record(_ key: FileIdentity, bytes: Int64, job: DirectoryJob) {
+            guard bytes >= 0 else { issue("Some retained sizes are unavailable.", planID: job.planID); return }
+            guard walk.files[key] == nil else { return }
             guard values[job.planID, default: .init()].totalBytes <= Int64.max - bytes,
                   overall.totalBytes <= Int64.max - bytes else {
                 issue("Retained size exceeds the supported range.", planID: job.planID); return
             }
-            currentFiles[key] = FileFact(bytes: bytes, archive: job.archive)
+            walk.files[key] = FileFact(bytes: bytes, archive: job.archive)
             if job.archive { values[job.planID, default: .init()].archiveBytes += bytes }
             else { values[job.planID, default: .init()].liveBytes += bytes }
             if globalFiles.insert(key).inserted {
@@ -370,9 +471,8 @@ enum RetainedSavingsReader {
             }
         }
         private func finishPlan(_ id: String) -> Bool {
-            defer { currentFiles = [:] }
             guard let value = values[id], value.complete else { return true }
-            if requestIndex + 1 == requests.count, !reportedIssue {
+            if nextPlan == requests.count, parked == nil, !reportedIssue {
                 // All plans succeeded. The global deduplicated union is exact.
                 measuredOverall = overall
                 return true
@@ -380,7 +480,7 @@ enum RetainedSavingsReader {
             var measured = measuredOverall ?? RetainedSavingsMeasurement()
             let hadEstimate = measured.canEstimateFeeAvoided
             measured.localDestinationsOnly = measured.localDestinationsOnly && value.localDestinationsOnly
-            for (key, fact) in currentFiles {
+            for (key, fact) in walk.files {
                 guard !Task.isCancelled else { return false }
                 guard measuredFiles.insert(key).inserted else { continue }
                 if fact.archive { measured.archiveBytes += fact.bytes }
@@ -395,40 +495,61 @@ enum RetainedSavingsReader {
             let started = ProcessInfo.processInfo.systemUptime
             var entries = 0
             while !Task.isCancelled, !publishImmediately, entries < maximumEntries,
-                  ProcessInfo.processInfo.systemUptime - started < maximumDuration {
-                if let directory = directories.last, let job = currentJob {
+                  maximumDuration > 0 {
+                // Sample the clock per group of metadata records, and always at
+                // directory transitions. Cancellation still runs on every entry.
+                if entries % 64 == 0 || walk.directories.isEmpty,
+                   ProcessInfo.processInfo.systemUptime - started >= maximumDuration { break }
+                if let directory = walk.directories.last, let job = walk.currentJob {
                     entries += 1
                     readEntry(directory, job: job)
                     continue
                 }
-                if nextJob < jobs.count {
-                    let job = jobs[nextJob]; nextJob += 1; currentJob = job
-                    if let root = DirectoryStream(open(job.url.path, DirectoryStream.flags)) {
-                        directories.append(root)
+                if walk.nextJob < walk.jobs.count {
+                    let job = walk.jobs[walk.nextJob]; walk.nextJob += 1; walk.currentJob = job
+                    if let root = DirectoryStream(open(job.url.path, DirectoryStream.flags), bulk: job.useBulk) {
+                        walk.directories.append(root)
                     } else {
                         issue("The retained copy could not be measured.", planID: job.planID)
                     }
                     continue
                 }
-                currentJob = nil
-                jobs.removeAll(keepingCapacity: true); nextJob = 0
-                guard requestIndex < requests.count else { isFinished = true; return }
-                let request = requests[requestIndex]
+                walk.currentJob = nil
+                walk.jobs.removeAll(keepingCapacity: true); walk.nextJob = 0
+                guard walk.index < requests.count else { isFinished = true; return }
+                let request = requests[walk.index]
                 if request.destinations.isEmpty {
                     values[request.id, default: .init()].localDestinationsOnly = false
                     issue("No backup destination is configured.", planID: request.id)
                 }
-                if destinationIndex < request.destinations.count {
-                    let destination = request.destinations[destinationIndex]; destinationIndex += 1
+                if walk.destinationIndex < request.destinations.count {
+                    let destination = request.destinations[walk.destinationIndex]; walk.destinationIndex += 1
                     prepare(destination, planID: request.id)
                 } else {
                     guard finishPlan(request.id) else { return }
-                    finishedPlans.insert(request.id); requestIndex += 1; destinationIndex = 0
-                    // Deliver the preferred plan before opening a potentially slow
-                    // next destination. Later tiny plans share the normal cadence.
-                    if requestIndex == requests.count { isFinished = true; return }
-                    if requestIndex == 1 { publishImmediately = true }
+                    finishedPlans.insert(request.id)
+                    if nextPlan < requests.count {
+                        if walk.index == 0 { publishImmediately = true }
+                        startNextPlan()
+                    } else if let parked {
+                        walk = parked
+                        self.parked = nil
+                        // Publish the short plans before resuming a long traversal.
+                        publishImmediately = true
+                    } else {
+                        walk.files = [:]
+                        isFinished = true
+                        return
+                    }
                 }
+            }
+            // Never interrupt the preferred plan. Bound retained state to one
+            // unfinished slice and avoid parking deep descriptor stacks.
+            if !publishImmediately, !Task.isCancelled, parked == nil,
+               walk.index > 0, nextPlan < requests.count,
+               !walk.directories.isEmpty, walk.directories.count <= 16 {
+                parked = walk
+                startNextPlan()
             }
         }
         func snapshot() -> Snapshot {

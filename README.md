@@ -8,7 +8,7 @@
   </picture>
 </p>
 
-<p align="center"><a href="https://www.elephantoapp.com/">Elephanto Website</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest GitHub Release</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases">GitHub Release History</a> · <strong><a href="https://www.elephantoapp.com/api/download">Download for Mac</a></strong> · <a href="https://www.elephantoapp.com/release-notes">Release Notes</a></p>
+<p align="center"><strong><a href="https://www.elephantoapp.com/api/download">Download for Mac</a></strong> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest GitHub Release</a> · <a href="https://www.elephantoapp.com/">Elephanto Website</a></p>
 
 <p align="center">
   <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/badge/Installer-Universal-2ea44f" alt="Universal installer for Apple Silicon and Intel"></a>

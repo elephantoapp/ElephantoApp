@@ -1,9 +1,8 @@
-<p align="center"><img src="docs/media/brand/elephanto-icon-large.png" width="180" height="180" alt="Elephanto app icon"></p>
-
 <p align="center">
+  <img src="docs/media/brand/elephanto-icon-large.png" width="180" height="180" alt="Elephanto app icon"><br>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/elephanto-wordmark-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/media/brand/elephanto-wordmark-light.png">
+    <source media="(prefers-color-scheme: dark)" type="image/png" srcset="docs/media/brand/elephanto-wordmark-dark.png">
+    <source media="(prefers-color-scheme: light)" type="image/png" srcset="docs/media/brand/elephanto-wordmark-light.png">
     <img src="docs/media/brand/elephanto-wordmark-fallback.png" width="760" height="90" alt="ElephantoApp — Back up what matters. Across your external drives.">
   </picture>
 </p>
@@ -11,11 +10,11 @@
 <p align="center"><a href="https://www.elephantoapp.com/">Elephanto Website</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest release</a> · <a href="https://www.elephantoapp.com/api/download">Download for Mac</a></p>
 
 <p align="center">
-  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/badge/Installer-Universal-2ea44f" alt="Universal installer for Apple Silicon and Intel"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary-blue" alt="License: proprietary"></a>
-  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/github/v/release/elephantoapp/ElephantoApp?filter=v%2A&amp;sort=semver&amp;label=Stable%20release" alt="Latest stable release"></a>
-  <a href="https://github.com/elephantoapp/ElephantoApp/releases"><img src="https://img.shields.io/github/downloads/elephantoapp/ElephantoApp/total?label=GitHub%20downloads" alt="GitHub release asset downloads"></a>
-  <a href="https://github.com/elephantoapp/ElephantoApp/stargazers"><img src="https://img.shields.io/github/stars/elephantoapp/ElephantoApp?label=GitHub%20stars&amp;style=flat" alt="GitHub stars"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img height="28" src="https://img.shields.io/badge/Installer-Universal-2ea44f" alt="Universal installer for Apple Silicon and Intel"></a>
+  <a href="LICENSE"><img height="28" src="https://img.shields.io/badge/License-Proprietary-blue" alt="License: proprietary"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img height="28" src="https://img.shields.io/github/v/release/elephantoapp/ElephantoApp?filter=v%2A&amp;sort=semver&amp;label=Stable%20release" alt="Latest stable release"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases"><img height="28" src="https://img.shields.io/github/downloads/elephantoapp/ElephantoApp/total?label=GitHub%20downloads" alt="GitHub release asset downloads"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/stargazers"><img height="28" src="https://img.shields.io/github/stars/elephantoapp/ElephantoApp?label=GitHub%20stars&amp;style=flat" alt="GitHub stars"></a>
 </p>
 
 <p align="center"><sub>GitHub download counts cover public release assets only. Website downloads are counted separately.</sub></p>

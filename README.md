@@ -10,7 +10,15 @@
 
 <p align="center"><a href="https://www.elephantoapp.com/">Elephanto Website</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest GitHub Release</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases">GitHub Release History</a> · <strong><a href="https://www.elephantoapp.com/api/download">Download for Mac</a></strong> · <a href="https://www.elephantoapp.com/release-notes">Release Notes</a></p>
 
-<p align="center"><a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Stable release</a> · <a href="LICENSE">Proprietary license</a> · <a href="https://github.com/elephantoapp/ElephantoApp/stargazers">GitHub stars</a></p>
+<p align="center">
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/badge/Installer-Universal-2ea44f" alt="Universal installer for Apple Silicon and Intel"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary-blue" alt="License: proprietary"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/github/v/release/elephantoapp/ElephantoApp?filter=v%2A&amp;sort=semver&amp;label=Stable%20release" alt="Latest stable release"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases"><img src="https://img.shields.io/github/downloads/elephantoapp/ElephantoApp/total?label=GitHub%20downloads" alt="GitHub release asset downloads"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/stargazers"><img src="https://img.shields.io/github/stars/elephantoapp/ElephantoApp?label=GitHub%20stars&amp;style=flat" alt="GitHub stars"></a>
+</p>
+
+<p align="center"><sub>GitHub download counts cover public release assets only. Website downloads are counted separately.</sub></p>
 
 <p align="center"><strong>Keep what matters. Make room for more.</strong></p>
 

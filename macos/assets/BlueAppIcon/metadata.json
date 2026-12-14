@@ -1,0 +1,12 @@
+{
+  "variant": "blue",
+  "tile": "blue-gradient",
+  "mark": "white-elephant-with-leaf",
+  "sourceMarkSHA256": "6a64f87c1554c76f16de35bf383d14dc89fff8315bf508fc22759316712425d4",
+  "sourceSHA256": {
+    "master": "55a03bc44cee9418fb7ba3dce9e867b58dda58da41824bbaaefb41d2f067d58e",
+    "16": "1032ce6b4c3002889c66cd06f1d90ddf6c2a0b80ad1a00eade307a56fec94494",
+    "32": "3d526effa9daf7c02db2bb8b2ec889885e40c09a6ef49360f9517cd81c79cac0"
+  },
+  "smallSizeTreatment": "16pt: enlarged approved silhouette, pixel-centered eye aperture and no subpixel tile border. 32pt retains its existing optical treatment; larger geometry is unchanged."
+}

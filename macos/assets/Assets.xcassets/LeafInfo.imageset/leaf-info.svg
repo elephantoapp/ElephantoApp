@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Two green leaves and an information badge">
+  <defs>
+    <linearGradient id="leafL" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a1dd9c"/><stop offset=".45" stop-color="#62c984"/><stop offset="1" stop-color="#278962"/></linearGradient>
+    <linearGradient id="leafR" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#58b681"/><stop offset=".5" stop-color="#278c67"/><stop offset="1" stop-color="#046047"/></linearGradient>
+    <linearGradient id="stem" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="#148469"/><stop offset="1" stop-color="#006451"/></linearGradient>
+    <linearGradient id="info" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4da47b"/><stop offset=".45" stop-color="#218363"/><stop offset="1" stop-color="#066149"/></linearGradient>
+  </defs>
+  <g transform="translate(-35,-37) scale(1.25)">
+    <path d="M 128.5 135.3 C 129.5 103.1 153.5 78.8 182.3 67.1 C 187.7 65.0 192.8 63.9 194.4 67.1 C 196.1 70.2 194.6 85.3 193.0 96.6 C 190.8 112.3 187.1 123.6 180.7 133.4 C 159.9 132.6 145.1 147.7 137.4 170.9 Z" fill="url(#leafR)"/>
+    <path d="M 133.1 170.1 C 135.5 149.0 146.2 120.2 164.3 96.2" stroke="#75bc91" stroke-width="5" stroke-linecap="round" fill="none"/>
+    <path d="M 59.4 79.8 C 59.5 75.6 62.1 75.2 67.2 76.2 C 91.0 79.4 115.9 91.1 129.2 109.6 C 142.2 127.6 148.2 150.5 139.7 174.4 C 122.2 174.0 105.1 169.6 91.9 160.3 C 68.1 143.3 58.6 116.9 59.4 79.8 Z" fill="url(#leafL)"/>
+    <path d="M 93.2 117.5 C 108.1 136.0 123.0 158.6 125.8 179.1 L 125.8 194.1" fill="none" stroke="url(#stem)" stroke-width="9.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="177.4" cy="163.7" r="42" fill="#fff2e4"/>
+    <circle cx="177.4" cy="163.7" r="38.6" fill="url(#info)"/>
+    <circle cx="177.4" cy="145.5" r="6.2" fill="white"/>
+    <path d="M 174.9 154.4 H 180.0 C 182.0 154.4 183.6 156.0 183.6 158.0 V 181.6 H 185.5 C 188.0 181.6 189.8 183.6 189.8 186.1 V 187.6 C 189.8 189.9 188.1 191.6 185.8 191.6 H 169.3 C 167.1 191.6 165.3 189.9 165.3 187.6 V 186.1 C 165.3 183.6 167.2 181.6 169.5 181.6 H 171.8 V 163.0 H 170.6 C 168.4 163.0 166.8 161.3 166.8 159.1 V 158.3 C 166.8 156.1 168.5 154.4 170.7 154.4 Z" fill="white"/>
+  </g>
+</svg>

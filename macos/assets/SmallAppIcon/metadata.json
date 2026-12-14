@@ -1,0 +1,23 @@
+{
+  "variant": "C",
+  "artworkScale": 1.05,
+  "source": "Original-path optical Option C masters, enlarged by 5% around their viewBox centers",
+  "originalViewBoxes": {
+    "16": [
+      0,
+      0,
+      16,
+      16
+    ],
+    "32": [
+      0,
+      0,
+      1254,
+      1254
+    ]
+  },
+  "geometrySHA256": {
+    "16": "6744d93a069c2b237c313d4708fbca2bc9c906c2deda7cafe4abe0db848fed57",
+    "32": "544f4e3e7e1d12e8946a46ce503247a8533dfee2217b1fe01d828f9c2e708ca4"
+  }
+}

@@ -1,0 +1,554 @@
+{
+  "schemaVersion": 1,
+  "documents": [
+    {
+      "id": "eula",
+      "title": "Elephanto End User License Agreement",
+      "version": "1.0",
+      "effectiveDate": "2026-11-12",
+      "sourcePath": "/eula.html",
+      "sourceHTMLSHA256": "3d90b8d5c3360351c0f65d880e36618383401db98a880b1d301437e2b753746c",
+      "textSHA256": "44da91c75635456feaf7d5a53cea955db3118e37b11b1aa618d54507e78dccdb",
+      "blocks": [
+        {
+          "kind": "h1",
+          "text": "Elephanto End User License Agreement"
+        },
+        {
+          "kind": "p",
+          "text": "Version 1.0 · Effective November 12, 2026"
+        },
+        {
+          "kind": "p",
+          "text": "Elephanto is proprietary macOS software developed and licensed by Elephantoapp.com, based in Texas, United States of America. It is currently free for personal and commercial use. Future versions, features or services may be paid; versions already licensed free keep their existing usage rights."
+        },
+        {
+          "kind": "h2",
+          "text": "Agreement and acceptance"
+        },
+        {
+          "kind": "p",
+          "text": "This agreement is between you and Elephantoapp.com, referred to as we or us. It covers Elephanto, its embedded backup worker and accompanying documentation, together called the software. If you accept on behalf of an organization, you must be authorized to bind that organization. You must have the legal capacity to enter into this agreement."
+        },
+        {
+          "kind": "p",
+          "text": "This agreement applies to versions supplied under these terms and accepted through an applicable acceptance process. Read it before accepting. If you do not agree, do not accept a version offered under it. Publishing this page does not by itself establish your acceptance or retroactively replace the terms of an existing installation. The app’s first-use backup acknowledgement is separate from acceptance of this EULA."
+        },
+        {
+          "kind": "p",
+          "text": "Contact: hello@elephantoapp.com."
+        },
+        {
+          "kind": "h2",
+          "text": "1 Grant of license"
+        },
+        {
+          "kind": "p",
+          "text": "Subject to this agreement, we grant you a nonexclusive, nontransferable license to install and use the version of Elephanto supplied under these terms on Macs you own or control, free of charge for lawful personal and commercial purposes. An organization may make internal installation copies and permit its personnel to use the software on its behalf. You may also keep reasonable backup copies."
+        },
+        {
+          "kind": "p",
+          "text": "The software is licensed, not sold. We and the relevant third-party owners retain ownership of its code, artwork, designs and other intellectual property. Commercial permission allows use in your work or business; it does not grant permission to sell, sublicense or publicly redistribute Elephanto."
+        },
+        {
+          "kind": "h2",
+          "text": "2 License usage and future pricing"
+        },
+        {
+          "kind": "p",
+          "text": "This license has no numerical device limit. It does not require an Elephanto account, product registration, subscription or online license activation. Network-dependent features, such as update checks, downloads or use of a network destination, require connectivity."
+        },
+        {
+          "kind": "p",
+          "text": "Elephanto is not promised to remain free forever. We may charge for future versions, features or services under terms and prices presented before purchase. You are not required to buy them. This agreement authorizes no automatic billing, subscription or retroactive charge."
+        },
+        {
+          "kind": "p",
+          "text": "A version obtained under a free license keeps its existing usage rights while you comply with its applicable terms. A later pricing change alone will not withdraw those rights. This does not promise free upgrades, future features, permanent downloads, continued online services, lifetime support or compatibility with future macOS or hardware changes."
+        },
+        {
+          "kind": "h2",
+          "text": "3 Ownership and restrictions"
+        },
+        {
+          "kind": "p",
+          "text": "Keep ownership and copyright notices on permitted copies. Without separate written permission, you may not sell, sublicense, rent, lend, publicly redistribute or rebrand the software, or remove its ownership notices. Internal deployment allowed by section 1 is permitted."
+        },
+        {
+          "kind": "p",
+          "text": "You may not modify, reverse engineer, decompile or disassemble the distributed software except where applicable law or a separate applicable license permits. Source access and any private modification permission are governed separately by the repository license. This agreement does not remove rights granted by that license, by third-party licenses or by mandatory law. No ownership of the Elephanto name or branding is transferred."
+        },
+        {
+          "kind": "h2",
+          "text": "4 Your files and backup responsibilities"
+        },
+        {
+          "kind": "p",
+          "text": "You retain your rights in your files and backups. We acquire no ownership of their contents. Use only data and folders you are authorized to access. You are responsible for selecting source and destination folders, exclusions, backup modes, archive protection and retention settings, and for meeting your organizational and third-party storage obligations."
+        },
+        {
+          "kind": "p",
+          "text": "Live mirroring copies source changes to the selected backup destination. When a file is deleted from the source, Elephanto moves the corresponding destination copy to macOS Trash. When a source file changes, the previous destination copy is moved to Trash before it is replaced. If a destination copy cannot be moved to Trash, the affected backup reports a failure instead of falling back to permanent deletion. You can put items back while they remain in Trash, before it is emptied; recovery is not guaranteed. Mirroring does not delete source files as part of this synchronization."
+        },
+        {
+          "kind": "p",
+          "text": "Archive retention moves eligible expired archives to macOS Trash. If an archive cannot be moved to Trash, retention reports the problem instead of falling back to permanent deletion. Retained archives and files in Trash are separate: items moved to Trash are no longer counted as retained restore points."
+        },
+        {
+          "kind": "p",
+          "text": "Storage Explorer and Cache Review move approved cleanup items to macOS Trash. Files may be recoverable while they remain in Trash, but recovery is not guaranteed. Moving items to Trash does not itself free their occupied disk space. Choosing Empty Trash and confirming that action instructs the software to permanently remove the confirmed items; that action cannot be undone through Trash. Those items may include files placed in Trash by other applications."
+        },
+        {
+          "kind": "p",
+          "text": "A disconnected drive, unavailable network location, insufficient space, sleep, shutdown or missing macOS permission can delay or prevent work. Check the recorded outcome and periodically test a restore. A schedule, progress indicator or success message is not a guarantee that every file will remain recoverable. Keep an independent copy of important data."
+        },
+        {
+          "kind": "p",
+          "text": "Protect archive passwords and recovery keys. We do not operate an account-based reset service for protected archives. Elephanto cannot recover data that was never backed up successfully or archives that are unavailable or unusable. Do not rely on a beta or evaluation build as the only copy of important data."
+        },
+        {
+          "kind": "h2",
+          "text": "5 Privacy and external services"
+        },
+        {
+          "kind": "p",
+          "text": "The Privacy Policy explains local processing, update and website requests, and information you choose to share for support. Elephanto does not provide a publisher-operated cloud backup service or require an Elephanto account. A destination you select may still use iCloud Drive, a network share or another provider, under that provider's terms and privacy practices."
+        },
+        {
+          "kind": "p",
+          "text": "Accepting this agreement is not consent to optional future analytics, marketing or payment. New optional processing requires its own applicable notice and choices."
+        },
+        {
+          "kind": "h2",
+          "text": "6 Updates and support"
+        },
+        {
+          "kind": "p",
+          "text": "Updates may change features, compatibility and supported systems. The current automatic-update preference concerns checking for updates; installation uses the explicit action presented by the app. This agreement does not authorize installation or restart contrary to those controls."
+        },
+        {
+          "kind": "p",
+          "text": "Support follows the Support Policy. Unless separately agreed in writing or required by law, there is no guaranteed response time, fix, support duration, service level or future compatibility. Beta, Development and QA builds are for evaluation and may contain defects or incomplete behavior."
+        },
+        {
+          "kind": "h2",
+          "text": "7 Termination"
+        },
+        {
+          "kind": "p",
+          "text": "You may stop using and uninstall Elephanto at any time. We may terminate a license for material breach, subject to applicable law and any required notice or opportunity to remedy the breach. A later pricing change alone does not terminate the rights already granted for a free version."
+        },
+        {
+          "kind": "p",
+          "text": "After termination for breach, stop using the software and remove unauthorized copies. Termination does not authorize us to delete, lock or take ownership of your personal files or existing backups. Stopping schedules, removing the app and retaining or deleting data are separate actions that you control."
+        },
+        {
+          "kind": "h2",
+          "text": "8 Warranty and mandatory rights"
+        },
+        {
+          "kind": "p",
+          "text": "TO THE EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED “AS IS” AND “AS AVAILABLE,” WITHOUT WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. WE DO NOT GUARANTEE UNINTERRUPTED OR ERROR-FREE OPERATION, CORRECTION OF EVERY DEFECT OR RECOVERY OF EVERY FILE."
+        },
+        {
+          "kind": "p",
+          "text": "These terms do not exclude warranties, remedies or consumer or other statutory rights that cannot lawfully be excluded."
+        },
+        {
+          "kind": "h2",
+          "text": "9 Limitation of liability"
+        },
+        {
+          "kind": "p",
+          "text": "TO THE EXTENT PERMITTED BY APPLICABLE LAW, WE ARE NOT LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL OR CONSEQUENTIAL DAMAGES ARISING FROM USE OF OR INABILITY TO USE THE SOFTWARE, INCLUDING LOSS OF PROFITS, REVENUE, BUSINESS OPPORTUNITY OR BUSINESS INTERRUPTION."
+        },
+        {
+          "kind": "p",
+          "text": "Nothing in this agreement excludes or limits liability that cannot lawfully be excluded or limited. This includes applicable nonexcludable liability for fraud, intentional misconduct, gross negligence, or death or personal injury caused by negligence. Mandatory consumer and other statutory rights remain unaffected."
+        },
+        {
+          "kind": "h2",
+          "text": "10 Governing law and general terms"
+        },
+        {
+          "kind": "p",
+          "text": "This agreement is governed by the laws of the State of Texas, United States of America, without regard to conflict-of-law rules, except where applicable mandatory law requires otherwise. This choice of law does not remove nonwaivable protections available to you under applicable law. This agreement does not require arbitration or waive class-action rights."
+        },
+        {
+          "kind": "p",
+          "text": "Future versions may have revised terms presented before acceptance. Revised terms do not impose retroactive charges or silently remove usage rights already granted for a free version. Any material change requiring consent must be presented for that purpose."
+        },
+        {
+          "kind": "p",
+          "text": "If a provision is unenforceable, the remaining provisions continue to apply to the extent permitted by law. Third-party software remains subject to its applicable license terms, and this agreement does not restrict rights those licenses grant."
+        },
+        {
+          "kind": "p",
+          "text": "Licensor and developer: Elephantoapp.com, Texas, United States of America."
+        },
+        {
+          "kind": "h2",
+          "text": "11 Contact Information"
+        },
+        {
+          "kind": "p",
+          "text": "If you have any questions or concerns about this agreement, please contact us at hello@elephantoapp.com."
+        },
+        {
+          "kind": "p",
+          "text": "Related documents: Privacy Policy · App License (EULA) · Support Policy."
+        }
+      ]
+    },
+    {
+      "id": "privacy",
+      "title": "Elephanto Privacy Policy",
+      "version": "1.0",
+      "effectiveDate": "2026-11-12",
+      "sourcePath": "/privacy.html",
+      "sourceHTMLSHA256": "dad1aa7486fa61ba8d9c2d9f7d1aae58b4a3ce74eefcac768ffce8bddd1ff0d6",
+      "textSHA256": "25d6d0d7702ad54965b338b375d5014fc8f251d207094bced91436ab0f6d3ebb",
+      "blocks": [
+        {
+          "kind": "h1",
+          "text": "Elephanto Privacy Policy"
+        },
+        {
+          "kind": "p",
+          "text": "Version 1.0 · Effective November 12, 2026"
+        },
+        {
+          "kind": "p",
+          "text": "Elephanto processes backups, restore, Search and storage review on your Mac and the storage you choose. No Elephanto account is needed. The app does not collect in-app usage analytics or upload your backup contents to us. Website visits, update delivery and support messages involve the limited processing explained below."
+        },
+        {
+          "kind": "h2",
+          "text": "Publisher and contact"
+        },
+        {
+          "kind": "p",
+          "text": "Elephantoapp.com, Texas, United States of America, publishes Elephanto and is responsible for the personal information handled for the website and support, including as data controller where applicable. For privacy questions or requests, email hello@elephantoapp.com. This policy covers the official Elephanto app, elephantoapp.com, test.elephantoapp.com and support communications."
+        },
+        {
+          "kind": "h2",
+          "text": "1. Your Mac and chosen storage"
+        },
+        {
+          "kind": "p",
+          "text": "The app reads and processes selected files, folder paths, metadata, backup plans, destinations, exclusions, retained archives, history and operational state to perform the actions you request. Search and storage analysis use accessible local or mounted content and macOS services. Backup contents and search queries are not sent to us as an app analytics feed."
+        },
+        {
+          "kind": "p",
+          "text": "Settings, preferences, history, temporary working data and diagnostic logs can remain on your Mac. History and logs may contain filenames, paths and operational details. Local plan, update-operation and agreement identifiers support those functions; they are not an app-usage reporting identity."
+        },
+        {
+          "kind": "p",
+          "text": "You choose where copies are stored. An iCloud Drive folder, mounted network share or other third-party destination may transfer or store files under that service’s own terms. Local processing does not mean every destination you choose is offline. We cannot remotely view, retrieve or delete those files."
+        },
+        {
+          "kind": "h2",
+          "text": "2. Archive protection and permissions"
+        },
+        {
+          "kind": "p",
+          "text": "Protected archives use credentials and key material on your Mac, including macOS Keychain and wrapped key metadata associated with the archive. A password hint, if set, is archive metadata and should not contain a secret. We do not operate an account-based password or recovery-key reset service."
+        },
+        {
+          "kind": "p",
+          "text": "macOS controls access to protected folders and system resources. You can review or revoke permissions in macOS settings, which may stop or limit related features. Archive protection does not automatically encrypt all local copies, preferences, history or logs."
+        },
+        {
+          "kind": "h2",
+          "text": "3. Update checks and downloads"
+        },
+        {
+          "kind": "p",
+          "text": "Checking for or downloading an update makes HTTPS requests to the configured Elephanto distribution service. Production releases use the production website; Development and Test builds use the test website. Cloudflare provides website hosting, distribution and network security. Ordinary request data can include IP address, time, requested URL, HTTP headers, user agent and the requested release or installer."
+        },
+        {
+          "kind": "p",
+          "text": "The automatic-update preference controls automatic checking. You can disable it; a manual check or chosen download still makes a network request. Installation follows the explicit action presented by the app. macOS, Gatekeeper and Apple’s security or diagnostic services may communicate independently under Apple’s settings and notices."
+        },
+        {
+          "kind": "h2",
+          "text": "4. Website measurement and browser storage"
+        },
+        {
+          "kind": "p",
+          "text": "Website and installer requests pass through Cloudflare. Hosting and security systems may process request information to deliver content, prevent abuse and diagnose failures. That infrastructure processing is separate from the counters implemented by Elephanto."
+        },
+        {
+          "kind": "p",
+          "text": "The production website keeps an aggregate download total. The test website also records eligible download counts by day, release and broad referral category, such as search, social or direct. These counter records do not contain an IP address, full referring URL or per-user identifier. Test aggregates may be copied to the owner-private Insights dashboard. A download request is not proof of installation or app use."
+        },
+        {
+          "kind": "p",
+          "text": "The website stores your light or dark appearance choice in local browser storage. Session storage carries a broad referral category and temporary section-navigation state within the tab. These values support the website; they are not an advertising or cross-site tracking identity. You can clear them with your browser’s site-data controls. The website does not include advertising trackers or an in-app analytics feed."
+        },
+        {
+          "kind": "p",
+          "text": "Cloudflare may use security cookies when a configured protection or challenge requires them. Their availability and duration depend on the protection in use. Browser controls may limit cookies or storage, but some security or preference functions may then behave differently."
+        },
+        {
+          "kind": "h2",
+          "text": "5. Information you send for support"
+        },
+        {
+          "kind": "p",
+          "text": "If you contact us, we receive your email address, message and any attachments or information you choose to submit. This may include app and macOS versions, screenshots, error descriptions and a diagnostic summary. We use it to respond, investigate issues, maintain support records and improve reliability."
+        },
+        {
+          "kind": "p",
+          "text": "Copying the built-in support summary copies it locally; it does not send it to us. The summary is designed to exclude names, full paths, file contents, raw logs, credentials and persistent identifiers. Review it before sending. Your own text, screenshots and separately attached logs may disclose more information. Do not send passwords, recovery keys, private file contents or confidential client data."
+        },
+        {
+          "kind": "p",
+          "text": "Messages to hello@elephantoapp.com are forwarded through Cloudflare Email Routing to Google Gmail for support handling. If you choose a GitHub issue, its contents may be public and GitHub’s own privacy practices apply. Use email for private matters and security reports. Share another person’s information only when you are authorized to do so."
+        },
+        {
+          "kind": "h2",
+          "text": "6. Purposes, legal grounds and disclosure"
+        },
+        {
+          "kind": "p",
+          "text": "We handle the information we receive to provide requested downloads, updates and support; keep the service secure; diagnose defects; and meet applicable legal obligations. We do not sell personal information or use it for targeted advertising, cross-app tracking or an automatic app-usage reporting service."
+        },
+        {
+          "kind": "p",
+          "text": "Where a legal basis is required, we rely on performance of a contract or steps you request before a contract when applicable to providing the service, legitimate interests in responding to enquiries and maintaining a secure and reliable service where those interests are not overridden by your rights, and compliance with legal obligations when required. If an optional activity requires consent, we will request it separately. Acceptance of the EULA is not blanket privacy consent."
+        },
+        {
+          "kind": "p",
+          "text": "Cloudflare and Google process information needed to provide their hosting, security, routing and email services. Access is limited to operating those services and handling the requests described here, subject to their applicable terms. We may also disclose information when required by law or necessary to investigate a security incident or protect lawful rights, subject to applicable restrictions. We do not authorize unrelated advertising use of support information."
+        },
+        {
+          "kind": "h2",
+          "text": "7. Processing locations"
+        },
+        {
+          "kind": "p",
+          "text": "The publisher is based in the United States. Cloudflare and Google operate internationally, so website, update and support information may be processed in the United States or other countries where they operate. Those countries may have different privacy laws. Applicable legal transfer requirements still apply; contact hello@elephantoapp.com for information relevant to your request. Choosing an external storage provider or public GitHub service also subjects that activity to the provider’s practices."
+        },
+        {
+          "kind": "h2",
+          "text": "8. Retention and deletion"
+        },
+        {
+          "kind": "p",
+          "text": "Local plans, history and logs follow the app’s available retention controls and your actions. Archive retention is separate from diagnostic-history retention. Eligible expired archives are moved to macOS Trash. Cache Review and Storage Explorer also move approved cleanup items to Trash. Items can be put back while they remain there, before Trash is emptied; recovery is not guaranteed. Moving an item to Trash does not itself reclaim its occupied disk space."
+        },
+        {
+          "kind": "p",
+          "text": "Removing the app bundle does not necessarily remove backups, archives, preferences, scheduled jobs or Keychain items. Stop scheduled work and follow the current uninstall guidance before deleting data you no longer need."
+        },
+        {
+          "kind": "p",
+          "text": "Support messages and attachments are retained for handling the request and relevant follow-up, investigating recurring defects, and meeting applicable legal or security needs. We assess continued need in light of the issue, sensitivity and any legal requirement; unnecessary information is deleted or de-identified. You may request deletion without waiting for a support case to close, subject to lawful exceptions."
+        },
+        {
+          "kind": "p",
+          "text": "Hosting and security records follow the enabled provider service’s retention and deletion controls; different log and backup systems may have different retention windows. We use records only for the purposes described here and retain information needed for an incident or legal obligation only as long as that need applies. Deleted active records may remain in provider backups until the provider’s normal deletion cycle completes."
+        },
+        {
+          "kind": "p",
+          "text": "Nonidentifying download totals are retained as historical service statistics. They do not provide an individual record to retrieve or erase. This does not remove your rights concerning separately held support messages or infrastructure records. We cannot perform a deletion request against data that remains solely on your Mac or chosen backup destinations."
+        },
+        {
+          "kind": "h2",
+          "text": "9. Your choices and rights"
+        },
+        {
+          "kind": "p",
+          "text": "You control selected folders and destinations, macOS permissions, available local retention settings, automatic update checks and what you share for support. Local backup functions require no Elephanto account. Browser site-data settings control website preferences and session storage."
+        },
+        {
+          "kind": "p",
+          "text": "Depending on the law that applies to you, you may request access, correction, deletion, a portable copy, restriction of processing, or object to processing. Where consent is used, you may withdraw it without affecting prior lawful processing. Email hello@elephantoapp.com with enough detail to identify the request. We may ask for proportionate verification; never send a password or recovery key. We respond within applicable legal time limits. Ordinary support expectations do not replace those limits."
+        },
+        {
+          "kind": "p",
+          "text": "If we decline a request, you may ask us to review that decision and, where applicable, appeal by replying to the privacy contact. We will explain the outcome and any applicable complaint route. You may complain to the privacy regulator or other competent authority where you live, work or believe an infringement occurred. Mandatory rights are unaffected."
+        },
+        {
+          "kind": "h2",
+          "text": "10. Security, children and changes"
+        },
+        {
+          "kind": "p",
+          "text": "We use access controls and other safeguards appropriate to the information handled, but no software, storage or network transmission is completely secure. Protect your Mac, backup media and credentials. Report suspected privacy or security issues privately to hello@elephantoapp.com."
+        },
+        {
+          "kind": "p",
+          "text": "Elephanto is a general-purpose Mac utility, not a service directed to children. We do not operate child accounts or ask for dates of birth. If you believe a child has sent personal information to us, contact hello@elephantoapp.com so we can review and address it under applicable law."
+        },
+        {
+          "kind": "p",
+          "text": "We identify policy revisions by version and effective date. Material changes will be explained through an appropriate website or app notice. New optional analytics or materially different processing will not begin without an updated notice and any legally required choice or consent."
+        },
+        {
+          "kind": "p",
+          "text": "Provider privacy information: Cloudflare, Cloudflare security cookies, Google and GitHub."
+        },
+        {
+          "kind": "h2",
+          "text": "11. Contact Information"
+        },
+        {
+          "kind": "p",
+          "text": "For questions or requests about your privacy, please contact us at hello@elephantoapp.com."
+        },
+        {
+          "kind": "p",
+          "text": "Related documents: Privacy Policy · App License (EULA) · Support Policy."
+        }
+      ]
+    },
+    {
+      "id": "support",
+      "title": "Elephanto Support Policy",
+      "version": "1.0",
+      "effectiveDate": "2026-11-12",
+      "sourcePath": "/support-policy.html",
+      "sourceHTMLSHA256": "c1c9a2dd1f0cdbe37a51eaa36feec5e6f9a00a4bd50213d2a91463b3073ad9da",
+      "textSHA256": "34b7ae0ebe329ba286410f3735f1eeb08803f337a79c47883e15acef7ad5ed75",
+      "blocks": [
+        {
+          "kind": "h1",
+          "text": "Elephanto Support Policy"
+        },
+        {
+          "kind": "p",
+          "text": "Version 1.0 · Effective November 12, 2026"
+        },
+        {
+          "kind": "p",
+          "text": "Elephanto is currently free for personal and commercial use. Support is provided on a best-effort basis and includes no guaranteed response time, resolution time or service level unless separately agreed in writing or required by law. Future versions, features or support offerings may be paid; existing free-version usage rights remain unchanged."
+        },
+        {
+          "kind": "h2",
+          "text": "Contact"
+        },
+        {
+          "kind": "p",
+          "text": "Developer and support provider: Elephantoapp.com."
+        },
+        {
+          "kind": "p",
+          "text": "For support, contact hello@elephantoapp.com."
+        },
+        {
+          "kind": "h2",
+          "text": "1 What support covers"
+        },
+        {
+          "kind": "p",
+          "text": "You may request help understanding current features, creating plans, interpreting backup status, using restore, installing or updating the app, and troubleshooting reproducible problems in a supported release. You may also report accessibility issues and suggest improvements."
+        },
+        {
+          "kind": "p",
+          "text": "We may ask you to check the user guide, provide a minimal example, or verify whether an issue occurs in a current supported version. If an upgrade is paid, trying it requires a separate purchase decision; this policy does not require a purchase or promise support for an older version. Mandatory rights remain unaffected."
+        },
+        {
+          "kind": "h2",
+          "text": "2 What support does not promise"
+        },
+        {
+          "kind": "p",
+          "text": "Support does not include a managed backup service, continuous monitoring of your backups, emergency recovery, forensic recovery, storage-hardware repair, or administration of your Mac, employer network, iCloud account or other third-party service. We do not promise a custom feature, a fix for every report, or recovery of every file."
+        },
+        {
+          "kind": "p",
+          "text": "We cannot reset an archive password or recover an encrypted archive when the required credentials and usable key material are unavailable. We will not ask you to send an archive password, recovery key or account password. Remote access, if ever offered, requires a separate explicit arrangement; submitting a ticket grants no remote-control permission."
+        },
+        {
+          "kind": "h2",
+          "text": "3 How to submit a useful report"
+        },
+        {
+          "kind": "p",
+          "text": "Include the Elephanto version, macOS version, Apple Silicon or Intel hardware category, affected feature, steps to reproduce, expected result, actual result and exact error wording. Explain whether the destination is local, external, iCloud-managed or a network location without exposing private paths or credentials."
+        },
+        {
+          "kind": "p",
+          "text": "When useful, copy the built-in support summary and review it before sending. Copying the summary does not upload it. Share screenshots only after hiding personal details. Prefer a small test case with disposable files; do not provide a production backup or confidential client dataset."
+        },
+        {
+          "kind": "p",
+          "text": "You may use the official ElephantoApp GitHub bug-report or feature-request form for nonsensitive reports. GitHub sign-in and repository access may be required; use hello@elephantoapp.com if a form is unavailable. Public posts can be seen by others. Send private information and suspected vulnerabilities by email. Do not publish secrets while waiting for a reply."
+        },
+        {
+          "kind": "h2",
+          "text": "4 Triage and response expectations"
+        },
+        {
+          "kind": "p",
+          "text": "We prioritize reported data-loss or corruption risks, security concerns and failures that prevent core backup, restore, installation or updating, followed by other functional, accessibility and usability issues. Priority guides investigation; it does not guarantee a deadline or confirm a report as a reproduced defect."
+        },
+        {
+          "kind": "p",
+          "text": "No staffed support hours, time zone, first-response target, fix deadline or round-the-clock coverage is promised in this policy. Response depends on availability, severity, reproducibility and the information provided. A support acknowledgment is not confirmation that an issue has been fixed or a backup is safe."
+        },
+        {
+          "kind": "p",
+          "text": "Privacy requests and other legally required responses follow applicable legal deadlines independently of ordinary support triage."
+        },
+        {
+          "kind": "h2",
+          "text": "5 If data may be at risk"
+        },
+        {
+          "kind": "p",
+          "text": "Pause the affected plan through the app when it is safe to do so. Preserve the source, destination, existing archives and relevant error information. Avoid repeated syncs, cleanup or retention changes that could overwrite the evidence or remove the only usable copy. If a problem is recurring, record the first failure before attempting further changes."
+        },
+        {
+          "kind": "p",
+          "text": "For urgent recovery, seek an appropriate qualified service and preserve an independent copy where safe. Elephanto support is not an emergency response service. Do not wait for an ordinary support reply if immediate action is needed to protect important data."
+        },
+        {
+          "kind": "h2",
+          "text": "6 Versions updates and support duration"
+        },
+        {
+          "kind": "p",
+          "text": "Current stable releases require macOS 13 or later and are distributed for Apple Silicon and Intel Macs. Release-specific compatibility requirements and known issues are listed with each release. Support generally focuses on the latest stable version; beta, Development and QA builds are for evaluation and may receive limited assistance. No fixed maintenance period for older releases is promised."
+        },
+        {
+          "kind": "p",
+          "text": "A free license for a version does not include lifetime support, free future upgrades, an indefinite security-maintenance period or permanent download availability. We may change or discontinue support and will give reasonable notice where practicable and as required by law. We do not withdraw existing free usage rights solely because support ends or future offerings become paid."
+        },
+        {
+          "kind": "h2",
+          "text": "7 Support privacy and security reports"
+        },
+        {
+          "kind": "p",
+          "text": "Support messages and attachments are handled under the Privacy Policy. We may retain the information needed to investigate and prevent recurrence, under the purpose-based retention criteria in that policy. Redact information you do not want included in that record. We will seek permission before using identifying support content in a public example or release note."
+        },
+        {
+          "kind": "p",
+          "text": "Report a suspected vulnerability privately to hello@elephantoapp.com, using a subject that identifies it as a security report. Provide only the evidence needed to explain the issue and avoid testing against other people's data or services. This policy establishes no bug bounty, payment promise or authorization for intrusive testing."
+        },
+        {
+          "kind": "h2",
+          "text": "8 Policy changes"
+        },
+        {
+          "kind": "p",
+          "text": "We will date the published policy and describe material changes through appropriate channels. A future paid support plan, if offered, will have its own price and terms and require separate agreement. Nothing in this policy limits nonexcludable legal rights or an express written support commitment."
+        },
+        {
+          "kind": "h2",
+          "text": "9 Contact Information"
+        },
+        {
+          "kind": "p",
+          "text": "If you have questions about support, please contact us at hello@elephantoapp.com."
+        },
+        {
+          "kind": "p",
+          "text": "Related documents: Privacy Policy · App License (EULA) · Support Policy."
+        }
+      ]
+    }
+  ]
+}

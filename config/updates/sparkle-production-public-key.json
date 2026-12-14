@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "purpose": "sparkle-raw-dmg-ed25519",
+  "keyID": "elephanto-sparkle-production-20261202",
+  "publicKey": "AQrNgR/rRG0d+m8hhz4uGaw9ep6LNQSbNKBEraI7mYA=",
+  "publicKeySHA256": "e667192ae4d36f18d789be247e63eaa226ccea7734ce13551a67f82fbdb666ec",
+  "provisionReceiptSHA256": "916a74ad70fa5abd920c53f95e2fe9ab9f689425c799ae70bfdb4ac5198147b1",
+  "provisionToolSHA256": "94f788fbf4a2868e6eccf2040fa2274e18c8489fd82746ac57c1d409f9dbf79f"
+}

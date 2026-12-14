@@ -1,0 +1,1106 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		E11C0FF00000000000000002 /* SecureOffConfirmationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11C0FF00000000000000001 /* SecureOffConfirmationTests.swift */; };
+		0D4C1489915648C9D8738365 /* SyncHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779C38E902DC15ED0A36BBB8 /* SyncHistoryView.swift */; };
+		102DB60BF4AD01CEC18D9865 /* ArchiveContentIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 046BD97DB4700E2E57D74D79 /* ArchiveContentIdentity.swift */; };
+		61675D046938301DF73DF73A /* SyncHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF1D9978B4CFAA3DCC2C6CA /* SyncHistory.swift */; };
+		687000000000000000000001 /* AuthenticatedUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 687000000000000000000002 /* AuthenticatedUpdate.swift */; };
+		687000000000000000000003 /* AuthenticatedUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 687000000000000000000004 /* AuthenticatedUpdateTests.swift */; };
+		696000000000000000000001 /* AudioInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 696000000000000000000002 /* AudioInteractionTests.swift */; };
+		710000000000000000000001 /* ManagedScheduleJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 720000000000000000000001 /* ManagedScheduleJob.swift */; };
+		710000000000000000000002 /* ManagedScheduleJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 720000000000000000000001 /* ManagedScheduleJob.swift */; };
+		710000000000000000000003 /* BackgroundScheduleManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 720000000000000000000002 /* BackgroundScheduleManager.swift */; };
+		710000000000000000000004 /* com.elephanto.scheduler.plist in Embed Scheduler */ = {isa = PBXBuildFile; fileRef = 720000000000000000000003 /* com.elephanto.scheduler.plist */; };
+		750000000000000000000001 /* FolderAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 740000000000000000000001 /* FolderAccess.swift */; };
+		750000000000000000000002 /* FolderAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 740000000000000000000001 /* FolderAccess.swift */; };
+		760000000000000000000001 /* RuntimeControlStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760000000000000000000003 /* RuntimeControlStore.swift */; };
+		760000000000000000000002 /* RuntimeControlStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760000000000000000000003 /* RuntimeControlStore.swift */; };
+		770000000000000000000001 /* ArchiveSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 770000000000000000000003 /* ArchiveSecurity.swift */; };
+		770000000000000000000002 /* ArchiveSecurity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 770000000000000000000003 /* ArchiveSecurity.swift */; };
+		770000000000000000000004 /* ArchiveSecurityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 770000000000000000000005 /* ArchiveSecurityView.swift */; };
+		780000000000000000000001 /* ArchiveKeychainBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 780000000000000000000003 /* ArchiveKeychainBridge.m */; };
+		780000000000000000000002 /* ArchiveKeychainBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 780000000000000000000003 /* ArchiveKeychainBridge.m */; };
+		7EA7448834ECE14B1510A23F /* GlobalBackupControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA93DF2011353E84731FBFD3 /* GlobalBackupControl.swift */; };
+		8D0000000000000000000001 /* PersonalCacheStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D0000000000000000000003 /* PersonalCacheStore.swift */; };
+		8D0000000000000000000002 /* StorageReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D0000000000000000000004 /* StorageReviewView.swift */; };
+		8F907A07C78AD4017006EF8D /* GlobalBackupControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA93DF2011353E84731FBFD3 /* GlobalBackupControl.swift */; };
+		A10000000000000000000001 /* ElephantoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* ElephantoApp.swift */; };
+		A10000000000000000000002 /* BackupSyncWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* BackupSyncWorker.swift */; };
+		A10000000000000000000004 /* ElephantoWorker.app in Embed Worker */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* ElephantoWorker.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A10000000000000000000005 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* main.swift */; };
+		A10000000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* Assets.xcassets */; };
+		A10000000000000000000007 /* Elephanto.icns in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* Elephanto.icns */; };
+		A11420261114000000000001 /* AIModelInventory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11420261114000000000002 /* AIModelInventory.swift */; };
+		ABC198761238901234560001 /* StorageCachePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABC198761238901234560002 /* StorageCachePage.swift */; };
+		AC2510010000000000000002 /* ElephantoSavings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2510010000000000000001 /* ElephantoSavings.swift */; };
+		AC2510020000000000000002 /* ElephantoSavingsCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2510020000000000000001 /* ElephantoSavingsCard.swift */; };
+		AC2510030000000000000002 /* ElephantoSavingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2510030000000000000001 /* ElephantoSavingsTests.swift */; };
+		AC2610260000000000000002 /* ExplorerSearchScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2610260000000000000001 /* ExplorerSearchScopeTests.swift */; };
+		AC2611070000000000000002 /* AdvancedSettingsScenarioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2611070000000000000001 /* AdvancedSettingsScenarioTests.swift */; };
+		AC2611080000000000000002 /* PageTransitionRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2611080000000000000001 /* PageTransitionRegressionTests.swift */; };
+		AC2611080000000000000012 /* RestoreSelectionSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2611080000000000000011 /* RestoreSelectionSummaryTests.swift */; };
+		AC2710270000000000000001 /* LifecycleRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC2710270000000000000002 /* LifecycleRecoveryTests.swift */; };
+		AD1029010000000000000002 /* NextReleasePresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1029010000000000000001 /* NextReleasePresentationTests.swift */; };
+		B2F685F67DAC988474F3816A /* SyncHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF1D9978B4CFAA3DCC2C6CA /* SyncHistory.swift */; };
+		B4199FA87057B673C4419C11 /* SyncHistoryRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0036260885C18D9B0D035832 /* SyncHistoryRegressionTests.swift */; };
+		B91000000000000000000001 /* TrashMeasurementStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000001 /* TrashMeasurementStore.swift */; };
+		B91000000000000000000002 /* SupportDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000002 /* SupportDiagnostics.swift */; };
+		B91000000000000000000003 /* UpdateActivityIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000003 /* UpdateActivityIndicator.swift */; };
+		B91000000000000000000004 /* ArchiveSafetyRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000004 /* ArchiveSafetyRegressionTests.swift */; };
+		B91000000000000000000005 /* ProductQualityImprovementsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000005 /* ProductQualityImprovementsTests.swift */; };
+		B93000000000000000000001 /* ScheduleInstallationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93000000000000000000003 /* ScheduleInstallationStore.swift */; };
+		B93000000000000000000002 /* ScheduleInstallationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93000000000000000000003 /* ScheduleInstallationStore.swift */; };
+		BC2813000000000000000002 /* DashboardArchiveDayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC2813000000000000000001 /* DashboardArchiveDayTests.swift */; };
+		BC2813000000000000000004 /* DashboardPlanPinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC2813000000000000000003 /* DashboardPlanPinTests.swift */; };
+		BD2000000000000000000001 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2000000000000000000002 /* DashboardView.swift */; };
+		BD2000000000000000000003 /* DashboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD2000000000000000000004 /* DashboardTests.swift */; };
+		C0D120261127000000000001 /* DashboardCopiedData.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D120261127000000000002 /* DashboardCopiedData.swift */; };
+		C0D120261127000000000003 /* DashboardCopiedDataReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D120261127000000000004 /* DashboardCopiedDataReader.swift */; };
+		C10000000000000000000001 /* ElephantoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* ElephantoTests.swift */; };
+		CE1500000000000000000001 /* ../scripts/test-scheduler-memory.py in Resources */ = {isa = PBXBuildFile; fileRef = CE1500000000000000000003 /* ../scripts/test-scheduler-memory.py */; };
+		CE1500000000000000000002 /* ../scripts/integration_fixture.py in Resources */ = {isa = PBXBuildFile; fileRef = CE1500000000000000000004 /* ../scripts/integration_fixture.py */; };
+		D10000000000000000000001 /* BackupConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000001 /* BackupConfig.swift */; };
+		D10000000000000000000002 /* BackupSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000002 /* BackupSafety.swift */; };
+		D10000000000000000000003 /* BackupPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000003 /* BackupPaths.swift */; };
+		D10000000000000000000004 /* BackupController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000004 /* BackupController.swift */; };
+		D10000000000000000000005 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000005 /* AppAppearance.swift */; };
+		D10000000000000000000009 /* SidebarItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000009 /* SidebarItem.swift */; };
+		D1000000000000000000000A /* BackupTimeDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000A /* BackupTimeDisplay.swift */; };
+		D1000000000000000000000B /* BackupTimePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000B /* BackupTimePicker.swift */; };
+		D1000000000000000000000C /* GlassyDateTimePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000C /* GlassyDateTimePicker.swift */; };
+		D1000000000000000000000D /* RemindersContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000D /* RemindersContentView.swift */; };
+		D1000000000000000000000E /* Sidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000E /* Sidebar.swift */; };
+		D1000000000000000000000F /* DetailRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000F /* DetailRouting.swift */; };
+		D10000000000000000000010 /* ElephantoPlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000010 /* ElephantoPlanView.swift */; };
+		D10000000000000000000011 /* DashboardPlanDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000011 /* DashboardPlanDetails.swift */; };
+		D10000000000000000000012 /* PlanScheduleControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000012 /* PlanScheduleControls.swift */; };
+		D10000000000000000000013 /* StatusSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000013 /* StatusSection.swift */; };
+		D10000000000000000000014 /* PreferencesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000014 /* PreferencesView.swift */; };
+		D10000000000000000000015 /* BackupActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000015 /* BackupActions.swift */; };
+		D10000000000000000000016 /* FolderPermissionsNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000016 /* FolderPermissionsNotice.swift */; };
+		D10000000000000000000017 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000017 /* HistoryView.swift */; };
+		D10000000000000000000018 /* ListLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000018 /* ListLayout.swift */; };
+		D10000000000000000000019 /* WindowAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000019 /* WindowAppearance.swift */; };
+		D1000000000000000000001A /* WindowMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000001A /* WindowMenu.swift */; };
+		D1000000000000000000001B /* NotificationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000001B /* NotificationBridge.swift */; };
+		D1000000000000000000001C /* PanelStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000001C /* PanelStyle.swift */; };
+		D1000000000000000000001D /* AppUpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000001D /* AppUpdateChecker.swift */; };
+		D1000000000000000000001E /* HelpSupportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000001E /* HelpSupportView.swift */; };
+		D1000000000000000000001F /* SearchFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000001F /* SearchFeature.swift */; };
+		D10000000000000000000020 /* RestoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000020 /* RestoreView.swift */; };
+		D10000000000000000000021 /* FileSystemIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000021 /* FileSystemIcon.swift */; };
+		D10000000000000000000030 /* BackupPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000003 /* BackupPaths.swift */; };
+		D10000000000000000000031 /* BackupSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000002 /* BackupSafety.swift */; };
+		DF77B2C12ACF36E0F4452043 /* GlobalBackupControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25A86D11DDDD444EB6B31DB4 /* GlobalBackupControlTests.swift */; };
+		E10000000000000000000003 /* UIVisualSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000003 /* UIVisualSnapshotTests.swift */; };
+		E10000000000000000000004 /* UISnapshots in Resources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000004 /* UISnapshots */; };
+		E11000000000000000000001 /* WorkerNotificationRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11000000000000000000003 /* WorkerNotificationRoute.swift */; };
+		E11000000000000000000002 /* WorkerNotificationRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = E11000000000000000000003 /* WorkerNotificationRoute.swift */; };
+		E4A100000000000000000004 /* DashboardDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4A100000000000000000002 /* DashboardDataStore.swift */; };
+		E4A100000000000000000005 /* DashboardCalendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4A100000000000000000003 /* DashboardCalendar.swift */; };
+		EA0000000000000000000001 /* Elephanto.icns in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* Elephanto.icns */; };
+		EC2611120000000000000001 /* ElephantoPolicies.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2611120000000000000002 /* ElephantoPolicies.swift */; };
+		EC2611120000000000000003 /* ElephantoPolicies.json in Resources */ = {isa = PBXBuildFile; fileRef = EC2611120000000000000004 /* ElephantoPolicies.json */; };
+		EE0000000000000000000001 /* macosTests/VisionQAProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000002 /* macosTests/VisionQAProtocol.swift */; };
+		F10000000000000000000001 /* ElephantoSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001 /* ElephantoSound.swift */; };
+		F10000000000000000000003 /* AppLaunch.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* AppLaunch.mp3 */; };
+		F10000000000000000000004 /* Sugarcane.wav in Resources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* Sugarcane.wav */; };
+		F10000000000000000000005 /* ElephantoActivityHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000005 /* ElephantoActivityHistory.swift */; };
+		F10000000000000000000006 /* ElephantoActivityHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000005 /* ElephantoActivityHistory.swift */; };
+		FC12D4E6AE02B3F218BDF849 /* ArchiveContentIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 046BD97DB4700E2E57D74D79 /* ArchiveContentIdentity.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A30000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A40000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000002;
+			remoteInfo = ElephantoWorker;
+		};
+		C30000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A40000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000001;
+			remoteInfo = Elephanto;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		730000000000000000000001 /* Embed Scheduler */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = ../Library/LaunchAgents;
+			dstSubfolderSpec = 6;
+			files = (
+				710000000000000000000004 /* com.elephanto.scheduler.plist in Embed Scheduler */,
+			);
+			name = "Embed Scheduler";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000004 /* Embed Worker */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = ../Library/LoginItems;
+			dstSubfolderSpec = 6;
+			files = (
+				A10000000000000000000004 /* ElephantoWorker.app in Embed Worker */,
+			);
+			name = "Embed Worker";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		E11C0FF00000000000000001 /* SecureOffConfirmationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureOffConfirmationTests.swift; sourceTree = "<group>"; };
+		0036260885C18D9B0D035832 /* SyncHistoryRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHistoryRegressionTests.swift; sourceTree = "<group>"; };
+		046BD97DB4700E2E57D74D79 /* ArchiveContentIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveContentIdentity.swift; sourceTree = "<group>"; };
+		25A86D11DDDD444EB6B31DB4 /* GlobalBackupControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalBackupControlTests.swift; sourceTree = "<group>"; };
+		4FF1D9978B4CFAA3DCC2C6CA /* SyncHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHistory.swift; sourceTree = "<group>"; };
+		687000000000000000000002 /* AuthenticatedUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticatedUpdate.swift; sourceTree = "<group>"; };
+		687000000000000000000004 /* AuthenticatedUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticatedUpdateTests.swift; sourceTree = "<group>"; };
+		696000000000000000000002 /* AudioInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioInteractionTests.swift; sourceTree = "<group>"; };
+		720000000000000000000001 /* ManagedScheduleJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManagedScheduleJob.swift; sourceTree = "<group>"; };
+		720000000000000000000002 /* BackgroundScheduleManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundScheduleManager.swift; sourceTree = "<group>"; };
+		720000000000000000000003 /* com.elephanto.scheduler.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.elephanto.scheduler.plist; sourceTree = "<group>"; };
+		740000000000000000000001 /* FolderAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderAccess.swift; sourceTree = "<group>"; };
+		760000000000000000000003 /* RuntimeControlStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeControlStore.swift; sourceTree = "<group>"; };
+		770000000000000000000003 /* ArchiveSecurity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveSecurity.swift; sourceTree = "<group>"; };
+		770000000000000000000005 /* ArchiveSecurityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveSecurityView.swift; sourceTree = "<group>"; };
+		779C38E902DC15ED0A36BBB8 /* SyncHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHistoryView.swift; sourceTree = "<group>"; };
+		780000000000000000000003 /* ArchiveKeychainBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ArchiveKeychainBridge.m; sourceTree = "<group>"; };
+		780000000000000000000004 /* ArchiveKeychainBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ArchiveKeychainBridge.h; sourceTree = "<group>"; };
+		8D0000000000000000000003 /* PersonalCacheStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalCacheStore.swift; sourceTree = "<group>"; };
+		8D0000000000000000000004 /* StorageReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageReviewView.swift; sourceTree = "<group>"; };
+		A11420261114000000000002 /* AIModelInventory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIModelInventory.swift; sourceTree = "<group>"; };
+		A20000000000000000000001 /* ElephantoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* BackupSyncWorker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupSyncWorker.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000000000000000000004 /* Elephanto.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Elephanto.icns; sourceTree = "<group>"; };
+		A20000000000000000000005 /* Elephanto.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = Elephanto.app; path = "Dev Elephanto.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000006 /* ElephantoWorker.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ElephantoWorker.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000007 /* XCODE_TESTING.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = XCODE_TESTING.md; sourceTree = "<group>"; };
+		A20000000000000000000008 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		A20000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A2000000000000000000000A /* WorkerInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = WorkerInfo.plist; sourceTree = "<group>"; };
+		AA93DF2011353E84731FBFD3 /* GlobalBackupControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalBackupControl.swift; sourceTree = "<group>"; };
+		ABC198761238901234560002 /* StorageCachePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageCachePage.swift; sourceTree = "<group>"; };
+		AC2510010000000000000001 /* ElephantoSavings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoSavings.swift; sourceTree = "<group>"; };
+		AC2510020000000000000001 /* ElephantoSavingsCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoSavingsCard.swift; sourceTree = "<group>"; };
+		AC2510030000000000000001 /* ElephantoSavingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoSavingsTests.swift; sourceTree = "<group>"; };
+		AC2610260000000000000001 /* ExplorerSearchScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorerSearchScopeTests.swift; sourceTree = "<group>"; };
+		AC2611070000000000000001 /* AdvancedSettingsScenarioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedSettingsScenarioTests.swift; sourceTree = "<group>"; };
+		AC2611080000000000000001 /* PageTransitionRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageTransitionRegressionTests.swift; sourceTree = "<group>"; };
+		AC2611080000000000000011 /* RestoreSelectionSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestoreSelectionSummaryTests.swift; sourceTree = "<group>"; };
+		AC2710270000000000000002 /* LifecycleRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LifecycleRecoveryTests.swift; sourceTree = "<group>"; };
+		AD1029010000000000000001 /* NextReleasePresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextReleasePresentationTests.swift; sourceTree = "<group>"; };
+		B92000000000000000000001 /* TrashMeasurementStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashMeasurementStore.swift; sourceTree = "<group>"; };
+		B92000000000000000000002 /* SupportDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportDiagnostics.swift; sourceTree = "<group>"; };
+		B92000000000000000000003 /* UpdateActivityIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateActivityIndicator.swift; sourceTree = "<group>"; };
+		B92000000000000000000004 /* ArchiveSafetyRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveSafetyRegressionTests.swift; sourceTree = "<group>"; };
+		B92000000000000000000005 /* ProductQualityImprovementsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductQualityImprovementsTests.swift; sourceTree = "<group>"; };
+		B93000000000000000000003 /* ScheduleInstallationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleInstallationStore.swift; sourceTree = "<group>"; };
+		BC2813000000000000000001 /* DashboardArchiveDayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardArchiveDayTests.swift; sourceTree = "<group>"; };
+		BC2813000000000000000003 /* DashboardPlanPinTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardPlanPinTests.swift; sourceTree = "<group>"; };
+		BD2000000000000000000002 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		BD2000000000000000000004 /* DashboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardTests.swift; sourceTree = "<group>"; };
+		C0D120261127000000000002 /* DashboardCopiedData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardCopiedData.swift; sourceTree = "<group>"; };
+		C0D120261127000000000004 /* DashboardCopiedDataReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardCopiedDataReader.swift; sourceTree = "<group>"; };
+		C20000000000000000000001 /* ElephantoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoTests.swift; sourceTree = "<group>"; };
+		C20000000000000000000002 /* ElephantoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ElephantoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		CE1500000000000000000003 /* ../scripts/test-scheduler-memory.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = "../scripts/test-scheduler-memory.py"; sourceTree = "<group>"; };
+		CE1500000000000000000004 /* ../scripts/integration_fixture.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = ../scripts/integration_fixture.py; sourceTree = "<group>"; };
+		D20000000000000000000001 /* BackupConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupConfig.swift; sourceTree = "<group>"; };
+		D20000000000000000000002 /* BackupSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupSafety.swift; sourceTree = "<group>"; };
+		D20000000000000000000003 /* BackupPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupPaths.swift; sourceTree = "<group>"; };
+		D20000000000000000000004 /* BackupController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupController.swift; sourceTree = "<group>"; };
+		D20000000000000000000005 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
+		D20000000000000000000009 /* SidebarItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarItem.swift; sourceTree = "<group>"; };
+		D2000000000000000000000A /* BackupTimeDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupTimeDisplay.swift; sourceTree = "<group>"; };
+		D2000000000000000000000B /* BackupTimePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupTimePicker.swift; sourceTree = "<group>"; };
+		D2000000000000000000000C /* GlassyDateTimePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassyDateTimePicker.swift; sourceTree = "<group>"; };
+		D2000000000000000000000D /* RemindersContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersContentView.swift; sourceTree = "<group>"; };
+		D2000000000000000000000E /* Sidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sidebar.swift; sourceTree = "<group>"; };
+		D2000000000000000000000F /* DetailRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailRouting.swift; sourceTree = "<group>"; };
+		D20000000000000000000010 /* ElephantoPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoPlanView.swift; sourceTree = "<group>"; };
+		D20000000000000000000011 /* DashboardPlanDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardPlanDetails.swift; sourceTree = "<group>"; };
+		D20000000000000000000012 /* PlanScheduleControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanScheduleControls.swift; sourceTree = "<group>"; };
+		D20000000000000000000013 /* StatusSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusSection.swift; sourceTree = "<group>"; };
+		D20000000000000000000014 /* PreferencesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesView.swift; sourceTree = "<group>"; };
+		D20000000000000000000015 /* BackupActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupActions.swift; sourceTree = "<group>"; };
+		D20000000000000000000016 /* FolderPermissionsNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderPermissionsNotice.swift; sourceTree = "<group>"; };
+		D20000000000000000000017 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
+		D20000000000000000000018 /* ListLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListLayout.swift; sourceTree = "<group>"; };
+		D20000000000000000000019 /* WindowAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAppearance.swift; sourceTree = "<group>"; };
+		D2000000000000000000001A /* WindowMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowMenu.swift; sourceTree = "<group>"; };
+		D2000000000000000000001B /* NotificationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationBridge.swift; sourceTree = "<group>"; };
+		D2000000000000000000001C /* PanelStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelStyle.swift; sourceTree = "<group>"; };
+		D2000000000000000000001D /* AppUpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateChecker.swift; sourceTree = "<group>"; };
+		D2000000000000000000001E /* HelpSupportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpSupportView.swift; sourceTree = "<group>"; };
+		D2000000000000000000001F /* SearchFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFeature.swift; sourceTree = "<group>"; };
+		D20000000000000000000020 /* RestoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestoreView.swift; sourceTree = "<group>"; };
+		D20000000000000000000021 /* FileSystemIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileSystemIcon.swift; sourceTree = "<group>"; };
+		E11000000000000000000003 /* WorkerNotificationRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkerNotificationRoute.swift; sourceTree = "<group>"; };
+		E20000000000000000000003 /* UIVisualSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIVisualSnapshotTests.swift; sourceTree = "<group>"; };
+		E20000000000000000000004 /* UISnapshots */ = {isa = PBXFileReference; lastKnownFileType = folder; path = UISnapshots; sourceTree = "<group>"; };
+		E4A100000000000000000002 /* DashboardDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardDataStore.swift; sourceTree = "<group>"; };
+		E4A100000000000000000003 /* DashboardCalendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardCalendar.swift; sourceTree = "<group>"; };
+		EC2611120000000000000002 /* ElephantoPolicies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoPolicies.swift; sourceTree = "<group>"; };
+		EC2611120000000000000004 /* ElephantoPolicies.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ElephantoPolicies.json; sourceTree = "<group>"; };
+		EE0000000000000000000002 /* macosTests/VisionQAProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = macosTests/VisionQAProtocol.swift; sourceTree = SOURCE_ROOT; };
+		F20000000000000000000001 /* ElephantoSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoSound.swift; sourceTree = "<group>"; };
+		F20000000000000000000003 /* AppLaunch.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = AppLaunch.mp3; sourceTree = "<group>"; };
+		F20000000000000000000004 /* Sugarcane.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = Sugarcane.wav; sourceTree = "<group>"; };
+		F20000000000000000000005 /* ElephantoActivityHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoActivityHistory.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A60000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C60000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		77992A2930A9160C008CAD4D /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				EE0000000000000000000002 /* macosTests/VisionQAProtocol.swift */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
+		A70000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A70000000000000000000002 /* macos */,
+				C70000000000000000000001 /* macosTests */,
+				A20000000000000000000007 /* XCODE_TESTING.md */,
+				A70000000000000000000004 /* Products */,
+				77992A2930A9160C008CAD4D /* Recovered References */,
+			);
+			sourceTree = "<group>";
+		};
+		A70000000000000000000002 /* macos */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* ElephantoApp.swift */,
+				D70000000000000000000001 /* App */,
+				D70000000000000000000002 /* Features */,
+				D70000000000000000000009 /* Models */,
+				D7000000000000000000000A /* Navigation */,
+				D7000000000000000000000B /* Services */,
+				D7000000000000000000000C /* Shared */,
+				E11000000000000000000003 /* WorkerNotificationRoute.swift */,
+				A20000000000000000000002 /* BackupSyncWorker.swift */,
+				720000000000000000000002 /* BackgroundScheduleManager.swift */,
+				720000000000000000000003 /* com.elephanto.scheduler.plist */,
+				A20000000000000000000008 /* main.swift */,
+				A20000000000000000000003 /* Info.plist */,
+				A2000000000000000000000A /* WorkerInfo.plist */,
+				A70000000000000000000003 /* assets */,
+			);
+			path = macos;
+			sourceTree = "<group>";
+		};
+		A70000000000000000000003 /* assets */ = {
+			isa = PBXGroup;
+			children = (
+				EC2611120000000000000004 /* ElephantoPolicies.json */,
+				A20000000000000000000004 /* Elephanto.icns */,
+				A20000000000000000000009 /* Assets.xcassets */,
+				F70000000000000000000001 /* Sounds */,
+			);
+			path = assets;
+			sourceTree = "<group>";
+		};
+		A70000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000005 /* Elephanto.app */,
+				A20000000000000000000006 /* ElephantoWorker.app */,
+				C20000000000000000000002 /* ElephantoTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		C70000000000000000000001 /* macosTests */ = {
+			isa = PBXGroup;
+			children = (
+				25A86D11DDDD444EB6B31DB4 /* GlobalBackupControlTests.swift */,
+				0036260885C18D9B0D035832 /* SyncHistoryRegressionTests.swift */,
+				B92000000000000000000005 /* ProductQualityImprovementsTests.swift */,
+				687000000000000000000004 /* AuthenticatedUpdateTests.swift */,
+				696000000000000000000002 /* AudioInteractionTests.swift */,
+				B92000000000000000000004 /* ArchiveSafetyRegressionTests.swift */,
+				C20000000000000000000001 /* ElephantoTests.swift */,
+				AC2710270000000000000002 /* LifecycleRecoveryTests.swift */,
+				BD2000000000000000000004 /* DashboardTests.swift */,
+				E11C0FF00000000000000001 /* SecureOffConfirmationTests.swift */,
+				BC2813000000000000000003 /* DashboardPlanPinTests.swift */,
+				BC2813000000000000000001 /* DashboardArchiveDayTests.swift */,
+				AD1029010000000000000001 /* NextReleasePresentationTests.swift */,
+				AC2510030000000000000001 /* ElephantoSavingsTests.swift */,
+				AC2610260000000000000001 /* ExplorerSearchScopeTests.swift */,
+				AC2611070000000000000001 /* AdvancedSettingsScenarioTests.swift */,
+				AC2611080000000000000001 /* PageTransitionRegressionTests.swift */,
+				AC2611080000000000000011 /* RestoreSelectionSummaryTests.swift */,
+				E20000000000000000000003 /* UIVisualSnapshotTests.swift */,
+				E20000000000000000000004 /* UISnapshots */,
+				CE1500000000000000000003 /* ../scripts/test-scheduler-memory.py */,
+				CE1500000000000000000004 /* ../scripts/integration_fixture.py */,
+			);
+			path = macosTests;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000001 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				EC2611120000000000000002 /* ElephantoPolicies.swift */,
+				D2000000000000000000000D /* RemindersContentView.swift */,
+				D20000000000000000000019 /* WindowAppearance.swift */,
+				D2000000000000000000001A /* WindowMenu.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000002 /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				D70000000000000000000003 /* ElephantoPlan */,
+				D70000000000000000000004 /* Dashboard */,
+				D70000000000000000000008 /* HelpSupport */,
+				D70000000000000000000005 /* History */,
+				D7000000000000000000000E /* Restore */,
+				D70000000000000000000006 /* Preferences */,
+				E4A100000000000000000001 /* Explorer */,
+				D7000000000000000000000D /* Search */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000003 /* ElephantoPlan */ = {
+			isa = PBXGroup;
+			children = (
+				D20000000000000000000010 /* ElephantoPlanView.swift */,
+				D20000000000000000000012 /* PlanScheduleControls.swift */,
+			);
+			path = ElephantoPlan;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000004 /* Dashboard */ = {
+			isa = PBXGroup;
+			children = (
+				BD2000000000000000000002 /* DashboardView.swift */,
+				C0D120261127000000000002 /* DashboardCopiedData.swift */,
+				C0D120261127000000000004 /* DashboardCopiedDataReader.swift */,
+				D20000000000000000000011 /* DashboardPlanDetails.swift */,
+				E4A100000000000000000002 /* DashboardDataStore.swift */,
+				E4A100000000000000000003 /* DashboardCalendar.swift */,
+				AC2510020000000000000001 /* ElephantoSavingsCard.swift */,
+			);
+			path = Dashboard;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000005 /* History */ = {
+			isa = PBXGroup;
+			children = (
+				779C38E902DC15ED0A36BBB8 /* SyncHistoryView.swift */,
+				D20000000000000000000017 /* HistoryView.swift */,
+			);
+			path = History;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000006 /* Preferences */ = {
+			isa = PBXGroup;
+			children = (
+				D20000000000000000000014 /* PreferencesView.swift */,
+				770000000000000000000005 /* ArchiveSecurityView.swift */,
+			);
+			path = Preferences;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000008 /* HelpSupport */ = {
+			isa = PBXGroup;
+			children = (
+				D2000000000000000000001E /* HelpSupportView.swift */,
+			);
+			path = HelpSupport;
+			sourceTree = "<group>";
+		};
+		D70000000000000000000009 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				D20000000000000000000001 /* BackupConfig.swift */,
+				D20000000000000000000005 /* AppAppearance.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		D7000000000000000000000A /* Navigation */ = {
+			isa = PBXGroup;
+			children = (
+				D20000000000000000000009 /* SidebarItem.swift */,
+				D2000000000000000000000E /* Sidebar.swift */,
+				D2000000000000000000000F /* DetailRouting.swift */,
+			);
+			path = Navigation;
+			sourceTree = "<group>";
+		};
+		D7000000000000000000000B /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				B92000000000000000000002 /* SupportDiagnostics.swift */,
+				B92000000000000000000001 /* TrashMeasurementStore.swift */,
+				D20000000000000000000002 /* BackupSafety.swift */,
+				D20000000000000000000003 /* BackupPaths.swift */,
+				D20000000000000000000004 /* BackupController.swift */,
+				D2000000000000000000001B /* NotificationBridge.swift */,
+				D2000000000000000000001D /* AppUpdateChecker.swift */,
+				687000000000000000000002 /* AuthenticatedUpdate.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		D7000000000000000000000C /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				4FF1D9978B4CFAA3DCC2C6CA /* SyncHistory.swift */,
+				AA93DF2011353E84731FBFD3 /* GlobalBackupControl.swift */,
+				046BD97DB4700E2E57D74D79 /* ArchiveContentIdentity.swift */,
+				B92000000000000000000003 /* UpdateActivityIndicator.swift */,
+				F20000000000000000000001 /* ElephantoSound.swift */,
+				F20000000000000000000005 /* ElephantoActivityHistory.swift */,
+				720000000000000000000001 /* ManagedScheduleJob.swift */,
+				B93000000000000000000003 /* ScheduleInstallationStore.swift */,
+				760000000000000000000003 /* RuntimeControlStore.swift */,
+				770000000000000000000003 /* ArchiveSecurity.swift */,
+				780000000000000000000003 /* ArchiveKeychainBridge.m */,
+				780000000000000000000004 /* ArchiveKeychainBridge.h */,
+				740000000000000000000001 /* FolderAccess.swift */,
+				A11420261114000000000002 /* AIModelInventory.swift */,
+				8D0000000000000000000003 /* PersonalCacheStore.swift */,
+				AC2510010000000000000001 /* ElephantoSavings.swift */,
+				D2000000000000000000000A /* BackupTimeDisplay.swift */,
+				D2000000000000000000000B /* BackupTimePicker.swift */,
+				D2000000000000000000000C /* GlassyDateTimePicker.swift */,
+				D20000000000000000000013 /* StatusSection.swift */,
+				D20000000000000000000015 /* BackupActions.swift */,
+				D20000000000000000000016 /* FolderPermissionsNotice.swift */,
+				D20000000000000000000018 /* ListLayout.swift */,
+				D2000000000000000000001C /* PanelStyle.swift */,
+				D20000000000000000000021 /* FileSystemIcon.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		D7000000000000000000000D /* Search */ = {
+			isa = PBXGroup;
+			children = (
+				D2000000000000000000001F /* SearchFeature.swift */,
+			);
+			path = Search;
+			sourceTree = "<group>";
+		};
+		D7000000000000000000000E /* Restore */ = {
+			isa = PBXGroup;
+			children = (
+				D20000000000000000000020 /* RestoreView.swift */,
+			);
+			path = Restore;
+			sourceTree = "<group>";
+		};
+		E4A100000000000000000001 /* Explorer */ = {
+			isa = PBXGroup;
+			children = (
+				ABC198761238901234560002 /* StorageCachePage.swift */,
+				8D0000000000000000000004 /* StorageReviewView.swift */,
+			);
+			path = Explorer;
+			sourceTree = "<group>";
+		};
+		F70000000000000000000001 /* Sounds */ = {
+			isa = PBXGroup;
+			children = (
+				F20000000000000000000003 /* AppLaunch.mp3 */,
+				F20000000000000000000004 /* Sugarcane.wav */,
+			);
+			path = Sounds;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000000000000000000001 /* Elephanto */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000002 /* Build configuration list for PBXNativeTarget "Elephanto" */;
+			buildPhases = (
+				EF1800000000000000000001 /* Check Storage Reserve */,
+				A60000000000000000000001 /* Sources */,
+				A60000000000000000000002 /* Frameworks */,
+				A60000000000000000000003 /* Resources */,
+				A60000000000000000000004 /* Embed Worker */,
+				730000000000000000000001 /* Embed Scheduler */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A90000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = Elephanto;
+			productName = Elephanto;
+			productReference = A20000000000000000000005 /* Elephanto.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A50000000000000000000002 /* ElephantoWorker */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000000000000000000003 /* Build configuration list for PBXNativeTarget "ElephantoWorker" */;
+			buildPhases = (
+				EF1800000000000000000002 /* Check Storage Reserve */,
+				A60000000000000000000005 /* Sources */,
+				A60000000000000000000006 /* Frameworks */,
+				A60000000000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ElephantoWorker;
+			productName = ElephantoWorker;
+			productReference = A20000000000000000000006 /* ElephantoWorker.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C50000000000000000000001 /* ElephantoTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C80000000000000000000001 /* Build configuration list for PBXNativeTarget "ElephantoTests" */;
+			buildPhases = (
+				EF1800000000000000000003 /* Check Storage Reserve */,
+				C60000000000000000000001 /* Sources */,
+				C60000000000000000000002 /* Frameworks */,
+				C60000000000000000000003 /* Resources */,
+				EE0000000000000000000003 /* Build Isolated Vision Test Helper */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C90000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = ElephantoTests;
+			productName = ElephantoTests;
+			productReference = C20000000000000000000002 /* ElephantoTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A40000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2660;
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {
+					A50000000000000000000001 = {
+						CreatedOnToolsVersion = 26.6;
+					};
+					A50000000000000000000002 = {
+						CreatedOnToolsVersion = 26.6;
+					};
+					C50000000000000000000001 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = A50000000000000000000001;
+					};
+				};
+			};
+			buildConfigurationList = A80000000000000000000001 /* Build configuration list for PBXProject "Elephanto" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A70000000000000000000001;
+			productRefGroup = A70000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A50000000000000000000001 /* Elephanto */,
+				A50000000000000000000002 /* ElephantoWorker */,
+				C50000000000000000000001 /* ElephantoTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A60000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EC2611120000000000000003 /* ElephantoPolicies.json in Resources */,
+				A10000000000000000000006 /* Assets.xcassets in Resources */,
+				EA0000000000000000000001 /* Elephanto.icns in Resources */,
+				F10000000000000000000003 /* AppLaunch.mp3 in Resources */,
+				F10000000000000000000004 /* Sugarcane.wav in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000007 /* Elephanto.icns in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C60000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E10000000000000000000004 /* UISnapshots in Resources */,
+				CE1500000000000000000001 /* ../scripts/test-scheduler-memory.py in Resources */,
+				CE1500000000000000000002 /* ../scripts/integration_fixture.py in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		EE0000000000000000000003 /* Build Isolated Vision Test Helper */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/macosTests/VisionQAProtocol.swift",
+				"$(SRCROOT)/macosTests/VisionQAWorker.swift",
+				"$(SRCROOT)/macosTests/build-vision-qa.sh",
+			);
+			name = "Build Isolated Vision Test Helper";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ElephantoVisionQA",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/macosTests/build-vision-qa.sh\"\n";
+		};
+		EF1800000000000000000001 /* Check Storage Reserve */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/scripts/guard-generated-storage.py",
+				"$(SRCROOT)/scripts/check-dev-product-signing.sh",
+			);
+			name = "Check Storage Reserve";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n/bin/sh \"$SRCROOT/scripts/check-dev-product-signing.sh\"\n/usr/bin/python3 \"$SRCROOT/scripts/guard-generated-storage.py\" free\n";
+		};
+		EF1800000000000000000002 /* Check Storage Reserve */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/scripts/guard-generated-storage.py",
+				"$(SRCROOT)/scripts/check-dev-product-signing.sh",
+			);
+			name = "Check Storage Reserve";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n/bin/sh \"$SRCROOT/scripts/check-dev-product-signing.sh\"\n/usr/bin/python3 \"$SRCROOT/scripts/guard-generated-storage.py\" free\n";
+		};
+		EF1800000000000000000003 /* Check Storage Reserve */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/scripts/guard-generated-storage.py",
+			);
+			name = "Check Storage Reserve";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/usr/bin/python3 \"$SRCROOT/scripts/guard-generated-storage.py\" free\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A60000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0D4C1489915648C9D8738365 /* SyncHistoryView.swift in Sources */,
+				B2F685F67DAC988474F3816A /* SyncHistory.swift in Sources */,
+				8F907A07C78AD4017006EF8D /* GlobalBackupControl.swift in Sources */,
+				FC12D4E6AE02B3F218BDF849 /* ArchiveContentIdentity.swift in Sources */,
+				B91000000000000000000003 /* UpdateActivityIndicator.swift in Sources */,
+				B91000000000000000000002 /* SupportDiagnostics.swift in Sources */,
+				B91000000000000000000001 /* TrashMeasurementStore.swift in Sources */,
+				F10000000000000000000001 /* ElephantoSound.swift in Sources */,
+				F10000000000000000000005 /* ElephantoActivityHistory.swift in Sources */,
+				710000000000000000000001 /* ManagedScheduleJob.swift in Sources */,
+				B93000000000000000000001 /* ScheduleInstallationStore.swift in Sources */,
+				760000000000000000000001 /* RuntimeControlStore.swift in Sources */,
+				770000000000000000000001 /* ArchiveSecurity.swift in Sources */,
+				780000000000000000000001 /* ArchiveKeychainBridge.m in Sources */,
+				770000000000000000000004 /* ArchiveSecurityView.swift in Sources */,
+				750000000000000000000001 /* FolderAccess.swift in Sources */,
+				E11000000000000000000001 /* WorkerNotificationRoute.swift in Sources */,
+				A10000000000000000000001 /* ElephantoApp.swift in Sources */,
+				D10000000000000000000001 /* BackupConfig.swift in Sources */,
+				D10000000000000000000002 /* BackupSafety.swift in Sources */,
+				D10000000000000000000003 /* BackupPaths.swift in Sources */,
+				D10000000000000000000004 /* BackupController.swift in Sources */,
+				D10000000000000000000005 /* AppAppearance.swift in Sources */,
+				D10000000000000000000009 /* SidebarItem.swift in Sources */,
+				D1000000000000000000000A /* BackupTimeDisplay.swift in Sources */,
+				D1000000000000000000000B /* BackupTimePicker.swift in Sources */,
+				D1000000000000000000000C /* GlassyDateTimePicker.swift in Sources */,
+				D1000000000000000000000D /* RemindersContentView.swift in Sources */,
+				EC2611120000000000000001 /* ElephantoPolicies.swift in Sources */,
+				D1000000000000000000000E /* Sidebar.swift in Sources */,
+				D1000000000000000000000F /* DetailRouting.swift in Sources */,
+				D10000000000000000000010 /* ElephantoPlanView.swift in Sources */,
+				D10000000000000000000011 /* DashboardPlanDetails.swift in Sources */,
+				BD2000000000000000000001 /* DashboardView.swift in Sources */,
+				C0D120261127000000000001 /* DashboardCopiedData.swift in Sources */,
+				C0D120261127000000000003 /* DashboardCopiedDataReader.swift in Sources */,
+				E4A100000000000000000004 /* DashboardDataStore.swift in Sources */,
+				E4A100000000000000000005 /* DashboardCalendar.swift in Sources */,
+				AC2510020000000000000002 /* ElephantoSavingsCard.swift in Sources */,
+				A11420261114000000000001 /* AIModelInventory.swift in Sources */,
+				8D0000000000000000000001 /* PersonalCacheStore.swift in Sources */,
+				AC2510010000000000000002 /* ElephantoSavings.swift in Sources */,
+				8D0000000000000000000002 /* StorageReviewView.swift in Sources */,
+				ABC198761238901234560001 /* StorageCachePage.swift in Sources */,
+				D10000000000000000000012 /* PlanScheduleControls.swift in Sources */,
+				D10000000000000000000013 /* StatusSection.swift in Sources */,
+				D10000000000000000000014 /* PreferencesView.swift in Sources */,
+				D1000000000000000000001E /* HelpSupportView.swift in Sources */,
+				D10000000000000000000015 /* BackupActions.swift in Sources */,
+				D10000000000000000000016 /* FolderPermissionsNotice.swift in Sources */,
+				D10000000000000000000017 /* HistoryView.swift in Sources */,
+				D10000000000000000000020 /* RestoreView.swift in Sources */,
+				D10000000000000000000018 /* ListLayout.swift in Sources */,
+				D10000000000000000000019 /* WindowAppearance.swift in Sources */,
+				D1000000000000000000001A /* WindowMenu.swift in Sources */,
+				D1000000000000000000001B /* NotificationBridge.swift in Sources */,
+				D1000000000000000000001C /* PanelStyle.swift in Sources */,
+				D10000000000000000000021 /* FileSystemIcon.swift in Sources */,
+				D1000000000000000000001D /* AppUpdateChecker.swift in Sources */,
+				687000000000000000000001 /* AuthenticatedUpdate.swift in Sources */,
+				D1000000000000000000001F /* SearchFeature.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A60000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				61675D046938301DF73DF73A /* SyncHistory.swift in Sources */,
+				7EA7448834ECE14B1510A23F /* GlobalBackupControl.swift in Sources */,
+				102DB60BF4AD01CEC18D9865 /* ArchiveContentIdentity.swift in Sources */,
+				F10000000000000000000006 /* ElephantoActivityHistory.swift in Sources */,
+				710000000000000000000002 /* ManagedScheduleJob.swift in Sources */,
+				B93000000000000000000002 /* ScheduleInstallationStore.swift in Sources */,
+				760000000000000000000002 /* RuntimeControlStore.swift in Sources */,
+				770000000000000000000002 /* ArchiveSecurity.swift in Sources */,
+				780000000000000000000002 /* ArchiveKeychainBridge.m in Sources */,
+				750000000000000000000002 /* FolderAccess.swift in Sources */,
+				710000000000000000000003 /* BackgroundScheduleManager.swift in Sources */,
+				E11000000000000000000002 /* WorkerNotificationRoute.swift in Sources */,
+				A10000000000000000000002 /* BackupSyncWorker.swift in Sources */,
+				D10000000000000000000031 /* BackupSafety.swift in Sources */,
+				D10000000000000000000030 /* BackupPaths.swift in Sources */,
+				A10000000000000000000005 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C60000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DF77B2C12ACF36E0F4452043 /* GlobalBackupControlTests.swift in Sources */,
+				B4199FA87057B673C4419C11 /* SyncHistoryRegressionTests.swift in Sources */,
+				B91000000000000000000005 /* ProductQualityImprovementsTests.swift in Sources */,
+				687000000000000000000003 /* AuthenticatedUpdateTests.swift in Sources */,
+				696000000000000000000001 /* AudioInteractionTests.swift in Sources */,
+				B91000000000000000000004 /* ArchiveSafetyRegressionTests.swift in Sources */,
+				C10000000000000000000001 /* ElephantoTests.swift in Sources */,
+				AC2710270000000000000001 /* LifecycleRecoveryTests.swift in Sources */,
+				BD2000000000000000000003 /* DashboardTests.swift in Sources */,
+				E11C0FF00000000000000002 /* SecureOffConfirmationTests.swift in Sources */,
+				BC2813000000000000000004 /* DashboardPlanPinTests.swift in Sources */,
+				BC2813000000000000000002 /* DashboardArchiveDayTests.swift in Sources */,
+				AD1029010000000000000002 /* NextReleasePresentationTests.swift in Sources */,
+				AC2510030000000000000002 /* ElephantoSavingsTests.swift in Sources */,
+				AC2610260000000000000002 /* ExplorerSearchScopeTests.swift in Sources */,
+				AC2611070000000000000002 /* AdvancedSettingsScenarioTests.swift in Sources */,
+				AC2611080000000000000002 /* PageTransitionRegressionTests.swift in Sources */,
+				AC2611080000000000000012 /* RestoreSelectionSummaryTests.swift in Sources */,
+				EE0000000000000000000001 /* macosTests/VisionQAProtocol.swift in Sources */,
+				E10000000000000000000003 /* UIVisualSnapshotTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A90000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000002 /* ElephantoWorker */;
+			targetProxy = A30000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		C90000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000001 /* Elephanto */;
+			targetProxy = C30000000000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		B10000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				LM_SKIP_METADATA_EXTRACTION = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B10000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				LM_SKIP_METADATA_EXTRACTION = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-ffile-prefix-map=$(SRCROOT)=/ElephantoSource",
+				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -file-prefix-map $(SRCROOT)=/ElephantoSource";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		B10000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 166;
+				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
+				ELEPHANTO_DEVELOPMENT_VERSION = "1.150.0-beta.1";
+				ELEPHANTO_DISPLAY_NAME = "Dev Elephanto";
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = macos/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.150.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.debug;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ELEPHANTO_DUPLICATE_DIAGNOSTICS";
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+				WRAPPER_NAME = "Dev Elephanto.app";
+			};
+			name = Debug;
+		};
+		B10000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 166;
+				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
+				ELEPHANTO_DEVELOPMENT_VERSION = "";
+				ELEPHANTO_DISPLAY_NAME = Elephanto;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = macos/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.150.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		B10000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 166;
+				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
+				ELEPHANTO_DISPLAY_NAME = "Dev Elephanto Worker";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = macos/WorkerInfo.plist;
+				MARKETING_VERSION = 1.150.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.worker.debug;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B10000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 166;
+				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
+				ELEPHANTO_DISPLAY_NAME = ElephantoWorker;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = macos/WorkerInfo.plist;
+				MARKETING_VERSION = 1.150.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.worker;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		C10000000000000000000002 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Dev Elephanto.app/Contents/MacOS/Elephanto";
+			};
+			name = Debug;
+		};
+		C10000000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Elephanto.app/Contents/MacOS/Elephanto";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A80000000000000000000001 /* Build configuration list for PBXProject "Elephanto" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000001 /* Debug */,
+				B10000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A80000000000000000000002 /* Build configuration list for PBXNativeTarget "Elephanto" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000003 /* Debug */,
+				B10000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A80000000000000000000003 /* Build configuration list for PBXNativeTarget "ElephantoWorker" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000005 /* Debug */,
+				B10000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C80000000000000000000001 /* Build configuration list for PBXNativeTarget "ElephantoTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C10000000000000000000002 /* Debug */,
+				C10000000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A40000000000000000000001 /* Project object */;
+}

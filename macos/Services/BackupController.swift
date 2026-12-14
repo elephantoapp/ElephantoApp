@@ -2175,26 +2175,28 @@ final class BackupController: ObservableObject {
             let cutoff = operation == .archive ? archiveCutoff : backupSuccess
             return cutoff.map { date > $0 } ?? true
         }
+        let excludeDeferredAttempts = since == nil || !includeTransientAttempts
         var candidates: [(Date, String, BackupFailureReason.Operation)] = events.compactMap { event in
             guard event.kind == .backupFailed else { return nil }
             if historicalSourceAccessThrough.map({ event.date <= $0 }) == true && FolderAccess.isSourceRootDiagnostic(event.detail, source: config.source) { return nil }
             if FolderAccess.isResolvedRootDiagnostic(event.detail, at: event.date,
                 source: config.source, target: config.target, events: events) { return nil }
-            if (since == nil || !includeTransientAttempts), BackupFailureReason.diagnostic(event.detail, source: config.source, target: config.target).kind == .backupInProgress { return nil }
+            if excludeDeferredAttempts, BackupFailureReason.isBackupInProgressDiagnostic(event.detail) { return nil }
             let operation = BackupFailureReason.operation(in: event.title)
             if onlyArchive && operation != .archive { return nil }
             return unresolved(event.date, operation: operation) ? (event.date, event.detail, operation) : nil
         }
         for name in ["daily-error.log", "live-error.log", "refresh-error.log", "archive-error.log", "manual-error.log"] {
             let url = logs.appendingPathComponent(name)
-            guard let record = ElephantoDiagnosticLog.recentRecord(at: url, since: since) else { continue }
+            // Filter before choosing the newest record. A deferred attempt must
+            // not hide an unresolved genuine failure in the same log channel.
+            guard let record = ElephantoDiagnosticLog.recentRecord(at: url, since: since, accepting: { text in
+                !excludeDeferredAttempts || !BackupFailureReason.isBackupInProgressDiagnostic(text)
+            }) else { continue }
             let date = record.date, message = record.message
             if historicalSourceAccessThrough.map({ date <= $0 }) == true && FolderAccess.isSourceRootDiagnostic(message, source: config.source) { continue }
             if FolderAccess.isResolvedRootDiagnostic(message, at: date,
                 source: config.source, target: config.target, events: events) { continue }
-            // A rejected overlapping attempt did not transfer files. It must not
-            // replace an earlier real failure or persist as health after the owner exits.
-            if (since == nil || !includeTransientAttempts), BackupFailureReason.diagnostic(message, source: config.source, target: config.target).kind == .backupInProgress { continue }
             let operation: BackupFailureReason.Operation = ["refresh-error.log", "archive-error.log"].contains(name) ? .archive : .backup
             if onlyArchive && operation != .archive { continue }
             if unresolved(date, operation: operation) { candidates.append((date, message, operation)) }

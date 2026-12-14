@@ -1018,7 +1018,9 @@ struct PlanEditorPageTurnTransform: AnimatableModifier {
 enum CompactPlanStatusBinding {
     static func recoveryDestination(reason: BackupFailureReason?, recordedDestination: String?,
         accessEndpoint: FolderAccess.Endpoint?, source: String, saved: BackupConfig?, displayedDestinations: [String]) -> String? {
-        guard let reason, let saved, accessEndpoint != .source, reason.kind != .backgroundService,
+        guard let reason, let saved, accessEndpoint != .source,
+              !reason.isAppWideServiceFailure,
+              reason.kind != .backgroundService || (reason.isRecordedServiceDiagnostic && recordedDestination != nil),
               let destination = recordedDestination ?? reason.path, !destination.isEmpty else { return nil }
         let sourceID = BackupPaths.destinationIdentity(saved.source)
         guard reason.path.map(BackupPaths.destinationIdentity) != sourceID else { return nil }

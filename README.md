@@ -10,20 +10,29 @@
 
 <p align="center"><a href="https://www.elephantoapp.com/">Elephanto Website</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Latest GitHub Release</a> · <a href="https://github.com/elephantoapp/ElephantoApp/releases">GitHub Release History</a> · <strong><a href="https://www.elephantoapp.com/api/download">Download for Mac</a></strong> · <a href="https://www.elephantoapp.com/release-notes">Release Notes</a></p>
 
-<p align="center"><a href="https://github.com/elephantoapp/ElephantoApp/releases/latest">Stable release</a> · <a href="LICENSE">Proprietary license</a> · <a href="https://github.com/elephantoapp/ElephantoApp/stargazers">GitHub stars</a></p>
+<p align="center">
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/badge/Installer-Universal-2ea44f" alt="Universal installer for Apple Silicon and Intel"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary-blue" alt="License: proprietary"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases/latest"><img src="https://img.shields.io/github/v/release/elephantoapp/ElephantoApp?filter=v%2A&amp;sort=semver&amp;label=Stable%20release" alt="Latest stable release"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/releases"><img src="https://img.shields.io/github/downloads/elephantoapp/ElephantoApp/total?label=GitHub%20downloads" alt="GitHub release asset downloads"></a>
+  <a href="https://github.com/elephantoapp/ElephantoApp/stargazers"><img src="https://img.shields.io/github/stars/elephantoapp/ElephantoApp?label=GitHub%20stars&amp;style=flat" alt="GitHub stars"></a>
+</p>
+
+<p align="center"><sub>GitHub download counts cover public release assets only. Website downloads are counted separately.</sub></p>
 
 <p align="center"><strong>Keep what matters. Make room for more.</strong></p>
 
-<p align="center">Back up your folders. See what fills your drives. Review unwanted caches. Elephanto brings folder backups, Restore, Storage Explorer and Cache Review together in one native Mac app, with Dashboard keeping your plans and destinations in view.</p>
+<p align="center">Back up your folders. See what fills your drives. Find duplicate files and review unwanted caches. Elephanto brings folder backups, Restore, Storage Explorer and Cache Review together in one native Mac app, with Dashboard keeping your plans and destinations in view.</p>
 
 ## What you can do
 
 | Tool | Your next step |
 | --- | --- |
-| **Dashboard** | See running, scheduled and attention-needed plans, with separate Primary and Secondary results. Open storage and cache review from the same view. |
+| **Dashboard** | See running, scheduled and attention-needed plans, with separate Primary and Secondary results. Review recorded data copied over 7, 30 or 90 days. |
 | **Folder backups** | Choose Live, Snapshot or Archive Only. Back up Mac folders and downloaded iCloud Drive files to your chosen destinations. |
 | **Restore** | Browse backups and retained archives, then recover a separate copy of the files you need. |
-| **Storage Explorer** | See measured file and folder sizes, follow the folder map and find what takes up space. |
+| **Storage Explorer** | See what takes up space in a searchable file list and storage map. See measured folders while a scan is still running. |
+| **Duplicates** | Find identical files after a folder scan. Review copies in a list or compare them side by side, then choose what to keep or move to Trash. Protected copies stay in place. |
 | **Cache Review** | Review unwanted application and developer caches, choose eligible contents and move them to Trash. Empty Trash separately when you are ready to reclaim the space. Apps may recreate caches. |
 
 **Free · macOS 13+ · Apple Silicon and Intel · No account needed.**

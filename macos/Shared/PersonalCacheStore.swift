@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import AppKit
 import CryptoKit
+import os
 
 /// Read-only observations with no filesystem-cleanup capability. Docker reports
 /// logical/shared storage; project metadata does not measure a whole project.
@@ -691,17 +692,53 @@ struct PersonalCacheCleanupTiming: Codable, Equatable, Sendable {
 }
 
 enum PersonalCacheCleanupMetrics {
+    /// The cleanup pass is serial. Time the filesystem calls separately from
+    /// validation and accounting, including calls that throw after a partial move.
+    struct TrashMoves: Sendable {
+        let confirmedAt: TimeInterval
+        var nativeAttempts = 0
+        var disposableAttempts = 0
+        var successes = 0
+        var failures = 0
+        var moverSeconds: TimeInterval = 0
+        var confirmedToLastMoveSeconds: TimeInterval?
+
+        mutating func record(disposable: Bool, succeeded: Bool, started: TimeInterval, ended: TimeInterval) {
+            if disposable { disposableAttempts += 1 } else { nativeAttempts += 1 }
+            moverSeconds += max(0, ended - started)
+            if succeeded {
+                successes += 1
+                confirmedToLastMoveSeconds = max(0, ended - confirmedAt)
+            } else {
+                failures += 1
+            }
+        }
+    }
+
+    // Scope observations to this confirmed cleanup. Unrelated Trash activity
+    // in other tasks must never contribute to its count or completion time.
+    @TaskLocal static var activeMoves: OSAllocatedUnfairLock<TrashMoves>?
+
     /// Local diagnostics requested for cleanup investigations. No paths or app
     /// names are logged, and nothing is sent to a service.
     static func record(operation: UUID, phase: String, timing: PersonalCacheCleanupTiming,
                        selected: Int, finished: Int = 0, skipped: Int = 0,
-                       incomplete: Int = 0, movedBytes: Int64 = 0) {
+                       incomplete: Int = 0, movedBytes: Int64 = 0, moves: TrashMoves? = nil) {
         var fields: [String: Any] = ["operation": operation.uuidString, "phase": phase,
             "selected": selected, "finished": finished, "skipped": skipped,
             "incomplete": incomplete, "movedBytes": movedBytes,
             "preparationSeconds": timing.preparationSeconds, "moveSeconds": timing.moveSeconds,
             "refreshSeconds": timing.refreshSeconds, "operationSeconds": timing.totalSeconds]
         if let elapsed = timing.confirmedElapsedSeconds { fields["confirmedElapsedSeconds"] = elapsed }
+        if let moves {
+            fields["nativeTrashAttempts"] = moves.nativeAttempts
+            fields["disposableTrashAttempts"] = moves.disposableAttempts
+            fields["successfulTrashMoves"] = moves.successes
+            fields["failedTrashMoves"] = moves.failures
+            fields["trashMoverSeconds"] = moves.moverSeconds
+            fields["validationAndOverheadSeconds"] = max(0, timing.moveSeconds - moves.moverSeconds)
+            if let elapsed = moves.confirmedToLastMoveSeconds { fields["confirmedToLastMoveSeconds"] = elapsed }
+        }
         guard let bytes = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
               let message = String(data: bytes, encoding: .utf8) else { return }
         NSLog("ElephantoCleanupMetrics %@", message)
@@ -770,10 +807,26 @@ fileprivate final class PersonalCacheScanBudget {
     private let deadline: TimeInterval
     private let now: @Sendable () -> TimeInterval
     private let parent: PersonalCacheScanBudget?
-    private var lastCheckedAt: TimeInterval
     private(set) var exhausted = false
     private(set) var accessDeniedCount = 0
     private struct AllocationID: Hashable { let device: dev_t; let inode: ino_t }
+    // An environment can also sit under a separately measured project cache.
+    // Reserve its directory once, rather than retaining every single-link file.
+    private var environmentRoots: Set<AllocationID> = []
+    func reserveEnvironmentRoots(_ recipes: [PersonalCacheRecipe]) {
+        for recipe in recipes where recipe.isPythonEnvironment {
+            guard let leaf = recipe.leaf,
+                  let fd = try? PersonalCacheStore(root: recipe.parent, readOnlyReview: true).inspectionRootDescriptor() else { continue }
+            defer { close(fd) }
+            var info = stat()
+            if fstatat(fd, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                environmentRoots.insert(AllocationID(device: info.st_dev, inode: info.st_ino))
+            }
+        }
+    }
+    func measuredAsEnvironment(_ info: stat) -> Bool {
+        !environmentRoots.isEmpty && environmentRoots.contains(AllocationID(device: info.st_dev, inode: info.st_ino))
+    }
     private final class AllocationClaims { var owners: [AllocationID: String] = [:] }
     private var allocationClaims: AllocationClaims?
     private var inspectionOwner: String?
@@ -830,19 +883,20 @@ fileprivate final class PersonalCacheScanBudget {
         parent = nil
         let duration = limits.maximumDuration == .infinity ? .infinity
             : limits.maximumDuration.isFinite ? max(0, min(limits.maximumDuration, 60)) : 0
-        lastCheckedAt = now()
-        deadline = lastCheckedAt + duration
+        deadline = duration == .infinity ? .infinity : now() + duration
     }
 
     func check(consumeEntry: Bool = false) throws {
-        try check(consumeEntry: consumeEntry, at: now())
+        // Child deadlines never outlive their parent. Only an entirely
+        // untimed chain can skip the clock; entry caps and cancellation remain.
+        try check(consumeEntry: consumeEntry, at: deadline == .infinity ? 0 : now())
     }
 
     /// Directory listing reserves entries before metadata is read. Exhausting
     /// that reservation must not discard metadata work already paid for, but it
     /// must still stop at the original deadline or cancellation.
     func checkReservedEntry() throws {
-        try checkReservedEntry(at: now())
+        try checkReservedEntry(at: deadline == .infinity ? 0 : now())
     }
 
     private func checkReservedEntry(at instant: TimeInterval) throws {
@@ -852,7 +906,6 @@ fileprivate final class PersonalCacheScanBudget {
             throw PersonalCacheScanLimitReached()
         }
         try parent?.checkReservedEntry(at: instant)
-        lastCheckedAt = instant
     }
 
     /// A new target has no reserved entry work yet, unlike a listed child.
@@ -872,11 +925,11 @@ fileprivate final class PersonalCacheScanBudget {
     }
 
     private init(recipeOf parent: PersonalCacheScanBudget, remainingTargets: Int, minimumEntries: Int) {
+        environmentRoots = parent.environmentRoots
         self.parent = parent
         now = parent.now
         let targets = max(1, remainingTargets)
         remaining = min(parent.remaining, max(minimumEntries, parent.remaining / targets))
-        lastCheckedAt = parent.lastCheckedAt
         // Reserve deterministic entry work, not a subsecond wall-clock slice.
         // Nested time slices made unchanged folders vary with filesystem warmth.
         // Every child still checks the original aggregate deadline.
@@ -888,10 +941,10 @@ fileprivate final class PersonalCacheScanBudget {
     }
 
     private init(bounded parent: PersonalCacheScanBudget, maximumEntries: Int, maximumDuration: TimeInterval) {
+        environmentRoots = parent.environmentRoots
         self.parent = parent; now = parent.now
         remaining = min(parent.remaining, maximumEntries)
-        lastCheckedAt = now()
-        deadline = min(parent.deadline, lastCheckedAt + maximumDuration)
+        deadline = min(parent.deadline, now() + maximumDuration)
     }
 
     func boundedBudget(maximumEntries: Int, maximumDuration: TimeInterval) -> PersonalCacheScanBudget {
@@ -905,7 +958,6 @@ fileprivate final class PersonalCacheScanBudget {
             throw PersonalCacheScanLimitReached()
         }
         try parent?.check(consumeEntry: consumeEntry, at: instant)
-        lastCheckedAt = instant
         if consumeEntry { remaining -= 1 }
     }
 }
@@ -1142,6 +1194,11 @@ struct PersonalCacheStore: Sendable {
     }
 
     private func cleanupAccessIssue(_ info: stat, name: String, in parent: Int32) -> String? {
+        // The marker can appear after discovery, including during the final
+        // activity check. Never move it or an enclosing directory via Reviewed.
+        if name == "pyvenv.cfg" || (name == ".venv" && isDirectory(info)) {
+            return PersonalCacheToolManagement.environmentReason
+        }
         let locked = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
         if info.st_flags & locked != 0 {
             return "\(name) is locked. Unlock it in Finder, then scan again before cleanup."
@@ -1166,8 +1223,8 @@ struct PersonalCacheStore: Sendable {
     /// Container Manager owns this root-level record. It is never cache payload.
     /// Preserve it without opening it, and use the same exclusion in scan, preflight and removal.
     private func preservesContainerMetadata(_ name: String, depth: Int) -> Bool {
-        depth == 0 && ["Containers", "Group Containers"].contains(root.lastPathComponent)
-            && name == ".com.apple.containermanagerd.metadata.plist"
+        depth == 0 && name == ".com.apple.containermanagerd.metadata.plist"
+            && ["Containers", "Group Containers"].contains(root.lastPathComponent)
     }
 
     private struct RemovedContents {
@@ -1185,9 +1242,17 @@ struct PersonalCacheStore: Sendable {
             ? PersonalCacheModelProtection.reason : nil
     }
 
+    private func managedCleanupIssue(for name: String, modelProtection: AIModelInventory.CleanupProtection) -> String? {
+        let candidate = root.appendingPathComponent(name)
+        return modelCleanupIssue(for: candidate, protection: modelProtection)
+            ?? PersonalCacheToolManagement.cleanupIssue(for: candidate)
+    }
+
     private func protectedReason(for name: String, modelProtection: AIModelInventory.CleanupProtection) -> String? {
-        if let reason = modelCleanupIssue(for: root.appendingPathComponent(name), protection: modelProtection) { return reason }
-        if let reason = PersonalCacheToolManagement.cleanupIssue(for: root.appendingPathComponent(name)) { return reason }
+        managedCleanupIssue(for: name, modelProtection: modelProtection) ?? locationProtection(for: name)
+    }
+
+    private func locationProtection(for name: String) -> String? {
         if readOnlyReview { return "System-wide cache: available for review; automatic cleanup is disabled" }
         // Containers remain excluded from automatic cleanup because they include documents
         // and settings. Reviewed cannot authorize whole-container cleanup.
@@ -1224,6 +1289,9 @@ struct PersonalCacheStore: Sendable {
             guard budget >= 0 else { throw failure("Cache is too large to inspect safely.") }
             if preservesContainerMetadata(name, depth: depth) { continue }
             let info = try metadata(name, in: parent)
+            if isDirectory(info), scanBudget?.measuredAsEnvironment(info) == true {
+                throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.environmentReason)
+            }
             if let reason = cleanupAccessIssue(info, name: name, in: parent) {
                 throw PersonalCacheCleanupAccessError(reason: reason)
             }
@@ -1290,7 +1358,8 @@ struct PersonalCacheStore: Sendable {
         for name in entries {
             try Task.checkCancellation()
             if preservesContainerMetadata(name, depth: depth) { continue }
-            let entry = relativePath.isEmpty ? name : relativePath + "/" + name
+            // Only directories and failures need a diagnostic path.
+            var entry: String { relativePath.isEmpty ? name : relativePath + "/" + name }
             do { try scanBudget.checkReservedEntry() }
             catch is PersonalCacheScanLimitReached {
                 return (bytes, false, accessIssue, measurementIssue ?? .init(kind: .limit, operation: "inspect directory entries", entry: entry))
@@ -1307,6 +1376,10 @@ struct PersonalCacheStore: Sendable {
             guard info.st_dev == device else {
                 complete = false
                 measurementIssue = measurementIssue ?? .init(kind: .metadata, operation: "verify the measured volume", entry: entry)
+                continue
+            }
+            if isDirectory(info), scanBudget.measuredAsEnvironment(info) {
+                accessIssue = PersonalCacheToolManagement.environmentReason
                 continue
             }
             accessIssue = accessIssue ?? cleanupAccessIssue(info, name: name, in: parent)
@@ -1432,8 +1505,20 @@ struct PersonalCacheStore: Sendable {
         let rootEnumerationComplete = !scanBudget.exhausted
         // Eligible folders get measured before optional protected display totals.
         let modelProtection = self.modelProtection()
-        let ordered = entries.filter { protectedReason(for: $0, modelProtection: modelProtection) == nil }
-            + entries.filter { protectedReason(for: $0, modelProtection: modelProtection) != nil }
+        // Classify once for stable ordering. One-entry recipes need no ordering.
+        // Never reuse an ordering decision to grant cleanup permission below.
+        var ordered = entries
+        if entries.count > 1 {
+            ordered = []
+            ordered.reserveCapacity(entries.count)
+            var protectedEntries: [String] = []
+            for name in entries {
+                try Task.checkCancellation()
+                if protectedReason(for: name, modelProtection: modelProtection) == nil { ordered.append(name) }
+                else { protectedEntries.append(name) }
+            }
+            ordered.append(contentsOf: protectedEntries)
+        }
         for (index, name) in ordered.enumerated() {
             try Task.checkCancellation()
             do { try scanBudget.checkReservedEntry() }
@@ -1445,16 +1530,18 @@ struct PersonalCacheStore: Sendable {
             let completedBefore = completedProgressBytes
             let previousCount = result.count, previousLooseBytes = rootFileBytes
             var attemptBytes: Int64 = 0, highWaterBytes: Int64 = 0
-            var nextFileProgress = 0.0
+            var nextFileProgress: UInt64 = 0
             let previousObserver = targetBudget.allocationObserver
             targetBudget.allocationObserver = { amount in
-                    attemptBytes = PersonalCacheReviewAccounting.total([attemptBytes, amount])
+                    // recordMeasuredAllocation supplies a nonnegative byte count.
+                    let (sum, overflow) = attemptBytes.addingReportingOverflow(amount)
+                    attemptBytes = overflow ? Int64.max : sum
                     highWaterBytes = max(highWaterBytes, attemptBytes)
                     guard let progress else { return }
-                    let now = ProcessInfo.processInfo.systemUptime
+                    let now = DispatchTime.now().uptimeNanoseconds
                     guard now >= nextFileProgress else { return }
                     progress(PersonalCacheReviewAccounting.total([completedBefore, highWaterBytes]))
-                    nextFileProgress = now + 0.15
+                    nextFileProgress = now + 150_000_000
             }
             defer {
                 targetBudget.allocationObserver = previousObserver
@@ -1495,9 +1582,11 @@ struct PersonalCacheStore: Sendable {
                     measurementComplete = false
                     continue
                 }
-                let reason = protectedReason(for: name, modelProtection: modelProtection)
-                cleanupAccessIssues[name] = modelCleanupIssue(for: root.appendingPathComponent(name), protection: modelProtection)
-                    ?? PersonalCacheToolManagement.cleanupIssue(for: root.appendingPathComponent(name))
+                // Resolve this path again after stat. The same managed restriction
+                // determines both the row's reason and its non-overridable block.
+                let managedIssue = managedCleanupIssue(for: name, modelProtection: modelProtection)
+                let reason = managedIssue ?? locationProtection(for: name)
+                cleanupAccessIssues[name] = managedIssue
                 if (measureProtectedForDisplay || readOnlyReview) && info.st_uid != getuid() {
                     cleanupAccessIssues[name] = "Owned by another account or macOS. Reviewed records inspection; this app cannot clear its contents."
                 } else if let reason = cleanupAccessIssue(info, name: name, in: descriptor) {
@@ -1638,6 +1727,7 @@ struct PersonalCacheStore: Sendable {
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(parent, F_GETPATH, &path) == 0 else { throw failure("Cache location changed; scan again.") }
         let base = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        let environmentAncestors = PersonalCacheToolManagement.environmentAncestors(of: base)
         for name in try names(in: parent) {
             if preservesContainerMetadata(name, depth: depth) { continue }
             budget -= 1
@@ -1646,25 +1736,20 @@ struct PersonalCacheStore: Sendable {
             guard info.st_dev == device, info.st_uid == getuid() else {
                 throw failure("Some cache files are protected; cleanup was partial.")
             }
-            let validationBudget = budget
-            if isDirectory(info) {
-                let child = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                guard child >= 0 else { throw failure("Cache contents changed; scan again.") }
-                defer { close(child) }
-                var opened = stat()
-                guard fstat(child, &opened) == 0, opened.st_ino == info.st_ino, opened.st_dev == info.st_dev else {
-                    throw failure("Cache contents changed; scan again.")
-                }
-                _ = try measure(child, device: device, budget: &budget,
-                    allowLinks: allowLinks, allowProtectedContents: allowProtectedContents)
-            } else if isRegular(info), info.st_nlink == 1 {
-                _ = try allocatedBytes(info)
-            } else if allowLinks, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) {
-                _ = try allocatedBytes(info)
-            } else { throw failure("Links, shared files, and special files are not cleaned.") }
+            // clean() already validated the entire selected tree before any move.
+            // Only check the immediate entry here; the post-activity walk below
+            // revalidates live descendants and accounts for what will actually move.
+            guard isDirectory(info) || (isRegular(info) && info.st_nlink == 1)
+                    || (allowLinks && info.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK)) else {
+                throw failure("Links, shared files, and special files are not cleaned.")
+            }
             // The activity probe can take time. Recheck which item the mover
             // will see after it returns.
             try beforeTrash()
+            if PersonalCacheToolManagement.containsEnvironment(in: parent) ||
+                environmentAncestors.contains(where: PersonalCacheToolManagement.hasEnvironmentMarker) {
+                throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.environmentReason)
+            }
             let current = try metadata(name, in: parent)
             guard current.st_dev == info.st_dev, current.st_ino == info.st_ino,
                   current.st_mode == info.st_mode, current.st_uid == info.st_uid,
@@ -1693,12 +1778,8 @@ struct PersonalCacheStore: Sendable {
                 case .failed(let code): throw failure("Cache metadata could not be read; scan again", errnoCode: code)
                 case .changed: throw failure("Cache contents changed; scan again.")
                 }
-                // Each check has the same remaining limit. Charge the larger
-                // traversal, rather than counting an unchanged tree twice.
-                var freshBudget = validationBudget
-                bytes = try measure(child, device: device, budget: &freshBudget,
+                bytes = try measure(child, device: device, budget: &budget,
                     allowLinks: allowLinks, allowProtectedContents: allowProtectedContents)
-                budget = min(budget, freshBudget)
             } else {
                 bytes = try allocatedBytes(current)
             }
@@ -1761,6 +1842,10 @@ struct PersonalCacheStore: Sendable {
             throw failure("Folder changed since scanning. Scan again before cleanup.")
         }
         var budget = 100_000
+        // The fast path can check immediate markers without walking the tree.
+        if !remeasureContents, PersonalCacheToolManagement.containsEnvironment(in: child) {
+            throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.environmentReason)
+        }
         // The UI already labels the scan amount as an estimate. Its confirmation
         // needs current root identity/access, not another recursive size scan.
         // clean() still validates all descendants before its first Trash move.
@@ -2242,7 +2327,8 @@ enum PersonalCacheDisplayNames {
 enum PersonalCacheModelProtection {
     static let reason = "Downloaded AI models may be needed offline. Size is shown for inspection; manage models in their app."
     static func isModel(name: String, size: Int64, directory: Bool) -> Bool {
-        let lower = name.lowercased(), ext = (lower as NSString).pathExtension
+        let lower = name.lowercased()
+        let ext = lower.utf8.contains(UInt8(ascii: ".")) ? (lower as NSString).pathExtension : ""
         if directory { return ["mlmodelc", "mlpackage"].contains(ext) || ["ml_model", "executorchcoreml"].contains(lower) }
         if ["gguf", "safetensors", "mlmodel", "pt", "pth", "ckpt", "onnx"].contains(ext) { return true }
         return lower == "pytorch_model.bin" || lower.hasPrefix("pytorch_model-")
@@ -2252,17 +2338,55 @@ enum PersonalCacheModelProtection {
 /// These exact default roots require their owner's cache/version/lock management.
 /// Inspection is allowed; Reviewed must not bypass this policy, even for an old row.
 enum PersonalCacheToolManagement {
+    private static let managedNames: Set<String> = [
+        ".m2", ".nuget", ".pub-cache", ".rustup", ".nvm", ".volta", ".conda",
+        ".vscode", ".cursor", ".windsurf", ".claude", ".codex", ".lmstudio", ".venv"
+    ]
+    static let environmentReason = "This folder includes a Python environment. Manage it with the project’s tools."
+
+    // Discovery requires a verified config to advertise a Python installation.
+    // For cleanup, fail closed on a marker we cannot inspect. Never follow it.
+    private static func hasMarker(in directory: Int32) -> Bool {
+        var info = stat()
+        return fstatat(directory, "pyvenv.cfg", &info, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT
+    }
+
+    static func containsEnvironment(in directory: Int32) -> Bool {
+        if hasMarker(in: directory) { return true }
+        let child = openat(directory, "venv", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard child >= 0 else { return errno != ENOENT && errno != ENOTDIR && errno != ELOOP }
+        defer { close(child) }
+        return hasMarker(in: child)
+    }
+
+    static func environmentAncestors(of directory: URL) -> [URL] {
+        let components = directory.standardized.pathComponents
+        return components.indices.compactMap { index in
+            guard components[index].lowercased() == "venv" else { return nil }
+            let path = NSString.path(withComponents: Array(components.prefix(index + 1)))
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+    }
+
+    static func hasEnvironmentMarker(_ directory: URL) -> Bool {
+        guard let fd = try? PersonalCacheStore(root: directory, readOnlyReview: true).inspectionRootDescriptor() else { return true }
+        defer { close(fd) }
+        return hasMarker(in: fd)
+    }
+
     static func cleanupIssue(for directory: URL) -> String? {
         let parts = directory.standardizedFileURL.pathComponents.map { $0.lowercased() }
+        if parts.contains("venv"), environmentAncestors(of: directory).contains(where: hasEnvironmentMarker) {
+            return environmentReason
+        }
         // These are installations or saved user data, even if an older snapshot
         // represented the same physical path as an ordinary cache. Neither a
         // changed location flag nor Reviewed can bypass this current-path rule.
-        let managedNames: Set<String> = [".m2", ".nuget", ".pub-cache", ".rustup", ".nvm", ".volta", ".conda",
-            ".vscode", ".cursor", ".windsurf",
-            ".claude", ".codex", ".lmstudio", ".venv"]
         func contains(_ sequence: [String]) -> Bool {
             guard parts.count >= sequence.count else { return false }
-            return (0...(parts.count - sequence.count)).contains { Array(parts[$0..<($0 + sequence.count)]) == sequence }
+            return (0...(parts.count - sequence.count)).contains { start in
+                parts[start] == sequence.first && parts[start..<(start + sequence.count)].elementsEqual(sequence)
+            }
         }
         let condaBases = ["miniconda3", "anaconda3", "miniforge3", "mambaforge"]
         let managedCondaStore = condaBases.contains { contains([$0, "pkgs"]) || contains([$0, "envs"]) }
@@ -2272,6 +2396,8 @@ enum PersonalCacheToolManagement {
             || contains(["library", "application support", "claude", "vm_bundles"])
             || contains(["library", "application support", "claude", "local-agent-mode-sessions"])
             || contains(["library", "application support", "codex", "runtimes"])
+            || contains(["library", "application support", "code", "logs"])
+            || contains(["library", "application support", "code", "service worker", "cachestorage"])
             || contains([".android", "avd"]) || contains(["android", "sdk", "system-images"])
             || contains([".cache", "chrome-devtools-mcp"]) || contains([".cache", "lm-studio"])
             || parts.contains { ["pvm", "vmwarevm", "utm", "xcarchive", "simruntime"].contains(($0 as NSString).pathExtension) }
@@ -2461,6 +2587,9 @@ struct PersonalCacheRecipe: Sendable {
     var additionalLocation = false
     var inspectionOnlyReason: String? = nil
     var managedInventory = false
+    var isPythonEnvironment: Bool {
+        managedInventory && projectRoot != nil && (leaf == "venv" || leaf == ".venv")
+    }
 
     private static func children(_ directory: URL, home: URL, location: PersonalReviewLocation,
                                  limit: Int = Int.max,
@@ -2651,7 +2780,15 @@ struct PersonalCacheRecipe: Sendable {
             ?? PersonalCacheInstalledApp.catalog(relativeTo: root)
         result += applicationSupportRecipes(home: home, apps: catalog.apps,
             ownershipComplete: catalog.canValidateSupportOwnership, discoveryIssue: discoveryIssue)
-        result += projectRecipes(in: projectRoots, discoveryIssue: discoveryIssue)
+        result += projectRecipes(in: projectRoots, home: home, discoveryIssue: discoveryIssue)
+        let code = url("Library/Application Support/Code")
+        result.append(Self(parent: code, leaf: "logs", location: .developer, appID: "com.microsoft.VSCode",
+            title: "VS Code · Logs", review: true, readOnly: true, additionalLocation: true,
+            inspectionOnlyReason: "Diagnostic logs may be needed for troubleshooting. Manage them in VS Code.", managedInventory: true))
+        result.append(Self(parent: code.appendingPathComponent("Service Worker"), leaf: "CacheStorage",
+            location: .developer, appID: "com.microsoft.VSCode", title: "VS Code · Offline cache",
+            review: true, readOnly: true, additionalLocation: true,
+            inspectionOnlyReason: "Offline data may be needed by VS Code or its extensions. Direct cleanup is disabled.", managedInventory: true))
         result += containerCacheRecipes(home: home, apps: catalog.apps, discoveryIssue: discoveryIssue)
         result += managedInventoryRecipes(home: home, includeActivityMetadata: includeActivityMetadata, discoveryIssue: discoveryIssue)
         var seen: Set<String> = []
@@ -2987,8 +3124,8 @@ struct PersonalCacheRecipe: Sendable {
         }
     }
 
-    /// Only plan sources and their immediate children. Never crawl arbitrary drives for projects.
-    private static func projectRecipes(in sources: [URL], discoveryIssue: ((URL, PersonalReviewLocation, String) -> Void)?) -> [Self] {
+    /// Only plan sources and their immediate children, plus two exact environment probes.
+    private static func projectRecipes(in sources: [URL], home: URL, discoveryIssue: ((URL, PersonalReviewLocation, String) -> Void)?) -> [Self] {
         func directory(_ url: URL) -> Bool {
             var info = stat()
             return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
@@ -2999,6 +3136,26 @@ struct PersonalCacheRecipe: Sendable {
                 && info.st_mode & S_IFMT == S_IFREG
         }
         var result: [Self] = []
+        func inspectEnvironment(in project: URL) {
+            // A folder named venv alone is not evidence of a Python installation.
+            // Read only this bounded, user-owned config without following links.
+            let marker = project.appendingPathComponent("venv/pyvenv.cfg")
+            guard let data = PersonalCacheManagedInventory.metadata(marker, limit: 16_384),
+                  let config = String(data: data, encoding: .utf8),
+                  config.split(whereSeparator: \.isNewline).contains(where: { line in
+                      let parts = line.split(separator: "=", maxSplits: 1)
+                      return parts.count == 2 && parts[0].trimmingCharacters(in: .whitespaces) == "home"
+                          && !parts[1].trimmingCharacters(in: .whitespaces).isEmpty
+                  }) else { return }
+            result.append(Self(parent: project, leaf: "venv", location: .developer,
+                appID: "developer-project:" + project.path, title: project.lastPathComponent + " · Python venv",
+                review: true, projectRoot: project, readOnly: true, additionalLocation: true,
+                inspectionOnlyReason: "This Python environment may contain local changes. Manage it with the project’s tools.",
+                managedInventory: true))
+        }
+        for name in ["python", "PycharmProjects"] {
+            inspectEnvironment(in: home.appendingPathComponent(name))
+        }
         var visited: Set<String> = []
         for source in sources where source.isFileURL && !Task.isCancelled {
             // Normalize dot components without replacing /private/tmp with its
@@ -3016,6 +3173,7 @@ struct PersonalCacheRecipe: Sendable {
                 guard !Task.isCancelled else { return result }
                 guard directory(project), visited.insert(project.path).inserted,
                       !PersonalStorageProtection.isMediaProject(project.lastPathComponent) else { continue }
+                if projectIndex <= 64 { inspectEnvironment(in: project) }
                 let node = manifest("package.json", in: project)
                 let swift = manifest("Package.swift", in: project)
                 let rust = projectIndex <= 64 && manifest("Cargo.toml", in: project)
@@ -3978,6 +4136,18 @@ struct PersonalReviewStore: Sendable {
     }
 
     func scan(limits: PersonalCacheScanLimits = .default, progress: (@Sendable (PersonalCacheScanProgress) -> Void)? = nil) throws -> PersonalCacheScan {
+        try measure(limits: limits, excludingCacheRoot: false, progress: progress)
+    }
+
+    /// A failed Caches probe only rules out that tree. Never return an actionable
+    /// scan or populate the shared review cache from this reduced measurement.
+    func overviewOutsideDeniedRoot() throws -> [PersonalCacheFolder] {
+        guard allLocations, PersonalReviewLocation.home(relativeTo: root) != root else { return [] }
+        return try measure(limits: .default, excludingCacheRoot: true, progress: nil).folders
+    }
+
+    private func measure(limits: PersonalCacheScanLimits, excludingCacheRoot: Bool,
+                         progress: (@Sendable (PersonalCacheScanProgress) -> Void)?) throws -> PersonalCacheScan {
         try Task.checkCancellation()
         guard allLocations else {
             return try PersonalCacheStore(root: root, modelProtection: modelProtection).scanWithTotals(measureProtectedForDisplay: true,
@@ -4035,13 +4205,28 @@ struct PersonalReviewStore: Sendable {
                 issues: installedCatalogIssuesOverride, issueCount: installedCatalogIssueCountOverride ?? installedCatalogIssuesOverride.count)
         } ?? PersonalCacheInstalledApp.catalog(relativeTo: root)
         var discoveryRows: [PersonalCacheFolder] = []
-        let recipes = PersonalCacheRecipe.discover(relativeTo: root, projectRoots: projectRoots,
+        let excluded = excludingCacheRoot ? root.standardized.path.lowercased() : nil
+        func overlapsExcludedTree(_ url: URL) -> Bool {
+            guard let excluded else { return false }
+            let path = url.standardized.path.lowercased()
+            return path == excluded || path.hasPrefix(excluded + "/") || excluded.hasPrefix(path + "/")
+        }
+        let projects = excludingCacheRoot ? projectRoots.filter { !overlapsExcludedTree($0) } : projectRoots
+        var recipes = PersonalCacheRecipe.discover(relativeTo: root, projectRoots: projects,
             installedApps: catalog.apps, installedAppsComplete: catalog.complete,
             supportOwnershipComplete: catalog.supportOwnershipComplete, discoveryIssue: { url, location, reason in
                 discoveryRows.append(PersonalCacheFolder(name: url.lastPathComponent, inode: 0, device: 0, bytes: 0,
                     issue: reason, isProtected: true, measurementComplete: false, location: location,
                     sourceRoot: url.deletingLastPathComponent(), isLocationStatus: true))
             })
+        if excludingCacheRoot {
+            // Several developer tools have recipes below Library/Caches, even
+            // though their rows appear in a separate location.
+            recipes.removeAll { recipe in
+                overlapsExcludedTree(recipe.leaf.map { recipe.parent.appendingPathComponent($0) } ?? recipe.parent)
+            }
+            complete = false
+        }
         if !discoveryRows.isEmpty {
             complete = false
             folders += Array(Dictionary(discoveryRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values)
@@ -4057,6 +4242,7 @@ struct PersonalReviewStore: Sendable {
         let activityPaths = PersonalCacheActivity.ScanPathChecks(activity)
         // Catalogue/activity discovery must not consume the filesystem measurement budget.
         let scanBudget = PersonalCacheScanBudget(limits)
+        scanBudget.reserveEnvironmentRoots(recipes)
         // First reach every independent recipe, then spend any remaining global
         // budget on incomplete large targets. Never turn a partial size into a
         // cleanup permission, increase the aggregate cap or count a retry twice.
@@ -4152,11 +4338,12 @@ struct PersonalReviewStore: Sendable {
             .compactMap { recipe in recipe.leaf.flatMap { managedCacheIdentity(recipe.parent.appendingPathComponent($0)) } })
         func measureOrdinary(_ location: PersonalReviewLocation, budget: PersonalCacheScanBudget,
                              onlyEntry: String? = nil, replacingIDs: Set<String> = []) throws -> PersonalCacheScan {
-            let result = try PersonalCacheStore(root: location.root(relativeTo: root), readOnlyReview: location == .systemCaches, modelProtection: modelProtection).scanWithTotals(
+            let locationRoot = location.root(relativeTo: root)
+            let result = try PersonalCacheStore(root: locationRoot, readOnlyReview: location == .systemCaches, modelProtection: modelProtection).scanWithTotals(
                     measureProtectedForDisplay: true,
                     including: { name in
                         if location == .caches {
-                            let candidate = location.root(relativeTo: root).appendingPathComponent(name).standardizedFileURL
+                            let candidate = locationRoot.appendingPathComponent(name).standardizedFileURL
                             if !managedCacheIdentities.isEmpty, let identity = managedCacheIdentity(candidate), managedCacheIdentities.contains(identity) { return false }
                             return !cacheRecipeTargets.contains(candidate.path)
                                 && !(existingFoldedCacheTargets.contains(candidate.path.lowercased())
@@ -4169,10 +4356,10 @@ struct PersonalReviewStore: Sendable {
                     var copy = folder
                     copy.location = location
                     if location == .caches { copy.displayName = PersonalCacheDisplayNames.name(for: copy.name) }
-                    if activity.blocks(copy.name)
-                        || activityPaths.containsRunningApp(in: location.root(relativeTo: root).appendingPathComponent(copy.name)) {
+                    let containsApp = activityPaths.containsRunningApp(in: locationRoot.appendingPathComponent(copy.name))
+                    if activity.blocks(copy.name) || containsApp {
                         copy.isProtectedForActivity(unverified: activity.activityUnavailable(for: copy.name),
-                            reviewable: !activityPaths.containsRunningApp(in: location.root(relativeTo: root).appendingPathComponent(copy.name)))
+                            reviewable: !containsApp)
                     }
                     return copy
                 }
@@ -4221,6 +4408,7 @@ struct PersonalReviewStore: Sendable {
         }
         for (passIndex, pass) in passes.enumerated() {
             let location = pass.location
+            if excludingCacheRoot && location == .caches { continue }
             defer { publishProgress(force: true) }
             try Task.checkCancellation()
             do {
@@ -4478,6 +4666,7 @@ struct PersonalReviewStore: Sendable {
         var result = PersonalCacheScan(folders: folders, rootFileBytes: loose,
                                  measurementComplete: complete && !scanBudget.exhausted && folders.allSatisfy(\.measurementComplete),
                                  readableLocations: readableLocations, accessDeniedCount: scanBudget.accessDeniedCount)
+        if excludingCacheRoot { return result }
         result.managedInventory = PersonalCacheManagedInventory.capture(home: PersonalReviewLocation.home(relativeTo: root),
             projectRoots: projectRoots, dockerInstalled: catalog.apps.contains { $0.bundleIdentifier == "com.docker.docker" })
         try Task.checkCancellation()
@@ -4547,6 +4736,14 @@ struct PersonalReviewStore: Sendable {
                           && $0.appID == entry.appBundleIdentifier && $0.identity == entry.recipeIdentity
                   }), recipe.inspectionOnlyReason == nil else {
                 throw PersonalCacheCleanupAccessError(reason: "The selected cache no longer matches its verified recipe. Scan again before review.")
+            }
+            if !remeasureContents, recipe.projectRoot != nil {
+                let prefix = captured.appendingPathComponent(entry.name, isDirectory: true).path
+                if currentRecipes().contains(where: {
+                    $0.isPythonEnvironment && ($0.parent.path == prefix || $0.parent.path.hasPrefix(prefix + "/"))
+                }) {
+                    throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.environmentReason)
+                }
             }
             return recipe
         }
@@ -4814,6 +5011,15 @@ struct PersonalReviewStore: Sendable {
     }
 }
 
+enum StorageReadFailure {
+    nonisolated static func isPermissionFailure(_ error: Error) -> Bool {
+        let failure = error as NSError
+        if failure.domain == NSPOSIXErrorDomain && [Int(EACCES), Int(EPERM)].contains(failure.code) { return true }
+        if failure.domain == NSCocoaErrorDomain && failure.code == CocoaError.fileReadNoPermission.rawValue { return true }
+        return (failure.userInfo[NSUnderlyingErrorKey] as? NSError).map { isPermissionFailure($0) } ?? false
+    }
+}
+
 /// Trash operations are separate from cache eligibility. Tests always use a disposable Trash.
 enum CacheTrashService {
     struct Node: Sendable {
@@ -4826,6 +5032,7 @@ enum CacheTrashService {
         let items: [Node]
         let bytes: Int64
         let complete: Bool
+        var accessDenied = false
     }
     nonisolated static func root() throws -> URL {
         let environment = ProcessInfo.processInfo.environment
@@ -4840,33 +5047,56 @@ enum CacheTrashService {
                                           appropriateFor: nil, create: false)
     }
     nonisolated static func move(_ url: URL) throws {
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+        let disposable = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let metrics = PersonalCacheCleanupMetrics.activeMoves
+        let started = metrics == nil ? 0 : ProcessInfo.processInfo.systemUptime
+        var succeeded = false
+        defer {
+            if let metrics {
+                let ended = ProcessInfo.processInfo.systemUptime
+                metrics.withLock { [succeeded] in
+                    $0.record(disposable: disposable, succeeded: succeeded, started: started, ended: ended)
+                }
+            }
+        }
+        if disposable {
             let destination = try root().appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
             try FileManager.default.moveItem(at: url, to: destination)
         } else {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
+        succeeded = true
     }
     nonisolated private static func node(_ url: URL) throws -> Node {
         var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_uid == getuid() else { throw CocoaError(.fileReadNoPermission) }
+        guard lstat(url.path, &info) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        guard info.st_uid == getuid() else { throw CocoaError(.fileReadUnknown) }
         return Node(url: url, device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
     }
     nonisolated static func measure(at location: URL? = nil) throws -> Snapshot {
         let location = try location ?? root()
         let identity = try node(location)
         let values = try location.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadNoPermission) }
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadUnknown) }
         let metadataPath = location.appendingPathComponent(".DS_Store").standardizedFileURL.path
         func isRootMetadata(_ url: URL, _ info: stat) -> Bool {
             info.st_uid == getuid() && info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
                 && url.lastPathComponent == ".DS_Store" && url.standardizedFileURL.path == metadataPath
         }
         var items: [Node] = [], bytes: Int64 = 0, complete = true, remaining = 200_000
-        var readFailure = false
+        // Traversal limits and I/O errors also make a total incomplete. Only
+        // an explicit denial warrants sending the user to privacy settings.
+        var readFailure = false, accessDenied = false
+        func recordFailure(_ url: URL, _ error: Error) -> Bool {
+            readFailure = true
+            accessDenied = accessDenied || StorageReadFailure.isPermissionFailure(error)
+            return false
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + 2
         guard let children = FileManager.default.enumerator(at: location, includingPropertiesForKeys: nil,
-            options: [.skipsSubdirectoryDescendants], errorHandler: { _, _ in readFailure = true; return false }) else { throw CocoaError(.fileReadNoPermission) }
+            options: [.skipsSubdirectoryDescendants], errorHandler: recordFailure) else {
+            throw CocoaError(accessDenied ? .fileReadNoPermission : .fileReadUnknown)
+        }
         for case let child as URL in children {
             try Task.checkCancellation()
             if items.count >= 10_000 || ProcessInfo.processInfo.systemUptime >= deadline { complete = false; break }
@@ -4878,13 +5108,20 @@ enum CacheTrashService {
             items.append(try node(child))
         }
         guard let enumerator = FileManager.default.enumerator(at: location, includingPropertiesForKeys: nil,
-            options: [], errorHandler: { _, _ in readFailure = true; return false }) else { throw CocoaError(.fileReadNoPermission) }
+            options: [], errorHandler: recordFailure) else {
+            throw CocoaError(accessDenied ? .fileReadNoPermission : .fileReadUnknown)
+        }
         for case let url as URL in enumerator {
             try Task.checkCancellation()
             remaining -= 1
             if remaining < 0 || ProcessInfo.processInfo.systemUptime >= deadline { complete = false; break }
             var info = stat()
-            guard lstat(url.path, &info) == 0, info.st_uid == getuid() else { complete = false; continue }
+            guard lstat(url.path, &info) == 0 else {
+                let code = errno
+                accessDenied = accessDenied || code == EACCES || code == EPERM
+                complete = false; continue
+            }
+            guard info.st_uid == getuid() else { complete = false; continue }
             if isRootMetadata(url, info) { continue }
             let kind = info.st_mode & mode_t(S_IFMT)
             // Foundation does not descend into symlink targets. Calling
@@ -4902,7 +5139,7 @@ enum CacheTrashService {
             bytes = overflow ? Int64.max : sum
             if overflow { complete = false }
         }
-        return Snapshot(root: identity, items: items, bytes: bytes, complete: complete && !readFailure)
+        return Snapshot(root: identity, items: items, bytes: bytes, complete: complete && !readFailure, accessDenied: accessDenied)
     }
     struct EmptyProgress: Sendable, Equatable {
         let completed: Int

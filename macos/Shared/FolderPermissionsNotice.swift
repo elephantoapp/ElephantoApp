@@ -36,6 +36,7 @@ struct FolderAccessNotice: View {
             Spacer(minLength: 8)
             if let chooseAgain {
                 KeyboardButton("Choose Folder Again", systemImage: "folder.badge.plus", action: chooseAgain)
+                    .elephantoNativeControlGlass()
                     .elephantoKeyboardFocusable()
                     .controlSize(.small)
                     .quickHelp("Choose the folder again using the macOS folder picker, then save the plan.")
@@ -45,6 +46,7 @@ struct FolderAccessNotice: View {
                     folderCheck: feedback) { _ in retryAccess() }
             }
             KeyboardButton("Open Settings", systemImage: "gearshape", action: openSettings)
+                .elephantoNativeControlGlass()
                 .elephantoKeyboardFocusable()
                 .controlSize(.small)
                 .quickHelp("Open macOS Files and Folders permissions.")

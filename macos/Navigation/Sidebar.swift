@@ -178,6 +178,7 @@ struct MacAccountAvatarButton: View {
             if portrait != nil { NativeLayoutMarker(portraitOverride == nil ? "profile-portrait-loaded" : "profile-sample-portrait") }
         }
         .buttonStyle(.plain)
+        .elephantoNativeControlGlass(radius: size / 2)
         .elephantoClickableShape(cornerRadius: .infinity)
         .quickHelp(notificationsHelpSuppressedUntilExit ? "" : "Notifications",
                    delay: QuickHelpTrackingNSView.presentationDelay, style: .sidebarNeutral)
@@ -209,6 +210,126 @@ enum AutomaticUpdateLaunchPolicy {
     }
 }
 
+/// Both selection layers paint inside the existing navigation frames.
+struct SidebarSelectionGlass: View {
+    enum Layer { case row, tile }
+    let item: RemindersSidebarItem
+    let layer: Layer
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var dark: Bool { scheme == .dark }
+    private var solid: Bool { reduceTransparency || contrast == .increased }
+    private var base: Color { dark ? Color(red: 0.073, green: 0.099, blue: 0.14) : .white }
+    @Environment(\.elephantoLiquidGlass) private var glass
+    var hovered = false
+    private var strength: Double { 0.68 * glass.intensity }
+
+    private static func hue(for item: RemindersSidebarItem) -> Color {
+        item == .storageCache ? Color(red: 0.18, green: 0.76, blue: 0.92) : item.color
+    }
+
+    static func glyph(for item: RemindersSidebarItem, scheme: ColorScheme) -> Color {
+        guard scheme == .light else { return .white }
+        let readable = ElephantoReadableTint.color(hue(for: item), for: .light)
+        guard let rgb = NSColor(readable).usingColorSpace(.sRGB) else { return readable }
+        // Mix 29% black without requiring the newer SwiftUI Color.mix API.
+        return Color(.sRGB, red: Double(rgb.redComponent) * 0.71,
+                     green: Double(rgb.greenComponent) * 0.71, blue: Double(rgb.blueComponent) * 0.71)
+    }
+
+    @ViewBuilder private var normalSelection: some View {
+        switch layer {
+        case .row:
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(item.color.opacity(dark ? 0.09 : 0.055))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(item.color.opacity(dark ? 0.85 : 0.75))
+                        .frame(width: 3, height: 24).padding(.leading, 3)
+                }
+        case .tile:
+            let tile = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            let fill = hovered ? (dark ? 0.31 : 0.22) : (dark ? 0.25 : 0.16)
+            let border = hovered ? (dark ? 0.70 : 0.58) : (dark ? 0.60 : 0.48)
+            tile.fill(.ultraThinMaterial)
+                .overlay { tile.fill(item.color.opacity(fill)) }
+                .overlay { tile.strokeBorder(item.color.opacity(border), lineWidth: 1) }
+        }
+    }
+
+    var body: some View {
+        if glass == .normal && !solid { normalSelection }
+        else { enhancedSelection }
+    }
+
+    @ViewBuilder private var enhancedSelection: some View {
+        let hue = Self.hue(for: item)
+        let shine = LinearGradient(colors: [.white.opacity(dark ? 0.55 : 1), .white.opacity(0.08),
+            hue.opacity(0.30), .white.opacity(dark ? 0.32 : 0.86)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        let edge = Self.glyph(for: item, scheme: scheme)
+        switch layer {
+        case .row:
+            let row = RoundedRectangle(cornerRadius: 11, style: .continuous)
+            ZStack(alignment: .leading) {
+                if solid { row.fill(base) }
+                row.fill(hue.opacity((dark ? 0.09 : 0.055) + strength * (dark ? 0.27 : 0.20)))
+                if solid {
+                    row.strokeBorder(edge, lineWidth: 1.5)
+                } else {
+                    row.fill(LinearGradient(colors: [.white.opacity(strength * (dark ? 0.14 : 0.42)),
+                        .clear, hue.opacity(strength * 0.14)], startPoint: .top, endPoint: .bottom))
+                    row.strokeBorder(hue.opacity(strength * 0.44), lineWidth: 0.8)
+                    row.inset(by: 0.7).strokeBorder(shine, lineWidth: 1.1).opacity(strength)
+                }
+                Capsule().fill(solid ? edge : hue.opacity(min(1, (dark ? 0.85 : 0.75) + 0.24 * strength)))
+                    .frame(width: 3, height: 24).padding(.leading, 4)
+            }
+        case .tile:
+            let tile = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            ZStack {
+                tile.fill(base.opacity(dark || solid ? 1 : 0.6))
+                tile.fill(hue.opacity(solid ? 0.22 : (dark ? 0.56 : 0.40)))
+                if solid {
+                    tile.strokeBorder(edge, lineWidth: 1.5)
+                } else {
+                    tile.fill(LinearGradient(stops: [
+                        .init(color: .white.opacity((dark ? 0.45 : 0.87) * strength), location: 0),
+                        .init(color: .white.opacity(0.08 * glass.intensity), location: 0.33),
+                        .init(color: .clear, location: 0.52),
+                        .init(color: hue.opacity(0.18 * glass.intensity), location: 0.86),
+                        .init(color: .white.opacity(strength * 0.16), location: 1)
+                    ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    tile.fill(RadialGradient(colors: [.white.opacity((dark ? 0.23 : 0.48) * strength), .clear],
+                        center: UnitPoint(x: 0.63, y: 1.15), startRadius: 1, endRadius: 19))
+                    tile.strokeBorder(hue.opacity(0.43 + strength * 0.36), lineWidth: 0.9)
+                    tile.inset(by: 0.8).strokeBorder(shine, lineWidth: 0.8 + strength * 0.65)
+                        .opacity(glass.intensity)
+                }
+            }
+            .shadow(color: solid ? .clear : hue.opacity((dark ? 0.48 : 0.32) * strength),
+                    radius: 2 + 4 * strength, y: 1 + strength)
+        }
+    }
+}
+
+/// Hover affects one row, not the app root or its retained storage workspace.
+private struct SidebarRowHover<Content: View>: View {
+    let reordering: Bool
+    let entered: () -> Void
+    let content: (Bool) -> Content
+    @State private var hovered = false
+
+    var body: some View {
+        content(hovered && !reordering)
+            .onHover { inside in
+                guard !reordering, hovered != inside else { return }
+                hovered = inside
+                if inside { entered() }
+            }
+            .onChange(of: reordering) { _ in hovered = false }
+    }
+}
+
 /// Play one small symbol-specific response when a navigation row is entered or focused.
 /// The button frame stays still so pointer and keyboard hit targets do not move.
 private struct SidebarAnimatedIcon: View {
@@ -217,6 +338,7 @@ private struct SidebarAnimatedIcon: View {
     let selected: Bool
     let hovered: Bool
     let allowAnimation: Bool
+    @Environment(\.elephantoLiquidGlass) private var glass
     @Environment(\.colorScheme) private var colorScheme
     @State private var playing = false
     @State private var lastPlayedNavigationTrigger = 0
@@ -227,13 +349,11 @@ private struct SidebarAnimatedIcon: View {
 
     private var tileFillOpacity: Double {
         if hovered { return colorScheme == .dark ? 0.31 : 0.22 }
-        if selected { return colorScheme == .dark ? 0.25 : 0.16 }
         return colorScheme == .dark ? 0.20 : 0.10
     }
 
     private var tileBorderOpacity: Double {
         if hovered { return colorScheme == .dark ? 0.70 : 0.58 }
-        if selected { return colorScheme == .dark ? 0.60 : 0.48 }
         return colorScheme == .dark ? 0.34 : 0.18
     }
 
@@ -254,23 +374,23 @@ private struct SidebarAnimatedIcon: View {
     var body: some View {
         Image(systemName: item.systemImage)
             .font(.system(size: 21, weight: .semibold))
-            .foregroundStyle(selected || colorScheme == .dark
-                ? ElephantoReadableTint.color(item.color, for: colorScheme) : item.color)
+            .foregroundStyle(selected && glass != .normal ? SidebarSelectionGlass.glyph(for: item, scheme: colorScheme) :
+                (selected || colorScheme == .dark ? ElephantoReadableTint.color(item.color, for: colorScheme) : item.color))
             .rotationEffect(.degrees(motion.angle))
             .offset(x: motion.x, y: motion.y)
             .scaleEffect(motion.scale)
             .frame(width: 44, height: 44)
             .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(item.color.opacity(tileFillOpacity))
-                    }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(item.color.opacity(tileBorderOpacity), lineWidth: 1)
+                if selected {
+                    SidebarSelectionGlass(item: item, layer: .tile, hovered: hovered)
+                        .background(NativeLayoutMarker("sidebar-selected-tile-" + item.rawValue))
+                } else {
+                    let tile = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    tile.fill(.ultraThinMaterial)
+                        .overlay { tile.fill(item.color.opacity(tileFillOpacity)) }
+                        .overlay(ElephantoBalancedGlass(tint: item.color, radius: 12, surface: .badge, drawsOutline: false))
+                        .overlay { tile.strokeBorder(item.color.opacity(tileBorderOpacity), lineWidth: 1) }
+                }
             }
             .scaleEffect(hovered && canAnimate ? 1.07 : (selected && canAnimate ? 1.03 : 1))
             .shadow(color: hovered ? item.color.opacity(colorScheme == .dark ? 0.28 : 0.18) : .clear,
@@ -347,6 +467,7 @@ extension RemindersContentView {
                 .offset(y: -10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.elephantoSidebarArranging, isReorderingSidebar)
         .onHover { inside in
             if !inside && !isReorderingSidebar { sidebarDialCrossed(nil) }
         }
@@ -378,6 +499,7 @@ extension RemindersContentView {
                             .font(.system(size: 12, weight: .semibold))
                             .padding(.horizontal, 10)
                             .frame(height: 26)
+                            .elephantoBalancedGlass(radius: 13, surface: .control)
                             .background(.regularMaterial, in: Capsule())
                             .contentShape(Capsule())
                             .elephantoClickableShape(cornerRadius: .infinity)
@@ -434,7 +556,6 @@ extension RemindersContentView {
     }
 
     private func beginSidebarReordering(_ item: RemindersSidebarItem) {
-        hoveredSidebarItem = nil
         sidebarArrangeItem = item
         NotificationCenter.default.post(name: .elephantoDismissQuickHelp, object: nil)
         focusedSidebarItem = item
@@ -445,7 +566,6 @@ extension RemindersContentView {
     func finishSidebarReordering() {
         guard isReorderingSidebar else { return }
         focusedSidebarItem = nil
-        hoveredSidebarItem = nil
         isReorderingSidebar = false
         sidebarArrangeItem = nil
         sidebarDragOriginIndex = nil
@@ -536,7 +656,7 @@ extension RemindersContentView {
                             .frame(width: compact ? 18 : 20, height: compact ? 18 : 20)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .elephantoPlainGlassButton(radius: 10)
                     .elephantoKeyboardFocusable()
                     .sidebarNavigationHelp(isReorderingSidebar ? "" : updates.ignoredUpdateHelp, item: .help, iconOnly: iconOnly)
                     .keyboardControlLabel(updates.ignoredUpdateHelp)
@@ -544,7 +664,7 @@ extension RemindersContentView {
                 }
             }
             .frame(height: iconOnly ? 50 : (compact ? 50 : 58))
-            .background { if selection == .help { selectedSidebarGlass(tint: RemindersSidebarItem.help.color) } }
+            .background { if selection == .help { selectedSidebarGlass(.help) } }
             .contentShape(Rectangle())
         }
         .padding(.horizontal, iconOnly ? 13 : (compact ? 5 : 6))
@@ -572,6 +692,7 @@ extension RemindersContentView {
                     .textFieldStyle(.plain)
                     .font(.system(size: compact ? 16 : 18, weight: .semibold, design: .rounded))
                     .frame(width: SidebarUserName.editorWidth(for: sidebarUserNameDraft, compact: compact))
+                    .elephantoBalancedGlass(radius: 6, surface: .badge)
                     .focused($isSidebarUserNameFocused)
                     .onChange(of: isSidebarUserNameFocused) { isFocused in
                         if !isFocused, isEditingSidebarUserName {
@@ -596,7 +717,7 @@ extension RemindersContentView {
                         .minimumScaleFactor(0.75)
                         .frame(maxWidth: compact ? 144 : 168, alignment: .trailing)
                 }
-                .buttonStyle(.plain)
+                .elephantoPlainGlassButton()
                 .elephantoKeyboardFocusable()
                 .quickHelp("Edit user name", delay: SidebarQuickHelp.delay, style: .sidebarNeutral)
                 .keyboardControlLabel("Edit user name: \(displayedSidebarUserName)")
@@ -658,7 +779,7 @@ extension RemindersContentView {
             selection = item
         } label: {
             sidebarRowLabel(item, compact: compact, iconOnly: iconOnly)
-            .background { if selection == item { selectedSidebarGlass(tint: item.color) } }
+            .background { if selection == item { selectedSidebarGlass(item) } }
             .elephantoClickableShape(cornerRadius: 11)
             .contentShape(Rectangle())
         }
@@ -675,10 +796,19 @@ extension RemindersContentView {
     @ViewBuilder
     private func sidebarRowLabel(_ item: RemindersSidebarItem, compact: Bool,
                                  iconOnly: Bool = false) -> some View {
+        SidebarRowHover(reordering: isReorderingSidebar, entered: {
+            if iconOnly { sidebarDialCrossed(item.rawValue) }
+        }) { hovered in
+            sidebarRowContent(item, compact: compact, iconOnly: iconOnly, hovered: hovered)
+        }
+    }
+
+    @ViewBuilder
+    private func sidebarRowContent(_ item: RemindersSidebarItem, compact: Bool,
+                                   iconOnly: Bool, hovered: Bool) -> some View {
         if iconOnly {
             SidebarAnimatedIcon(item: item, compact: true, selected: selection == item,
-                                hovered: hoveredSidebarItem == item
-                                    && !isReorderingSidebar,
+                                hovered: hovered,
                                 allowAnimation: !isReorderingSidebar)
                 .overlay {
                     if sidebarArrangeItem == item {
@@ -698,15 +828,10 @@ extension RemindersContentView {
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
                 .contentShape(Rectangle())
-                .onHover { isHovered in
-                    guard !isReorderingSidebar else { return }
-                    if isHovered { sidebarDialCrossed(item.rawValue) }
-                    hoveredSidebarItem = isHovered ? item : (hoveredSidebarItem == item ? nil : hoveredSidebarItem)
-                }
         } else {
             HStack(spacing: 13) {
                 SidebarAnimatedIcon(item: item, compact: compact, selected: selection == item,
-                                    hovered: hoveredSidebarItem == item,
+                                    hovered: hovered,
                                     allowAnimation: !isReorderingSidebar)
 
                 Text(item.title)
@@ -725,21 +850,14 @@ extension RemindersContentView {
             .frame(maxWidth: .infinity)
             .frame(height: compact ? 50 : 58)
             .contentShape(Rectangle())
-            .onHover { isHovered in
-                guard !isReorderingSidebar else { return }
-                hoveredSidebarItem = isHovered ? item : (hoveredSidebarItem == item ? nil : hoveredSidebarItem)
-            }
         }
     }
 
-    private func selectedSidebarGlass(tint: Color) -> some View {
-        RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .fill(tint.opacity(colorScheme == .dark ? 0.09 : 0.055))
-            .overlay(alignment: .leading) {
-                Capsule().fill(tint.opacity(colorScheme == .dark ? 0.85 : 0.75))
-                    .frame(width: 3, height: 24).padding(.leading, 3)
-            }
+    private func selectedSidebarGlass(_ item: RemindersSidebarItem) -> some View {
+        SidebarSelectionGlass(item: item, layer: .row)
+            .background(NativeLayoutMarker("sidebar-selected-row-" + item.rawValue))
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
 }

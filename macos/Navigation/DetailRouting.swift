@@ -4,6 +4,59 @@ import Foundation
 
 // Routes navigation destinations and renders responsive page headers.
 
+/// The native scroller may take clip space or float above it. Reserve the
+/// same outer lane in either case, without moving the sidebar or resizing cards.
+struct ElephantoPageGeometry {
+    let inset: CGFloat
+    let extensionWidth: CGFloat
+    let canvasWidth: CGFloat
+    let documentWidth: CGFloat
+    var contentWidth: CGFloat { max(0, canvasWidth - 2 * inset) }
+    var trailingInset: CGFloat { max(0, inset + documentWidth - canvasWidth) }
+
+    init(availableWidth: CGFloat, compact: Bool, scrollbarWidth: CGFloat = 0, limit: CGFloat = 1440) {
+        let baseline = ElephantoWindowMetrics.originalWidth - ElephantoSidebarLayout.width
+        inset = compact ? 20 : 34
+        extensionWidth = min(ElephantoWindowMetrics.scrollbarLaneWidth,
+                             max(0, availableWidth - baseline))
+        canvasWidth = min(limit, max(0, availableWidth - extensionWidth))
+        documentWidth = min(limit + extensionWidth, max(0, availableWidth - scrollbarWidth))
+    }
+}
+
+/// Root controller notifications unrelated to storage must not rebuild a
+/// retained Duplicates grid. The bindings belong to this same root for its
+/// lifetime. SwiftUI still tracks tab, visibility and other environment changes.
+private struct RetainedExplorerPage: View, Equatable {
+    let cacheRoot: URL
+    let projectPaths: [String]
+    let session: StorageExplorerSession
+    let dashboardRequest: Int
+    let cleanupSavingsURL: URL
+    let onboardingEligible: Bool
+    let tab: Binding<StorageCacheTab>
+    let hasStarted: Binding<Bool>
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session === rhs.session && lhs.cacheRoot == rhs.cacheRoot &&
+            lhs.projectPaths == rhs.projectPaths && lhs.dashboardRequest == rhs.dashboardRequest &&
+            lhs.cleanupSavingsURL == rhs.cleanupSavingsURL && lhs.onboardingEligible == rhs.onboardingEligible
+    }
+
+    var body: some View {
+        StorageCachePage(cacheRoot: cacheRoot,
+            projectRoots: projectPaths.map { URL(fileURLWithPath: $0, isDirectory: true) },
+            tab: tab, session: session, dashboardCacheReviewRequestID: dashboardRequest,
+            cleanupSavingsURL: cleanupSavingsURL, onboardingEligible: onboardingEligible,
+            onWorkspaceStarted: { hasStarted.wrappedValue = true })
+    }
+}
+
+private struct DetailScrollReset: Equatable {
+    let page: RemindersSidebarItem
+    let viewport: UUID
+}
+
 extension RemindersContentView {
     // MARK: Detail routing and header
 
@@ -13,16 +66,19 @@ extension RemindersContentView {
             && controller.installedSchedules.isEmpty
         let showsWelcome = onboardingEligible && !explorerSession.hasOpenedWorkspace
             && dashboardCacheReviewRequestID == 0
+        let page = ElephantoPageGeometry(availableWidth: availableWidth, compact: compact,
+                                         limit: showsWelcome ? 1180 : 1440)
+        let extra = max(0, availableWidth - page.canvasWidth - page.extensionWidth)
         return AnyView(VStack(alignment: .leading, spacing: 12) {
                 if selection == .storageCache { userProfilePlacement(compact: compact) }
                 else { Color.clear.frame(height: compact ? 44 : 48) }
                 StorageWorkspaceTitle()
-                StorageCachePage(cacheRoot: controller.personalCacheRoot,
-                    projectRoots: controller.installedSchedules.map { URL(fileURLWithPath: $0.config.source) },
-                    tab: $storageCacheTab, session: explorerSession,
-                    dashboardCacheReviewRequestID: dashboardCacheReviewRequestID, cleanupSavingsURL: controller.cleanupSavingsURL,
-                    onboardingEligible: onboardingEligible,
-                    onWorkspaceStarted: { hasStartedExplorer = true })
+                RetainedExplorerPage(cacheRoot: controller.personalCacheRoot,
+                    projectPaths: controller.installedSchedules.map { $0.config.source },
+                    session: explorerSession, dashboardRequest: dashboardCacheReviewRequestID,
+                    cleanupSavingsURL: controller.cleanupSavingsURL, onboardingEligible: onboardingEligible,
+                    tab: $storageCacheTab, hasStarted: $hasStartedExplorer)
+                    .equatable()
                     .environment(\.storageFullDiskAccessGranted, controller.fullDiskAccessGranted ? true
                         : controller.fullDiskAccessDenied ? false : nil)
                     .task(id: selection == .storageCache) {
@@ -33,12 +89,13 @@ extension RemindersContentView {
                     }
             }
             .overlay(NativeLayoutMarker("detail-page-content-layout").allowsHitTesting(false))
-            .padding(.horizontal, compact ? 20 : 34).padding(.top, detailTopInset).padding(.bottom, 16)
-            .frame(maxWidth: showsWelcome ? 1180 : 1440, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, page.inset).padding(.top, detailTopInset).padding(.bottom, 16)
+            .frame(maxWidth: page.canvasWidth, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.trailing, page.extensionWidth)
             .frame(maxWidth: .infinity, alignment: showsWelcome ? .top : .topLeading)
             .background(StorageWorkspaceBackground())
             .environment(\.storageWorkspacePageScrollInset,
-                (compact ? 20 : 34) + max(0, availableWidth - min(showsWelcome ? 1180 : 1440, availableWidth)) * (showsWelcome ? 0.5 : 1))
+                page.inset + page.extensionWidth + extra * (showsWelcome ? 0.5 : 1))
             .environment(\.elephantoDetailFocusChanged) { id, focused in
                 if focused { focusedDetailControlID = id }
                 else if focusedDetailControlID == id { focusedDetailControlID = nil }
@@ -48,8 +105,12 @@ extension RemindersContentView {
     /// Routes the selected sidebar destination to its corresponding detail groups.
     func detail(compact: Bool, availableWidth: CGFloat) -> AnyView {
         if selection == .storageCache { return explorerDetail(compact: compact, availableWidth: availableWidth) }
+        let page = ElephantoPageGeometry(availableWidth: availableWidth, compact: compact,
+                                         scrollbarWidth: detailScrollbarWidth)
         return AnyView(ScrollViewReader { scrollProxy in
-            ScrollView {
+            ElephantoPageScrollView(extensionWidth: page.extensionWidth, changed: { gutter in
+                if detailScrollbarWidth != gutter { detailScrollbarWidth = gutter }
+            }) {
                 VStack(alignment: .leading, spacing: ElephantoPageLayout.sectionSpacing) {
                     userProfilePlacement(compact: compact)
                     if selection == .dashboard { dashboardHeading }
@@ -65,23 +126,19 @@ extension RemindersContentView {
                     }
 
                     if selection == .dashboard { dashboardSourceAccessNotices }
-                    routedPageContent(compact: compact, availableWidth: availableWidth)
+                    routedPageContent(compact: compact, width: page.contentWidth)
                 }
                 .overlay(NativeLayoutMarker("detail-page-content-layout").allowsHitTesting(false))
-                .padding(.leading, compact ? 20 : 34)
-                .padding(.trailing, detailTrailingInset(compact: compact, availableWidth: availableWidth))
+                .padding(.leading, page.inset)
+                .padding(.trailing, page.trailingInset)
                 .padding(.top, detailTopInset)
                 .padding(.bottom, 26)
-                // Match Explorer’s1440pt maximum canvas on larger windows.
-                // Size the document from the scrolling viewport, rather than
-                // allowing a long status or action row to set its ideal width.
-                .frame(minWidth: 0, maxWidth: 1440, alignment: .topLeading)
-                .frame(width: min(1440, max(0, availableWidth - detailScrollbarWidth)), alignment: .topLeading)
-                .background(DetailViewportWidthReader { gutter in
-                    // Sidebar changes update width directly; native measurement
-                    // contributes only the reserved scrollbar gutter.
-                    if detailScrollbarWidth != gutter { detailScrollbarWidth = gutter }
-                })
+                // Constrain long status and action rows to the visible clip.
+                .frame(minWidth: 0, maxWidth: page.documentWidth, alignment: .topLeading)
+                .frame(width: page.documentWidth, alignment: .topLeading)
+                // SwiftUI otherwise adds a regular legacy scroller to the fixed
+                // document minimum and pushes the smaller scroller outwards.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
                 .environment(\.elephantoNeutralDarkActions,
                     [.elephantoPlan, .history, .schedule, .restore, .preferences, .help].contains(selection))
                 .id("detail-page-top")
@@ -120,20 +177,22 @@ extension RemindersContentView {
                 }
             }
             .coordinateSpace(name: "ElephantoDetailScroll")
-            .onPreferenceChange(DetailScrollOffsetPreferenceKey.self) { detailScrollOffset = $0 }
-            .overlay(alignment: .top) {
-                if detailScrollOffset < -1 {
+            .overlayPreferenceValue(DetailScrollOffsetPreferenceKey.self) { offset in
+                if offset < -1 {
                     LinearGradient(
                         colors: [canvasColor.opacity(0.94), canvasColor.opacity(0.80), .clear],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     .frame(height: detailTopInset + 18)
+                    .frame(maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
             }
-            .onChange(of: detailScrollResetID) { _ in
+            // Reset for the destination itself rather than publishing a second
+            // root state change after each click. Height reductions still reset.
+            .onChange(of: DetailScrollReset(page: selection, viewport: detailScrollResetID)) { _ in
                 withAnimation(.none) {
                     scrollProxy.scrollTo(selection == .history && historyTimelineRequest != nil
                         ? "history-activity-timeline" : "detail-page-top", anchor: .top)
@@ -180,17 +239,9 @@ extension RemindersContentView {
         })
     }
 
-    /// The scrollbar occupies the existing outer margin. Keep the inner canvas
-    /// aligned with History/Explorer while the document itself fits the clip view.
-    private func detailTrailingInset(compact: Bool, availableWidth: CGFloat) -> CGFloat {
-        let pageWidth = min(1440, max(0, availableWidth))
-        let documentWidth = min(1440, max(0, availableWidth - detailScrollbarWidth))
-        return max(0, (compact ? 20 : 34) - (pageWidth - documentWidth))
-    }
-
     // Erase each page at the routing boundary so Swift's native-window view
     // builder does not expand every page's underlying generic type.
-    private func routedPageContent(compact: Bool, availableWidth: CGFloat) -> AnyView {
+    private func routedPageContent(compact: Bool, width: CGFloat) -> AnyView {
         if selection.isDashboard && controller.installedSchedules.isEmpty {
             return AnyView(elephantoWelcome)
         }
@@ -205,16 +256,12 @@ extension RemindersContentView {
         let preservesExternalArchive = selection == .restore && restoreBrowserModel.isExternalArchive
         if planPage, !preservesExplicitNewDraft, !preservesExternalArchive,
            hiddenSavedContext || hiddenRestoreContext {
-            let width = max(0, min(1440, availableWidth - detailScrollbarWidth)
-                - (compact ? 20 : 34) - detailTrailingInset(compact: compact, availableWidth: availableWidth))
             return AnyView(hiddenPlansRecoveryContent(width: width,
                 allowsPlanSelection: !allSavedPlansAreHiddenInPresentation))
         }
         switch selection {
         case .dashboard:
-            let pageWidth = min(1440, max(0, availableWidth - detailScrollbarWidth))
-            return AnyView(dashboardContent(width: max(0, pageWidth - (compact ? 20 : 34)
-                - detailTrailingInset(compact: compact, availableWidth: availableWidth))))
+            return AnyView(dashboardContent(width: width))
         case .storageCache: return AnyView(EmptyView())
         case .elephantoPlan:
             return AnyView(elephantoPlanContent.environment(\.elephantoDashboardDarkPanels, true))
@@ -410,24 +457,71 @@ private struct DetailScrollOffsetPreferenceKey: PreferenceKey {
     }
 }
 
+/// Only outer page scroll views opt in. The smaller AppKit scroller starts
+/// at the same edge as before, with spare lane width outside it. Applying
+/// SwiftUI controlSize to the scroll view would also shrink its descendants.
+struct ElephantoPageScrollView<Content: View>: View {
+    var extensionWidth: CGFloat = ElephantoWindowMetrics.scrollbarLaneWidth
+    var changed: ((CGFloat) -> Void)? = nil
+    @ViewBuilder let content: Content
+    @State private var outside: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content.background(DetailViewportWidthReader(
+                extensionWidth: extensionWidth, isDetail: changed != nil
+            ) { gutter, inset in
+                if outside != inset { outside = inset }
+                changed?(gutter + inset)
+            })
+        }
+        .padding(.trailing, min(extensionWidth, outside))
+    }
+}
+
+/// Nested lists, sheets and popovers keep their own frames and margins.
+struct ElephantoVerticalScrollView<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            content.background(DetailViewportWidthReader(extensionWidth: 0, isDetail: false)
+                .allowsHitTesting(false).accessibilityHidden(true))
+        }
+    }
+}
+
+extension NSScrollView {
+    func sizeElephantoVerticalScroller() {
+        guard let scroller = verticalScroller, scroller.controlSize != .small else { return }
+        scroller.controlSize = .small
+        tile()
+    }
+}
+
 /// Read the native scrollbar gutter independently of the document width on macOS 13+.
 private struct DetailViewportWidthReader: NSViewRepresentable {
-    var changed: (CGFloat) -> Void
+    let extensionWidth: CGFloat
+    let isDetail: Bool
+    var changed: ((CGFloat, CGFloat) -> Void)? = nil
     func makeNSView(context: Context) -> WidthView {
         let view = WidthView()
-        view.identifier = NSUserInterfaceItemIdentifier("detailViewportWidthReader")
+        let pageID = isDetail ? "detailViewportWidthReader" : "workspacePageViewportWidthReader"
+        view.identifier = NSUserInterfaceItemIdentifier(changed == nil ? "verticalScrollerSizeReader" : pageID)
         return view
     }
     func updateNSView(_ view: WidthView, context: Context) {
         view.changed = changed
+        view.extensionWidth = extensionWidth
         view.measureAfterLayout()
     }
     final class WidthView: NSView {
-        var changed: ((CGFloat) -> Void)?
+        var changed: ((CGFloat, CGFloat) -> Void)?
+        var extensionWidth: CGFloat = 0
         private weak var clip: NSClipView?
         private var observers: [NSObjectProtocol] = []
         private var scheduled = false
-        private var lastWidth: CGFloat?
+        private var lastMeasurement: (gutter: CGFloat, inset: CGFloat)?
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); measureAfterLayout() }
         override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); measureAfterLayout() }
         override func layout() { super.layout(); measureAfterLayout() }
@@ -441,6 +535,9 @@ private struct DetailViewportWidthReader: NSViewRepresentable {
                 var ancestor = self.superview
                 while let view = ancestor, !(view is NSScrollView) { ancestor = view.superview }
                 guard let scroll = ancestor as? NSScrollView else { return }
+                scroll.sizeElephantoVerticalScroller()
+                // Interior lists require no gutter measurement or scroll observers.
+                guard self.changed != nil else { return }
                 let clip = scroll.contentView
                 if self.clip !== clip {
                     self.observers.forEach(NotificationCenter.default.removeObserver)
@@ -456,9 +553,12 @@ private struct DetailViewportWidthReader: NSViewRepresentable {
                     }
                 }
                 let gutter = max(0, scroll.bounds.width - clip.bounds.width)
-                guard clip.bounds.width > 0, gutter <= 32, self.lastWidth != gutter else { return }
-                self.lastWidth = gutter
-                self.changed?(gutter)
+                let width = NSScroller.scrollerWidth(for: .small, scrollerStyle: scroll.scrollerStyle)
+                let inset = min(self.extensionWidth, max(0, ElephantoWindowMetrics.scrollbarLaneWidth - width))
+                guard clip.bounds.width > 0, gutter <= 32,
+                      self.lastMeasurement?.gutter != gutter || self.lastMeasurement?.inset != inset else { return }
+                self.lastMeasurement = (gutter, inset)
+                self.changed?(gutter, inset)
             }
         }
     }

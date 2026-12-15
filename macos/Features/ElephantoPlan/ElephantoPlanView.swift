@@ -250,7 +250,8 @@ extension RemindersContentView {
         if controller.isNewElephantoPlan {
             HStack(spacing: 8) {
                 Image(systemName: "folder.fill").font(.system(size: 20))
-                    .foregroundStyle(ElephantoReadableTint(blue))
+                    .foregroundStyle(accentTheme == .lime ? accentTheme.foreground(for: colorScheme)
+                                     : ElephantoReadableTint.color(blue, for: colorScheme))
                     .elephantoFolderHoverFeedback().elephantoIconEntrance()
                     .frame(width: 20, height: 20).accessibilityHidden(true)
                 Text(controller.source.isEmpty ? "New Elephanto" : URL(fileURLWithPath: controller.source).lastPathComponent)
@@ -282,6 +283,7 @@ extension RemindersContentView {
                     .padding(.leading, isNew ? 0 : 4)
                     .padding(.trailing, isNew ? 0 : 8)
                     .frame(width: isNew ? 110 : 132, height: 28)
+                    .elephantoBalancedGlass(tint: appAccent, radius: 7, surface: .control)
                     .background(controller.isNewElephantoPlan == isNew ? appAccent : .clear,
                         in: RoundedRectangle(cornerRadius: 7))
                     .overlay {
@@ -326,6 +328,7 @@ extension RemindersContentView {
                 TusksIcon(width: 28, height: 24)
                     .elephantoArtworkHoverFeedback().elephantoIconEntrance()
                     .frame(width: 34, height: 34)
+                    .elephantoBalancedGlass(tint: blue, radius: 8, surface: .icon)
                     .background(blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
                     .background(NativeLayoutMarker("compact-plan-tusks-icon"))
@@ -464,7 +467,7 @@ extension RemindersContentView {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.32), lineWidth: 1))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain).elephantoKeyboardFocusable().fixedSize()
+        .elephantoPlainGlassButton(radius: 8).elephantoKeyboardFocusable().fixedSize()
         .elephantoClickableShape(cornerRadius: 8)
         .keyboardControlLabel("\(expanded ? "Hide" : "Show") Source Folder access status")
         .accessibilityValue("\(title) · \(expanded ? "Expanded" : "Collapsed")")
@@ -593,6 +596,7 @@ extension RemindersContentView {
                     Text("Set up secondary")
                 }.font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accentTheme.onFill(for: colorScheme)).padding(.horizontal, 12).frame(height: 32)
+                    .elephantoBalancedGlass(tint: appAccent, radius: 8, surface: .badge)
                     .background(appAccent, in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(RoundedRectangle(cornerRadius: 8))
             }
@@ -642,6 +646,7 @@ extension RemindersContentView {
                                 recovery: recovery, accessMessage: accessMessage)
                         }
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .elephantoBalancedGlass(tint: tint, radius: 8, surface: .badge)
                         .background(tint.opacity(colorScheme == .dark ? 0.13 : 0.055),
                             in: RoundedRectangle(cornerRadius: 8))
                         .background(NativeLayoutMarker("compact-plan-status-shade-\(secondary ? "secondary" : "primary")"))
@@ -752,7 +757,7 @@ extension RemindersContentView {
             .overlay(Capsule().strokeBorder(usesTheme ? accentTheme.border(for: colorScheme).opacity(0.5) : color.opacity(0.32), lineWidth: 1))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain).elephantoKeyboardFocusable().fixedSize()
+        .elephantoPlainGlassButton(radius: 12).elephantoKeyboardFocusable().fixedSize()
         .elephantoClickableShape(cornerRadius: .infinity)
         .keyboardControlLabel("\(expanded ? "Hide" : "Show") \(role) status")
         .accessibilityValue("\(title) · \(expanded ? "Expanded" : "Collapsed")")
@@ -1066,6 +1071,7 @@ struct PlanChooseFolderButton: View {
                 ? ElephantoReadableTint.color(ElephantoDestinationColor.source(for: scheme), for: scheme)
                 : ElephantoDestinationColor.source(for: scheme))
             .frame(height: 24)
+            .elephantoBalancedGlass(tint: .blue, radius: 7)
             .background(Color.blue.opacity(scheme == .dark ? 0.13 : 0.055), in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.blue.opacity(scheme == .dark ? 0.28 : 0.16)))
             .opacity(enabled ? 1 : 0.4)
@@ -1084,6 +1090,7 @@ struct CompactPlanPathButtonStyle: ButtonStyle {
             .foregroundStyle(ElephantoActionText(tint: configuration.role == .destructive ? .red : .blue))
             .opacity(enabled ? 1 : 0.4)
             .frame(width: width, height: 24)
+            .elephantoBalancedGlass(radius: 6)
             .background((scheme == .dark ? Color.blue.opacity(0.1) : Color.blue.opacity(0.025)),
                 in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ElephantoCardBorder.color(for: scheme), lineWidth: 1))
@@ -1233,6 +1240,7 @@ private struct PlanCreationStepMarker: View {
             else { Text("\(number)").font(.system(size: 14, weight: .semibold)) }
         }
             .foregroundStyle(accentTheme.onFill(for: colorScheme)).frame(width: 32, height: 32)
+            .elephantoBalancedGlass(tint: tint, radius: 16, surface: .badge)
             .background(tint, in: Circle())
             .modifier(PlanSetupIconFeedback(hovered: hovered, trigger: feedbackTrigger,
                 restingScale: expanded ? 1.045 : 1, tilts: false))
@@ -1384,6 +1392,7 @@ private struct PlanWarningActionStyle: ButtonStyle {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14).padding(.vertical, 6)
             .frame(minHeight: 32)
+            .elephantoBalancedGlass(radius: 9, surface: .badge)
             .background(configuration.isPressed ? ink.opacity(0.15) : surface, in: shape)
             .overlay(shape.strokeBorder(border, lineWidth: 1))
             .contentShape(shape)
@@ -1443,6 +1452,7 @@ private struct PlanWarningCard: View {
         }
         .padding(.horizontal, 10).padding(.vertical, actionLabel == nil ? 6 : 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(tint: tint, radius: 10, surface: .badge)
         .background(tint.opacity(scheme == .dark ? 0.10 : 0.065), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(scheme == .dark ? 0.36 : 0.28), lineWidth: 1))
         .accessibilityElement(children: actionLabel == nil ? .combine : .contain)
@@ -1620,6 +1630,7 @@ struct ExternalDestinationCheckRibbon: View {
                     Label("Check again", systemImage: "arrow.clockwise")
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 8).frame(minHeight: 24)
+                        .elephantoBalancedGlass(radius: 6)
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)

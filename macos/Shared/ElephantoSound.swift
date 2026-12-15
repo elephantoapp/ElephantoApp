@@ -201,6 +201,17 @@ enum ElephantoSoundPlayer {
             || defaults.bool(forKey: "controlSoundsEnabled")
     }
 
+    private static let finderTrashSound: URL? = {
+        let url = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder/empty trash.aif")
+        return FileManager.default.isReadableFile(atPath: url.path) ? url : nil
+    }()
+
+    /// Prefer Finder's empty-Trash effect; the system alert is the fallback.
+    static func playTrashEmptied(defaults: UserDefaults = .standard) {
+        guard soundsAreEnabled(in: defaults) else { return }
+        controlAudio.enqueue(finderTrashSound)
+    }
+
     static func playInputRejection(defaults: UserDefaults = .standard,
                                    audio: ElephantoControlAudio? = nil) {
         guard soundsAreEnabled(in: defaults) else { return }

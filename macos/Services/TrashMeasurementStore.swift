@@ -8,11 +8,12 @@ import Darwin
 /// invalidate hidden data without starting disk work until a card is visible.
 @MainActor
 final class TrashMeasurementStore: ObservableObject {
-    static let shared = TrashMeasurementStore()
+    static let shared = TrashMeasurementStore(onTrashEmptied: { ElephantoSoundPlayer.playTrashEmptied() })
     @Published private(set) var snapshot: CacheTrashService.Snapshot?
     @Published private(set) var measuredAt: Date?
     @Published private(set) var isRefreshing = false
     @Published private(set) var measurementFailed = false
+    @Published private(set) var measurementAccessDenied = false
     struct EmptyingResult {
         let title: String
         let detail: String
@@ -36,6 +37,7 @@ final class TrashMeasurementStore: ObservableObject {
     private let empty: EmptyOperation
     private let measure: @Sendable () throws -> CacheTrashService.Snapshot
     private let now: () -> Date
+    private let onTrashEmptied: () -> Void
     private var observers = 0
     private var dirty = true
     private var generation = UUID()
@@ -56,8 +58,9 @@ final class TrashMeasurementStore: ObservableObject {
     init(measure: (@Sendable () throws -> CacheTrashService.Snapshot)? = nil,
          empty: @escaping EmptyOperation = { try CacheTrashService.empty($0, onProgress: $1) },
          now: @escaping () -> Date = Date.init, observeNotifications: Bool = true,
-         watchRoot: URL? = nil) {
+         watchRoot: URL? = nil, onTrashEmptied: @escaping () -> Void = {}) {
         self.measure = measure ?? { try CacheTrashService.measure() }; self.empty = empty; self.now = now
+        self.onTrashEmptied = onTrashEmptied
         if let watchRoot { watchLocation = { watchRoot } }
         else if measure == nil && observeNotifications { watchLocation = { try CacheTrashService.root() } }
         else { watchLocation = nil } // Custom/isolated readers never implicitly watch the real Trash.
@@ -213,9 +216,11 @@ final class TrashMeasurementStore: ObservableObject {
             case .success(let work):
                 let remaining = work.remaining
                 let empty = remaining?.complete == true && remaining?.items.isEmpty == true
+                let completed = work.progress.completed == captured.items.count
                 emptyingResult = .init(title: empty ? "Trash emptied" : "Confirmed Trash items deleted",
                     detail: "\(work.progress.completed.formatted()) confirmed entries finished; \(work.progress.removedNodes.formatted()) files, folders and links removed. New top-level arrivals are kept.",
-                    succeeded: work.progress.completed == captured.items.count, elapsedSeconds: elapsed)
+                    succeeded: completed, elapsedSeconds: elapsed)
+                if completed && empty && !captured.items.isEmpty { onTrashEmptied() }
             case .failure(let error):
                 let failure = error as? CacheTrashService.EmptyFailure
                 let cancelled = failure?.underlying is CancellationError || error is CancellationError
@@ -250,8 +255,10 @@ final class TrashMeasurementStore: ObservableObject {
             self.task = nil
             switch result {
             case .success(let value):
+                self.measurementAccessDenied = value.accessDenied
                 self.snapshot = value; self.measuredAt = self.now(); self.measurementFailed = false
-            case .failure:
+            case .failure(let error):
+                self.measurementAccessDenied = StorageReadFailure.isPermissionFailure(error)
                 // Keep the last displayed amount while clearly marking it stale.
                 self.measurementFailed = true
             }

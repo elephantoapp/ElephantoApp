@@ -121,7 +121,7 @@ private struct NativeTimeUnitPicker: View {
 
     var body: some View {
         if accentTheme == .blue {
-            AppKitTimeUnitPicker(title: title, labels: labels, selectedIndex: selectedIndex, onSelect: onSelect)
+            AppKitTimeUnitPicker(title: title, labels: labels, selectedIndex: selectedIndex, onSelect: onSelect).elephantoNativeControlGlass()
         } else {
             KeyboardValuePicker(title, selection: Binding(get: { selectedIndex }, set: onSelect),
                 values: Array(labels.indices), labels: labels, isBordered: false)
@@ -152,7 +152,7 @@ struct KeyboardValuePicker<Value: Hashable>: View {
 
     var body: some View {
         if accentTheme == .blue {
-            NativeKeyboardValuePicker(title, selection: $selection, values: values, labels: labels, isBordered: isBordered)
+            NativeKeyboardValuePicker(title, selection: $selection, values: values, labels: labels, isBordered: isBordered).elephantoNativeControlGlass()
         } else {
             KeyboardMenu(customLabel: true, popoverWidth: 220, choiceSpacing: 2, fitsContent: true,
                 initialChoiceLabel: selectedChoiceLabel) {
@@ -182,6 +182,7 @@ struct KeyboardValuePicker<Value: Hashable>: View {
                 .font(.system(size: 13))
                 .foregroundStyle(enabled ? accentTheme.foreground(for: scheme) : .secondary)
                 .padding(.horizontal, isBordered ? 8 : 2).frame(minHeight: 26)
+                .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 6, surface: .control)
                 .background(isBordered ? accentTheme.subtleSurface(for: scheme) : .clear,
                     in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6)

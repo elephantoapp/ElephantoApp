@@ -871,6 +871,7 @@ extension RemindersContentView {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .elephantoBalancedGlass(radius: 12)
         .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.025),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .combine)
@@ -943,7 +944,7 @@ extension RemindersContentView {
             controller.setSyncMode(mode)
             if changed { controller.recordPlanSetupReview(step: 2) }
             controlChanged()
-        })
+        }).elephantoNativeControlGlass()
     }
 
     var scheduleGroup: some View {
@@ -1013,6 +1014,7 @@ extension RemindersContentView {
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 11)
                             .frame(width: ScheduleControlLayout.dateWidth, height: 28)
+                            .elephantoBalancedGlass(radius: 9)
                             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
                             .consistentControlBorder(cornerRadius: 9)
                             .quickHelp("No stop date. Enable the switch to choose one.")
@@ -1225,6 +1227,7 @@ extension RemindersContentView {
                maxWidth: .infinity, minHeight: inline ? 32 : 64, alignment: .leading)
         .padding(.horizontal, controller.isNewElephantoPlan ? 4 : 10)
         .padding(.vertical, 10)
+        .elephantoBalancedGlass(radius: 10, surface: .badge)
         .background(Color(nsColor: .controlBackgroundColor),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)

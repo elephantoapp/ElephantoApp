@@ -322,6 +322,7 @@ struct DashboardCopiedDataCard: View {
             VStack(alignment: .leading, spacing: 12) { totals(value); graph(value) }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(radius: 12)
         .background {
             RoundedRectangle(cornerRadius: 12)
                 .fill(scheme == .dark ? Color(red: 0.10, green: 0.13, blue: 0.18) : .white)
@@ -434,6 +435,7 @@ struct DashboardCopiedDataCard: View {
             }
             .font(.system(size: 11, weight: .semibold)).foregroundStyle(ink)
                 .padding(.horizontal, 8).frame(height: 25)
+                .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 7, surface: .control)
                 .background(accentTheme.subtleSurface(for: scheme), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(accentTheme.border(for: scheme).opacity(0.35)))
         }.keyboardControlLabel("Choose copied-data plan").accessibilityValue(selectionName)
@@ -469,6 +471,74 @@ enum DashboardCopiedChartHitMap {
         guard nearest.isFinite else { return nil }
         if nearest >= CGFloat(count - 1) { return count - 1 }
         return max(0, Int(nearest))
+    }
+}
+
+/// Paint the reflection inside the column so even narrow days keep their true extent.
+struct DashboardCopiedBarGlass: View {
+    let tint: Color
+    let active: Bool
+    let height: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.elephantoLiquidGlass) private var glass
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 3)
+        let strength = (active ? 0.9 : 0.68) * glass.intensity
+        shape.fill(height > 0 ? tint : .clear)
+            .overlay {
+                if enabled && height >= 6 && glass != .normal && !reduceTransparency && contrast != .increased {
+                    shape.fill(LinearGradient(stops: [
+                        .init(color: .white.opacity(strength * (scheme == .dark ? 0.58 : 0.66)), location: 0),
+                        .init(color: .white.opacity(strength * 0.16), location: 0.32),
+                        .init(color: .clear, location: 0.48),
+                        .init(color: .black.opacity(strength * 0.15), location: 0.84),
+                        .init(color: .white.opacity(strength * 0.20), location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
+                }
+            }
+    }
+}
+
+/// Keep the shared button's hover, press and focus paint above the glass.
+struct DashboardCopiedPeriodGlass: View {
+    enum Layer { case track, selection }
+    let layer: Layer
+    @Environment(\.elephantoAccentTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.elephantoLiquidGlass) private var glass
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let selected = layer == .selection
+        let dark = scheme == .dark
+        let solid = reduceTransparency || contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: selected ? 12 : 14, style: .circular)
+        let strength = (selected ? 0.68 : 0.32) * glass.intensity
+        ZStack {
+            if solid && !selected {
+                shape.fill(dark ? Color(red: 0.073, green: 0.099, blue: 0.14) : .white)
+            }
+            shape.fill(selected ? theme.fill(for: scheme) : theme.subtleSurface(for: scheme))
+            if solid {
+                shape.strokeBorder(selected ? theme.onFill(for: scheme) : theme.foreground(for: scheme), lineWidth: 1)
+            } else if enabled && glass != .normal {
+                // Concentrate reflections along the rim, away from the small type.
+                shape.fill(LinearGradient(stops: [
+                    .init(color: .white.opacity(strength * (dark ? 0.52 : 0.80)), location: 0),
+                    .init(color: .clear, location: 0.28),
+                    .init(color: .black.opacity(selected ? 0.07 * glass.intensity : 0), location: 0.68),
+                    .init(color: .white.opacity(strength * 0.22), location: 1)
+                ], startPoint: .top, endPoint: .bottom))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -523,7 +593,9 @@ private struct DashboardCopiedDataGraph: View {
                         Text(choice.compactTitle).font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(period == choice ? accentTheme.onFill(for: scheme) : ink)
                             .frame(width: 37, height: 24)
-                            .background(period == choice ? accentTheme.fill(for: scheme) : .clear, in: Capsule())
+                            .background {
+                                if period == choice { DashboardCopiedPeriodGlass(layer: .selection) }
+                            }
                             .contentShape(Capsule())
                             .background(NativeLayoutMarker("dashboard-copied-period-pill-" + String(choice.rawValue)))
                     }.onHorizontalMove { direction in
@@ -535,7 +607,7 @@ private struct DashboardCopiedDataGraph: View {
                     .keyboardControlLabel("Copied data for " + choice.title)
                     .accessibilityValue(period == choice ? "Selected" : "Not selected")
                 }
-            }.padding(2).background(accentTheme.subtleSurface(for: scheme), in: Capsule())
+            }.padding(2).background(DashboardCopiedPeriodGlass(layer: .track))
         }
     }
 
@@ -608,8 +680,7 @@ private struct DashboardCopiedDataGraph: View {
     private func column(_ day: DashboardCopiedData.Day, peak: Int64, height: CGFloat) -> some View {
         let active = day.date == activeDate
         let barHeight = DashboardCopiedChartHitMap.barHeight(bytes: day.bytes, peak: peak, available: height)
-        return RoundedRectangle(cornerRadius: 3)
-            .fill(barHeight > 0 ? accentTheme.fill(for: scheme) : .clear)
+        return DashboardCopiedBarGlass(tint: accentTheme.fill(for: scheme), active: active, height: barHeight)
             .background(NativeLayoutMarker("dashboard-copied-painted-bar-" + String(day.date.timeIntervalSince1970)))
             .scaleEffect(x: active && motion.enabled ? 1.16 : 1, y: active && motion.enabled ? 1.12 : 1, anchor: .bottom)
             .brightness(active ? 0.08 : 0)
@@ -627,7 +698,6 @@ private struct DashboardCopiedDataGraph: View {
         let displayedPlans = showsAllCalloutPlans ? orderedPlans : Array(orderedPlans.prefix(3))
         let remaining = max(0, orderedPlans.count - 3)
         let moreLabel = showsAllCalloutPlans ? "Show fewer plans" : "Show \(remaining) more " + (remaining == 1 ? "plan" : "plans")
-        let unknown = orderedPlans.contains(where: \.sizeUnknown)
         let panel = scheme == .dark ? Color(red: 0.065, green: 0.08, blue: 0.12) : Color.white
         let primaryInk = scheme == .dark ? Color(white: 0.92) : Color.primary
         let totalInk = scheme == .dark ? Color.white : Color.primary
@@ -651,7 +721,7 @@ private struct DashboardCopiedDataGraph: View {
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(headerSurface, in: RoundedRectangle(cornerRadius: 7))
             .background(NativeLayoutMarker("dashboard-copied-callout-header"))
-            ScrollView {
+            ElephantoVerticalScrollView {
                 VStack(spacing: 7) {
                     ForEach(displayedPlans, id: \.id) { plan in
                         HStack(spacing: 8) {
@@ -680,15 +750,13 @@ private struct DashboardCopiedDataGraph: View {
                     }
                     .foregroundStyle(accentTheme.foreground(for: scheme))
                     .frame(maxWidth: .infinity, minHeight: 23)
+                    .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 6)
                     .background(scheme == .dark ? accentTheme.fill(for: scheme).opacity(0.10) : accentTheme.subtleSurface(for: scheme), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain).elephantoKeyboardFocusable()
                 .keyboardControlLabel(moreLabel + " in daily copied data")
                 .accessibilityValue(showsAllCalloutPlans ? "Expanded" : "Collapsed")
                 .background(NativeLayoutMarker("dashboard-copied-callout-more-plans"))
-            }
-            if unknown {
-                Text("— size not captured").font(.system(size: 10.5)).foregroundStyle(unknownInk)
             }
         }
         .padding(12)
@@ -743,7 +811,7 @@ private struct DashboardCopiedDataGraph: View {
     }
 }
 
-private struct CopiedDataCalloutPointer: Shape {
+struct CopiedDataCalloutPointer: Shape {
     var closesPath = true
     func path(in rect: CGRect) -> Path {
         Path { path in

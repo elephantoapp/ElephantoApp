@@ -1268,6 +1268,65 @@ struct DashboardFolderHeaderLayout: Layout {
     }
 }
 
+/// Keep the reflection inside the capsule so adjacent filters and the native
+/// keyboard focus ring retain their original bounds.
+struct DashboardFilterGlass: View {
+    let tint: Color
+    let accent: Color
+    let selected: Bool
+    let populated: Bool
+    var badge = false
+    @Environment(\.elephantoLiquidGlass) private var glass
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let dark = scheme == .dark
+        let solid = reduceTransparency || contrast == .increased
+        let active = enabled && (populated || selected)
+        let strength = active ? (selected ? 0.68 : 0.32) * glass.intensity : 0
+        let normal = glass == .normal && !solid
+        let quiet = !populated && !selected
+        let originalOpacity = badge ? (quiet ? 0.055 : 0.14) : (selected ? 0.20 : quiet ? 0.025 : 0.10)
+        let base = dark ? Color(red: 0.073, green: 0.099, blue: 0.14) : Color.white
+        let shape = Capsule()
+        ZStack {
+            if normal {
+                shape.fill(tint.opacity(originalOpacity))
+            } else {
+                if solid || badge { shape.fill(base.opacity(solid ? 1 : (dark ? 0.66 : 0.76))) }
+                shape.fill(tint.opacity((badge ? 0.055 : 0.025) + strength * (dark ? 0.33 : 0.25)))
+            }
+            if active && !solid && !normal {
+                shape.fill(LinearGradient(stops: [
+                    .init(color: .white.opacity(strength * (dark ? 0.35 : 0.82)), location: 0),
+                    .init(color: .clear, location: 0.46),
+                    .init(color: tint.opacity(strength * 0.12), location: 0.85),
+                    .init(color: .white.opacity(strength * 0.15), location: 1)
+                ], startPoint: .top, endPoint: .bottom))
+                // The small count capsules keep the reflection without the
+                // detached stroke fragments produced on near-square badges.
+                if !badge {
+                    shape.inset(by: 0.8).strokeBorder(LinearGradient(colors: [
+                        .white.opacity(dark ? 0.55 : 1), .white.opacity(0.08),
+                        tint.opacity(0.30), .white.opacity(dark ? 0.32 : 0.86)
+                    ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.1)
+                        .opacity(strength)
+                }
+            }
+            if selected && !badge {
+                shape.strokeBorder(accent.opacity(solid ? 1 : normal ? 0.65 : 0.72), lineWidth: solid ? 1.5 : 1)
+            } else if active && !badge && !normal {
+                shape.strokeBorder(solid ? Color.primary.opacity(0.6) : tint.opacity(strength * 0.68), lineWidth: 0.8)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct DashboardFilterLayout: Layout {
     private func frames(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
         var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
@@ -1299,6 +1358,7 @@ struct DashboardDetailButtonStyle: ButtonStyle {
     var fillsWidth = false
     var tintedBackground = false
     var height: CGFloat? = nil
+    var tableGlassTint: Color? = nil
     private var prominentText: Color {
         guard let color = NSColor(tint).usingColorSpace(.sRGB) else { return .black }
         func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
@@ -1318,6 +1378,13 @@ struct DashboardDetailButtonStyle: ButtonStyle {
             .frame(height: height)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
             .foregroundStyle(color)
+            .background {
+                if let tableGlassTint {
+                    ElephantoBalancedGlass(tint: tableGlassTint, radius: 8, surface: .control)
+                } else {
+                    ElephantoBalancedGlass(tint: tint, radius: 8, surface: prominent ? .badge : .row, drawsOutline: false)
+                }
+            }
             .background(fill, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(prominent ? .clear : tint.opacity(0.16)))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : inactiveSecondary ? 1 : 0.45)
@@ -1364,6 +1431,7 @@ struct DashboardCreateButtonStyle: ButtonStyle {
         configuration.label
             .padding(.horizontal, 14).padding(.vertical, 12)
             .frame(maxWidth: .infinity, minHeight: 60)
+            .background(ElephantoBalancedGlass(tint: tint, radius: 12, surface: .control))
             .background(LinearGradient(colors: [
                 tint.opacity(hovered ? 0.15 : colorScheme == .dark ? 0.11 : 0.055),
                 tint.opacity(colorScheme == .dark ? 0.035 : 0.015)
@@ -1512,6 +1580,7 @@ extension RemindersContentView {
                     .foregroundStyle(.white)
                     .elephantoIconHoverFeedback().elephantoIconEntrance()
                     .frame(width: 38, height: 38)
+                    .background(ElephantoBalancedGlass(tint: dashboardCreationTint, radius: 10, surface: .icon))
                     .background(LinearGradient(colors: [dashboardCreationTint,
                         Color(red: 0.52, green: 0.36, blue: 0.91)], startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 10))
@@ -1525,7 +1594,9 @@ extension RemindersContentView {
                 Spacer(minLength: 12)
                 Image(systemName: "arrow.right")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: 28, height: 28).background(dashboardCreationTint, in: Circle())
+                    .frame(width: 28, height: 28)
+                    .background(ElephantoBalancedGlass(tint: dashboardCreationTint, radius: 14, surface: .icon))
+                    .background(dashboardCreationTint, in: Circle())
                     .elephantoIconHoverFeedback().accessibilityHidden(true)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
@@ -1558,7 +1629,9 @@ extension RemindersContentView {
 
     private func dashboardFilterButton(title: String, count: Int, matchingPlans: Int, phase: DashboardPhase?) -> some View {
         let selected = dashboardFilter == phase
-        let quiet = count == 0 && !selected
+        let tint = phase?.color ?? (liquidGlass == .normal ? blue : accentTheme.fill(for: colorScheme))
+        let selectedText: Color = colorScheme == .light ? .black : dashboardAccent
+        let normalText: Color = colorScheme == .light ? .black : dashboardPrimaryText
         return KeyboardButton {
             playControlSound()
             dashboardExpansion = nil
@@ -1569,20 +1642,24 @@ extension RemindersContentView {
             HStack(spacing: 5) {
                 Image(systemName: phase?.icon ?? "square.grid.2x2.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ElephantoReadableTint(phase?.symbolColor ?? blue))
+                    .foregroundStyle(ElephantoReadableTint(phase?.symbolColor ?? dashboardAccent))
                     .frame(width: 15).accessibilityHidden(true)
                     .background(NativeLayoutMarker("dashboard-filter-icon-" + title))
                 Text(phase == .attention ? "Issues" : title).font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ElephantoReadableTint(dashboardFilter == phase ? dashboardAccent : dashboardPrimaryText))
+                    .foregroundStyle(ElephantoReadableTint(selected ? selectedText : normalText))
                     .background(NativeLayoutMarker("dashboard-filter-title-" + title))
                 Text(String(count)).font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ElephantoReadableTint(dashboardFilter == phase ? dashboardAccent : dashboardSecondaryText))
+                    .foregroundStyle(ElephantoReadableTint(selected ? selectedText : dashboardSecondaryText))
                     .background(NativeLayoutMarker("dashboard-filter-count-" + title))
                     .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background((phase?.color ?? blue).opacity(quiet ? 0.055 : 0.14), in: Capsule())
+                    .background {
+                        DashboardFilterGlass(tint: tint, accent: dashboardAccent, selected: selected,
+                                             populated: count > 0, badge: true)
+                    }
             }.fixedSize().padding(.horizontal, 8).padding(.vertical, 7)
-                .background((phase?.color ?? blue).opacity(selected ? 0.20 : quiet ? 0.025 : 0.10), in: Capsule())
-                .overlay(Capsule().strokeBorder(dashboardFilter == phase ? dashboardAccent.opacity(0.65) : .clear, lineWidth: 1))
+                .background {
+                    DashboardFilterGlass(tint: tint, accent: dashboardAccent, selected: selected, populated: count > 0)
+                }
                 .clipShape(Capsule())
         }.buttonStyle(.plain).elephantoKeyboardFocusable()
             .elephantoClickableShape(cornerRadius: .infinity)
@@ -1660,6 +1737,7 @@ extension RemindersContentView {
                 }
             }.padding(.horizontal, DashboardTableMetrics.horizontalInset).padding(.vertical, 6)
                 .fixedSize(horizontal: false, vertical: true)
+                .background(ElephantoBalancedGlass(tint: accentTheme.fill(for: colorScheme), radius: 12, surface: .header))
                 .background(LinearGradient(colors: colorScheme == .dark
                     ? [Color(red: 0.12, green: 0.20, blue: 0.28), Color(red: 0.10, green: 0.16, blue: 0.23)]
                     : [Color(red: 0.985, green: 0.98, blue: 0.965), Color(red: 0.95, green: 0.947, blue: 0.927)],
@@ -1689,6 +1767,8 @@ extension RemindersContentView {
                         actions: dashboardSwipeActions(input), enabled: selection == .dashboard && !showingSyncHistory,
                         surface: dashboardCardSurface, cornerRadius: 0, allowsFullSwipe: false) {
                         dashboardRow(input, width: width)
+                            .background(ElephantoBalancedGlass(tint: attention ? .orange : accentTheme.fill(for: colorScheme),
+                                                            radius: 12, surface: .row))
                     }
                     .contextMenu {
                         Button("Modify Elephanto") { dashboardModifyFromSwipe(input) }.disabled(controller.isWorking)
@@ -1758,6 +1838,7 @@ extension RemindersContentView {
                     }
                     .foregroundStyle(dashboardAccent).frame(maxWidth: .infinity).padding(.vertical, 9)
                     .contentShape(RoundedRectangle(cornerRadius: 10))
+                    .background(ElephantoBalancedGlass(tint: accentTheme.fill(for: colorScheme), radius: 10, surface: .control))
                     .background {
                         RoundedRectangle(cornerRadius: 10).fill(dashboardCardSurface)
                             .overlay(RoundedRectangle(cornerRadius: 10)
@@ -1894,6 +1975,7 @@ extension RemindersContentView {
             }
         }
         .padding(22).frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+        .elephantoBalancedGlass(tint: tint, radius: 14, surface: .band)
         .background(LinearGradient(colors: [tint.opacity(colorScheme == .dark ? 0.09 : 0.045),
                                             tint.opacity(colorScheme == .dark ? 0.035 : 0.015)],
                                    startPoint: .leading, endPoint: .trailing),
@@ -1991,6 +2073,7 @@ extension RemindersContentView {
                     .font(.system(size: 16)).foregroundStyle(ElephantoReadableTint(tint))
                     .frame(width: 32, height: 36)
                     .background(NativeLayoutMarker("dashboard-folder-icon-" + input.request.schedule.id))
+                    .background(ElephantoBalancedGlass(tint: tint, radius: 8, surface: .icon))
                     .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(dashboardName(input)).font(.system(size: 12, weight: .semibold)).lineLimit(2)
@@ -2104,7 +2187,7 @@ extension RemindersContentView {
                     if shown.dashboardFailure != nil || access != nil {
                         KeyboardButton { dashboardShowIssue(input, target: state.target) } label: {
                             dashboardDestinationStatus(shown, phase: phase, detailOverride: access?.title).contentShape(Rectangle())
-                        }.buttonStyle(.plain).elephantoKeyboardFocusable()
+                        }.elephantoPlainGlassButton(radius: 8).elephantoKeyboardFocusable()
                             .keyboardControlLabel("Review " + ElephantoDestinationLabel.title(index: index) + " error for " + dashboardName(input))
                             .quickHelp("Review this destination's issue without closing the plan.")
                     } else {
@@ -2153,6 +2236,7 @@ extension RemindersContentView {
                             Text(index == 0 ? "PRIMARY" : "SECONDARY").font(.system(size: 8, weight: .semibold)).fixedSize()
                                 .foregroundStyle(ElephantoReadableTint(index == 0 ? primaryRoleColor : teal))
                                 .padding(.horizontal, 5).padding(.vertical, 3)
+                                .background(ElephantoBalancedGlass(tint: index == 0 ? primaryRoleColor : teal, radius: 4, surface: .badge))
                                 .background((index == 0 ? primaryRoleColor : teal).opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
                             Text(URL(fileURLWithPath: state.target).lastPathComponent)
                                 .font(.system(size: 11.5)).foregroundStyle(dashboardSecondaryText).lineLimit(1).truncationMode(.middle)
@@ -2228,7 +2312,8 @@ extension RemindersContentView {
                     Text(expanded ? "Hide" : "View")
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
-            }.buttonStyle(DashboardDetailButtonStyle(tint: dashboardPrimaryText, fillsWidth: true, height: 28))
+            }.buttonStyle(DashboardDetailButtonStyle(tint: dashboardPrimaryText, fillsWidth: true, height: 28,
+                                                     tableGlassTint: accentTheme.fill(for: colorScheme)))
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel((expanded ? "Hide" : "Show") + " calendar for " + dashboardName(input))
                 .quickHelp((expanded ? "Hide" : "Show") + " calendar for " + dashboardName(input))
@@ -2303,6 +2388,7 @@ extension RemindersContentView {
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(NativeLayoutMarker("dashboard-expanded"))
+            .elephantoBalancedGlass(surface: .badge)
             .background { Rectangle().fill(dashboardDetailSurface) }
             .accessibilityElement(children: .contain)
     }

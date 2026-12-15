@@ -126,9 +126,13 @@ struct ElephantoMotion: DynamicProperty {
     @Environment(\.isEnabled) private var controlsEnabled
     @Environment(\.elephantoMotionOverride) private var override
 
+    // The launch context is fixed. Accessibility, scene and per-view
+    // overrides are still evaluated for each interaction.
+    private static let defaultEnabled = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+
     var enabled: Bool {
         controlsEnabled && !reduceMotion && !furtherReduceMotion && scenePhase == .active &&
-            (override ?? (ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil))
+            (override ?? Self.defaultEnabled)
     }
     var feedback: Animation? { enabled ? .easeOut(duration: 0.16) : nil }
 }
@@ -319,6 +323,7 @@ struct ElephantoPickerChoiceRow<Content: View>: View {
         }
         .padding(.horizontal, 10)
         .frame(minHeight: minimumHeight)
+        .elephantoBalancedGlass(tint: selectionFill, radius: 9, surface: .badge)
         .background(selected ? selectionFill.opacity(0.13) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 9))
         .overlay {
@@ -549,7 +554,31 @@ protocol KeyboardInteractionBoundary: AnyObject {
     var keyboardInteractionEnabled: Bool { get }
 }
 
-struct NativeLayoutMarker: NSViewRepresentable {
+/// Native marker views are diagnostic only. Keep the same transparent,
+/// noninteractive layout surface on normal launches without mounting an
+/// AppKit view for every row, badge and heading.
+struct NativeLayoutMarker: View {
+    private static let recordsLayout: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        if let value = environment["ELEPHANTO_LAYOUT_MARKERS"] { return value == "1" }
+        return environment["XCTestConfigurationFilePath"] != nil
+            || environment["ELEPHANTO_BACKGROUND_QA"] == "1"
+            || environment["ELEPHANTO_UI_TEST_HOME"] != nil
+    }()
+
+    let identifier: String
+    init(_ identifier: String) { self.identifier = identifier }
+
+    var body: some View {
+        if Self.recordsLayout {
+            NativeLayoutAnchor(identifier)
+        } else {
+            Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
+private struct NativeLayoutAnchor: NSViewRepresentable {
     let identifier: String
 
     init(_ identifier: String) { self.identifier = identifier }
@@ -646,6 +675,47 @@ extension View {
 }
 
 // Shared panel fill and border for the shipping interface.
+
+/// Only decorative reflections vary. The underlying colors and hit targets
+/// belong to their controls, including when a reflection is suppressed.
+enum ElephantoLiquidGlass: String, CaseIterable, Identifiable, Sendable {
+    case normal = "Normal"
+    case soft = "Soft"
+    case balanced = "Balanced"
+
+    static let preferenceKey = "elephantoLiquidGlass"
+    static let defaultChoice: Self = .soft
+    static func resolved(_ value: String) -> Self { Self(rawValue: value) ?? defaultChoice }
+    var id: String { rawValue }
+    var intensity: Double {
+        switch self {
+        case .normal: return 0
+        case .soft: return 0.5
+        case .balanced: return 1
+        }
+    }
+
+    // Light controls pick up a diffuse reflection in their own color. Keep
+    // the lower edge free of a second shadow or a high-contrast bright rim.
+    var lightTint: Double {
+        switch self {
+        case .normal: 0
+        case .soft: 0.032
+        case .balanced: 0.115
+        }
+    }
+}
+
+private struct ElephantoLiquidGlassKey: EnvironmentKey {
+    static let defaultValue = ElephantoLiquidGlass.defaultChoice
+}
+
+extension EnvironmentValues {
+    var elephantoLiquidGlass: ElephantoLiquidGlass {
+        get { self[ElephantoLiquidGlassKey.self] }
+        set { self[ElephantoLiquidGlassKey.self] = newValue }
+    }
+}
 
 /// The app accent is a preference, not a destination or health-state color.
 enum ElephantoAccentTheme: String, CaseIterable, Identifiable {
@@ -745,6 +815,7 @@ struct ElephantoAccentProminentButtonStyle: ButtonStyle {
             .frame(minWidth: minimumWidth, minHeight: 24)
             .background {
                 shape.fill(colors.fill)
+                    .overlay(ElephantoBalancedGlass(tint: colors.fill, radius: 6, surface: .badge, drawsOutline: false))
                     .brightness(enabled && configuration.isPressed ? -0.08 : 0)
                     .overlay {
                         if enabled && theme == .lime && scheme == .light {
@@ -807,6 +878,22 @@ struct ElephantoReadableTint: ShapeStyle {
     }
 }
 
+/// Lift blue glyphs over dark tinted backgrounds. The supplied tint still owns
+/// the surrounding surface, semantic roles and disabled control appearance.
+struct ElephantoBlueIconInk: ShapeStyle {
+    var tint: Color = .accentColor
+    var customBlue = false
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        guard environment.colorScheme == .dark, environment.isEnabled else { return tint }
+        // A fixed blue symbol stays blue when the user selects Lime.
+        let fixedBlue = tint == .blue || tint == ElephantoDestinationColor.primary
+        let themedBlue = environment.elephantoAccentTheme == .blue && (customBlue || tint == .accentColor)
+        guard fixedBlue || themedBlue else { return tint }
+        return ElephantoAccentTheme.blue.foreground(for: .dark)
+    }
+}
+
 /// Action text uses the same readable dark appearance as native controls.
 /// Keep the supplied accent for light appearance and for the surrounding surface.
 struct ElephantoActionText: ShapeStyle {
@@ -845,6 +932,7 @@ struct ElephantoUtilityActionAppearance: ViewModifier {
             .foregroundStyle(ink.opacity(enabled ? 1 : 0.4))
             .padding(.horizontal, 8).padding(.vertical, 5)
             .frame(height: controlHeight)
+            .elephantoBalancedGlass(tint: surface, radius: 7)
             .background(themed && enabled && !pressed ? accentTheme.subtleSurface(for: scheme)
                 : surface.opacity(enabled && pressed ? 0.18 : enabled ? (scheme == .dark ? 0.13 : 0.07) : 0.035),
                 in: RoundedRectangle(cornerRadius: 7))
@@ -978,6 +1066,7 @@ struct ElephantoDialogActionStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(usesPalette ? colors.fill
                           : (scheme == .dark ? Color(white: 0.16) : Color.white))
+                    .overlay(ElephantoBalancedGlass(tint: colors.fill, radius: 6, surface: .badge, drawsOutline: false))
                     .padding(.vertical, 2)
             }
             .overlay {
@@ -1020,6 +1109,7 @@ struct ElephantoDestinationActionButtonStyle: ButtonStyle {
             .foregroundStyle(tint.opacity(enabled ? 1 : 0.4))
             .frame(width: iconOnly ? Self.iconWidth : Self.width,
                    height: Self.height)
+            .elephantoBalancedGlass(tint: tint, radius: 7)
             .background((scheme == .dark ? Color(red: 0.10, green: 0.18, blue: 0.30) : Color.blue.opacity(0.035)),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .overlay {
@@ -1049,6 +1139,7 @@ struct DashboardPlanActionStyle: ButtonStyle {
             .foregroundStyle(enabled ? (scheme == .dark ? Color.white : accent) : Color.secondary)
             .frame(maxWidth: .infinity, minHeight: 32)
             .padding(.horizontal, 10)
+            .elephantoBalancedGlass(tint: accent, radius: 9)
             .background(accent.opacity(enabled
                 ? (configuration.isPressed ? 0.18 : (scheme == .dark ? 0.16 : 0.07)) : 0.035),
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -1169,7 +1260,7 @@ private struct ClickableHandPointer: ViewModifier {
             switch phase {
             case .active: NSCursor.pointingHand.set()
             case .ended:
-                if NSCursor.current === NSCursor.pointingHand { NSCursor.arrow.set() }
+                ElephantoPointerHoverRegistration.releaseHandAfterHover()
             }
         }
     }
@@ -1193,7 +1284,7 @@ private struct KeyboardMetadataLabel: ViewModifier {
                 switch phase {
                 case .active: view.pointerCursor?.set()
                 case .ended:
-                    if NSCursor.current === NSCursor.pointingHand { NSCursor.arrow.set() }
+                    ElephantoPointerHoverRegistration.releaseHandAfterHover()
                 }
             }
     }
@@ -1225,7 +1316,12 @@ private struct KeyboardMenuDismissKey: EnvironmentKey { static let defaultValue:
 private struct EditorPointerFillKey: EnvironmentKey { static let defaultValue = true }
 private struct KeyboardLabelKey: EnvironmentKey { static let defaultValue: String? = nil }
 private struct KeyboardRegionKey: EnvironmentKey { static let defaultValue = "content" }
+private struct SidebarArrangingKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
+    var elephantoSidebarArranging: Bool {
+        get { self[SidebarArrangingKey.self] }
+        set { self[SidebarArrangingKey.self] = newValue }
+    }
     var editorPointerFill: Bool {
         get { self[EditorPointerFillKey.self] }
         set { self[EditorPointerFillKey.self] = newValue }
@@ -1278,6 +1374,7 @@ struct ElephantoMenuActionStyle: ButtonStyle {
             .foregroundStyle(configuration.role == .destructive ? ElephantoReadableTint(.red) : ElephantoReadableTint(.primary))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 6)
+            .elephantoBalancedGlass(radius: 6, surface: .badge)
             .background(Color.accentColor.opacity(hovered || configuration.isPressed ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle()).opacity(enabled ? 1 : 0.42)
             .onHover { hovered = $0 && enabled }
@@ -1297,7 +1394,7 @@ struct ElephantoCancellationButtonStyle: PrimitiveButtonStyle {
         } else if secondary {
             Button(configuration).buttonStyle(ElephantoSecondaryButtonStyle())
         } else {
-            Button(configuration).buttonStyle(.automatic)
+            Button(configuration).buttonStyle(.automatic).elephantoNativeControlGlass()
         }
     }
 
@@ -1336,7 +1433,7 @@ struct ElephantoSecondaryButtonStyle: PrimitiveButtonStyle {
         } else if scheme == .dark && neutralActions {
             Button(configuration).buttonStyle(ElephantoDarkSecondaryButtonStyle())
         } else {
-            Button(configuration).buttonStyle(.bordered)
+            Button(configuration).buttonStyle(.bordered).elephantoNativeControlGlass()
         }
     }
 }
@@ -1379,6 +1476,7 @@ struct ElephantoHeaderActionButtonStyle: ButtonStyle {
             .foregroundStyle(unavailable ? ElephantoSecondaryText.color(for: scheme) : ink)
             .padding(.horizontal, 10)
             .frame(height: 23)
+            .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 7, surface: .band)
             .background(unavailable ? ElephantoActionColors.disabledFill(for: scheme) : fill, in: shape)
             .overlay {
                 shape.strokeBorder(ElephantoCardBorder.color(for: scheme).opacity(0.8), lineWidth: 1)
@@ -1407,6 +1505,7 @@ private struct ElephantoDarkSecondaryButtonStyle: ButtonStyle {
                 ? Color(red: 1, green: 0.62, blue: 0.61)
                 : Color(red: 0.88, green: 0.91, blue: 0.96))
             .padding(.horizontal, 10).padding(.vertical, verticalInset)
+            .elephantoBalancedGlass(tint: destructive ? .red : .accentColor, radius: 7)
             .background(ElephantoDarkSecondarySurface(
                 destructive: destructive, pressed: configuration.isPressed))
             .opacity(enabled ? 1 : 0.42)
@@ -1501,6 +1600,7 @@ struct KeyboardButton<Label: View>: View {
     private var iconMotionEnabled: Bool { enabled && region != "sidebar" && motion.enabled }
     private func perform(keyboard: Bool = false) {
         guard enabled else { return }
+        if !keyboard, region == "sidebar" { ElephantoPointerHoverRegistration.restoreHandBeforeSelection() }
         ElephantoSoundPlayer.performControlActivation(automaticSound: soundOnActivation) {
             if motion.enabled { iconFeedbackTrigger &+= 1 }
             if keyboard { (keyboardAction ?? action)() } else { action() }
@@ -1539,7 +1639,9 @@ struct KeyboardButton<Label: View>: View {
         .environment(\.clickableSurfaceScope, surfaceScope)
         .onPreferenceChange(ClickableSurfacePreference.self) { surfaceRadius = $0[surfaceScope]?.radius; surfaceVerticalInset = $0[surfaceScope]?.verticalInset }
         .preference(key: OwnedClickablePreference.self, value: true)
-        .modifier(ClickableHandPointer(customFeedback: usesCustomPointerFeedback && !customFeedbackShowsHandCursor))
+        // The sidebar's native anchor owns its cursor. An outgoing SwiftUI
+        // hover handler must not set the arrow over an adjacent button.
+        .modifier(ClickableHandPointer(customFeedback: region == "sidebar" || (usesCustomPointerFeedback && !customFeedbackShowsHandCursor)))
         .overlay(KeyboardControlAnchor(cornerRadius: inheritedRadius ?? surfaceRadius ?? 7, verticalInset: inheritedVerticalInset ?? surfaceVerticalInset ?? 0, name: inheritedLabel ?? name, region: region, enabled: enabled, usesCustomPointerFeedback: usesCustomPointerFeedback, drawsPointerHighlight: drawsPointerHighlight,
                                       highlightAspectRatio: highlightAspectRatio, horizontalMove: horizontalMove == nil ? nil : performHorizontalMove,
                                       onFocus: { navigationFeedback(); customKeyboardFocus?() },
@@ -1605,7 +1707,7 @@ extension View {
         background(alignment: .leading) {
             GeometryReader { geometry in
                 // The anchor follows the trigger’s leading edge without enlarging its hit area.
-                NativeLayoutMarker("keyboard-menu-leading-popover-anchor")
+                NativeLayoutAnchor("keyboard-menu-leading-popover-anchor")
                     .frame(width: width, height: geometry.size.height)
                     .popover(isPresented: isPresented, arrowEdge: arrowEdge, content: content)
             }
@@ -1724,6 +1826,7 @@ struct KeyboardMenu<Content: View, Label: View>: View {
                 Button { open() } label: { feedbackLabel.foregroundStyle(accentTheme == .lime
                     ? accentTheme.foreground(for: colorScheme)
                     : colorScheme == .dark ? .white : Color.accentColor) }
+                    .elephantoNativeControlGlass()
             }
         }
             .onHover { inside in
@@ -1748,16 +1851,17 @@ struct KeyboardMenu<Content: View, Label: View>: View {
                     if fitsContent {
                         ViewThatFits(in: .vertical) {
                             menuBody.fixedSize(horizontal: false, vertical: true)
-                            ScrollView { menuBody }.frame(height: 320)
+                            ElephantoVerticalScrollView { menuBody }.frame(height: 320)
                         }
                         .frame(maxHeight: 320)
                         .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        ScrollView { menuBody }
+                        ElephantoVerticalScrollView { menuBody }
                     }
                 }
                 .frame(minWidth: popoverWidth ?? 200, idealWidth: popoverWidth ?? 280,
                        maxWidth: popoverWidth, maxHeight: 320)
+                .elephantoBalancedGlass(radius: 12, surface: .popover)
                 .background(surfaceColor ?? .clear)
                 .background(ElephantoPopupOwnerMarker(owner: popupOwner).frame(width: 0, height: 0))
                 .environment(\.elephantoKeyboardRegion, "content")
@@ -1812,7 +1916,7 @@ struct KeyboardMultiSelectMenu<Selection: Equatable, Content: View, Label: View>
             VStack(alignment: .leading, spacing: 12) {
                 ViewThatFits(in: .vertical) {
                     choiceRows.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { choiceRows }.frame(height: 300)
+                    ElephantoVerticalScrollView { choiceRows }.frame(height: 300)
                 }
                 .frame(maxHeight: 300)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1827,6 +1931,7 @@ struct KeyboardMultiSelectMenu<Selection: Equatable, Content: View, Label: View>
             }
             .padding(14)
             .frame(width: 280)
+            .elephantoBalancedGlass(radius: 12, surface: .popover)
             .environment(\.elephantoKeyboardRegion, "content")
             .environment(\.elephantoKeyboardLabel, nil)
             .environment(\.elephantoKeyboardMenuDismiss, nil)
@@ -1982,15 +2087,37 @@ final class ElephantoPointerHoverRegistration {
             }
         }
     }
+    // A departing page can end its last hover while a stationary pointer
+    // already belongs to the rail. Do not drop that hand during layout.
+    private static var sidebarOwnsHand: Bool {
+        active.allObjects.contains { ($0.view as? KeyboardOutlineView)?.ownsSidebarHand == true }
+    }
+    static func releaseHandAfterHover() {
+        if NSCursor.current === NSCursor.pointingHand, !sidebarOwnsHand { NSCursor.arrow.set() }
+    }
+    static func restoreHandBeforeSelection() {
+        if NSCursor.current === NSCursor.arrow, sidebarOwnsHand { NSCursor.pointingHand.set() }
+    }
     static func removeSurface(_ surface: ElephantoPointerHoverSurfaceView) {
         surfaces.remove(surface)
     }
     func entered() {
         Self.active.add(self)
         guard Self.monitor == nil else { return }
-        Self.monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]) { event in
+        Self.monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged,
+                                                                  .otherMouseDragged, .scrollWheel, .leftMouseDown, .leftMouseUp,
+                                                                  .rightMouseDown, .otherMouseDown]) { event in
             MainActor.assumeIsolated {
                 for registration in Self.active.allObjects {
+                    // The transparent rail anchor cannot receive mouseDown itself.
+                    // Observe ordinary presses without consuming the underlying button event.
+                    if event.type == .leftMouseDown || event.type == .leftMouseUp || event.type == .leftMouseDragged ||
+                        event.type == .rightMouseDown || event.type == .otherMouseDown {
+                        if let anchor = registration.view as? KeyboardOutlineView, anchor.restoresCursorOnHover {
+                            anchor.trackSidebarPress(event)
+                        }
+                        if event.type != .leftMouseDragged { continue }
+                    }
                     guard event.type != .scrollWheel || !registration.reconcilesBounds,
                           let view = registration.view, let window = view.window,
                           window === event.window, window.isVisible, !view.isHiddenOrHasHiddenAncestor,
@@ -2002,10 +2129,14 @@ final class ElephantoPointerHoverRegistration {
             }
             return event
         }
-        for name in [NSApplication.didResignActiveNotification, NSWindow.willCloseNotification] {
+        for name in [NSApplication.didResignActiveNotification, NSWindow.willCloseNotification,
+                     NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification] {
             Self.observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
                 MainActor.assumeIsolated {
                     for registration in Self.active.allObjects {
+                        if name == NSWindow.didResignKeyNotification || name == NSWindow.willBeginSheetNotification {
+                            guard (registration.view as? KeyboardOutlineView)?.restoresCursorOnHover == true else { continue }
+                        }
                         if name == NSApplication.didResignActiveNotification || registration.view?.window === (note.object as? NSWindow) {
                             registration.clear()
                         }
@@ -2079,9 +2210,17 @@ class KeyboardOutlineView: NSView {
     var pointerVerticalInset: CGFloat = 0 { didSet { needsDisplay = true } }
     var pointerHighlightRect: NSRect { bounds.insetBy(dx: 0, dy: min(max(0, pointerVerticalInset), bounds.height / 2)) }
     private var pointerArea: NSTrackingArea?
+    private var sidebarCursorCheckPending = false
+    private var sidebarIdleObserver: CFRunLoopObserver?
+    private var sidebarPressOrigin: NSPoint?
+    private final var finishSidebarSelection: (@MainActor () -> Void)?
+    deinit {
+        if let sidebarIdleObserver { CFRunLoopObserverInvalidate(sidebarIdleObserver) }
+    }
     private lazy var pointerRegistration = ElephantoPointerHoverRegistration(view: self) { [weak self] in self?.setPointerInside(false) }
     var pointerFeedbackIsAvailable: Bool { pointerFeedbackEnabled }
     var pointerCursor: NSCursor? { pointerFeedbackIsAvailable ? .pointingHand : nil }
+    var restoresCursorOnHover: Bool { false }
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
@@ -2095,36 +2234,185 @@ class KeyboardOutlineView: NSView {
         super.updateTrackingAreas()
         if let pointerArea { removeTrackingArea(pointerArea); self.pointerArea = nil }
         guard window != nil, pointerFeedbackEnabled, bounds.width > 1, bounds.height > 1 else { return }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
-            owner: self, userInfo: nil)
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInActiveApp]
+        let target = restoresCursorOnHover ? bounds.intersection(visibleRect) : .zero
+        if restoresCursorOnHover {
+            guard !target.isEmpty else { return }
+        } else { options.insert(.inVisibleRect) }
+        let area = NSTrackingArea(rect: target, options: options, owner: self, userInfo: nil)
         addTrackingArea(area); pointerArea = area
     }
     override func resetCursorRects() {
         super.resetCursorRects()
-        if let pointerCursor, !visibleRect.isEmpty { addCursorRect(visibleRect, cursor: pointerCursor) }
+        let target = restoresCursorOnHover ? visibleRect.intersection(bounds) : visibleRect
+        if let pointerCursor, !target.isEmpty { addCursorRect(target, cursor: pointerCursor) }
+        // A layout pass can rebuild the rectangles before the next idle turn.
+        if pointerInside, restoresCursorOnHover { restoreSidebarHandIfNeeded(onlyIfArrow: true) }
     }
     override func cursorUpdate(with event: NSEvent) {
         // Transparent overlays can lose cursor-rectangle precedence to the native
         // control below. Resolve the cursor in AppKit's dedicated update event.
+        if restoresCursorOnHover {
+            updatePointer(with: event)
+            return
+        }
         if let pointerCursor { pointerCursor.set() }
         else { super.cursorUpdate(with: event) }
     }
     override func mouseEntered(with event: NSEvent) {
-        pointerLocation = convert(event.locationInWindow, from: nil)
-        setPointerInside(pointerFeedbackIsAvailable && pointerRegistration.acceptsPointer(at: event.locationInWindow, owner: pointerHoverOwner))
+        updatePointer(with: event)
     }
     override func mouseMoved(with event: NSEvent) {
-        pointerLocation = convert(event.locationInWindow, from: nil)
-        setPointerInside(pointerFeedbackIsAvailable && pointerRegistration.acceptsPointer(at: event.locationInWindow, owner: pointerHoverOwner))
+        updatePointer(with: event)
         needsDisplay = true
     }
+    private func updatePointer(with event: NSEvent) {
+        pointerLocation = convert(event.locationInWindow, from: nil)
+        // Non-clipping SwiftUI hosts can report the whole rail as visibleRect.
+        // Reassert after cursor resets only inside the actual button.
+        if restoresCursorOnHover {
+            if NSEvent.pressedMouseButtons != 0 {
+                if sidebarPressOrigin != nil { restoreSidebarHandIfNeeded(onlyIfArrow: true) }
+                return
+            }
+            guard bounds.contains(pointerLocation), visibleRect.contains(pointerLocation),
+                  !isHiddenOrHasHiddenAncestor, let window, event.window === window,
+                  window.attachedSheet == nil else {
+                setPointerInside(false)
+                return
+            }
+        }
+        setPointerInside(pointerFeedbackIsAvailable && pointerRegistration.acceptsPointer(at: event.locationInWindow, owner: pointerHoverOwner))
+        if restoresCursorOnHover, pointerInside, let pointerCursor {
+            pointerCursor.set()
+            reconcileSidebarCursorAfterDispatch()
+        }
+    }
+    // During page replacement AppKit can repeatedly reset the window's cursor
+    // rectangles between drawing frames. Defer only for a real press on this
+    // icon. Return ownership on exit/drag, or after the first layout settles.
+    private func protectSidebarSelection() {
+        guard finishSidebarSelection == nil, NSEvent.pressedMouseButtons == 1,
+              let window, window.areCursorRectsEnabled, ownsSidebarHand,
+              NSCursor.current === NSCursor.pointingHand || NSCursor.current === NSCursor.arrow else { return }
+        var finished = false
+        let finish: @MainActor () -> Void = { [weak self, weak window] in
+            guard !finished else { return }
+            finished = true
+            self?.finishSidebarSelection = nil
+            window?.enableCursorRects()
+            self?.restoreSidebarHandIfNeeded(onlyIfArrow: true)
+        }
+        finishSidebarSelection = finish
+        window.disableCursorRects()
+        // A tracking loop can consume mouseUp. Keep the matching release alive
+        // even if the anchor is removed, without retaining the window or view.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(800)) { finish() }
+    }
+
+    fileprivate func trackSidebarPress(_ event: NSEvent) {
+        let wasPressed = sidebarPressOrigin != nil
+        sidebarPressOrigin = nil
+        guard pointerInside, event.window === window,
+              bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)) else {
+            finishSidebarSelection?()
+            return
+        }
+        if event.type == .leftMouseDown, !event.modifierFlags.contains(.control) {
+            sidebarPressOrigin = event.locationInWindow
+            protectSidebarSelection()
+        } else if event.type != .leftMouseUp || !wasPressed {
+            finishSidebarSelection?()
+            return // Cancel on the first drag, including a drag within the same icon.
+        }
+        // Help dismissal and page selection can invalidate cursor rectangles in
+        // either half of a click. Check again after AppKit dispatch, including tracking.
+        restoreSidebarHandIfNeeded(onlyIfArrow: true)
+        RunLoop.main.perform(inModes: [.default, .eventTracking]) { [weak self] in
+            MainActor.assumeIsolated { self?.restoreSidebarHandIfNeeded(onlyIfArrow: true) }
+        }
+    }
+
+    // Another hover exit or the immediate help panel can reset the hand later
+    // in this event. Coalesce moves and verify the live target before restoring.
+    private func reconcileSidebarCursorAfterDispatch() {
+        guard !sidebarCursorCheckPending else { return }
+        sidebarCursorCheckPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.sidebarCursorCheckPending = false
+            self.restoreSidebarHandIfNeeded()
+        }
+    }
+
+    // Layout or help presentation can reset the cursor several turns after
+    // mouse movement stops. Observe only a hovered rail target in default mode.
+    // This never wakes the loop, polls a timer, or runs during menu tracking.
+    private func observeSidebarCursor() {
+        guard sidebarIdleObserver == nil, restoresCursorOnHover, NSApp.isActive,
+              let window, window.isVisible, window.isKeyWindow else { return }
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
+                                                         true, CFIndex.max) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                self?.restoreSidebarHandIfNeeded(onlyIfArrow: true)
+            }
+        }
+        sidebarIdleObserver = observer
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .defaultMode)
+    }
+
+    private func restoreSidebarHandIfNeeded(onlyIfArrow: Bool = false) {
+        guard pointerInside, (!onlyIfArrow && NSEvent.pressedMouseButtons == 0) || NSCursor.current === NSCursor.arrow,
+              ownsSidebarHand, let pointerCursor else { return }
+        pointerCursor.set()
+    }
+    fileprivate var ownsSidebarHand: Bool {
+        guard pointerInside, restoresCursorOnHover else { return false }
+        guard pointerFeedbackIsAvailable, NSApp.isActive,
+              let window, window.isVisible, window.isKeyWindow,
+              !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil else {
+            setPointerInside(false)
+            return false
+        }
+        let screenPoint = NSEvent.mouseLocation
+        let point = window.convertPoint(fromScreen: screenPoint)
+        let buttons = NSEvent.pressedMouseButtons
+        if buttons != 0 {
+            // A native tracking loop can consume drag events before local monitors.
+            guard buttons == 1, let origin = sidebarPressOrigin,
+                  hypot(point.x - origin.x, point.y - origin.y) < 3 else { return false }
+        }
+        guard bounds.intersection(visibleRect).contains(convert(point, from: nil)),
+              pointerRegistration.acceptsPointer(at: point, owner: pointerHoverOwner),
+              NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0) == window.windowNumber else {
+            setPointerInside(false)
+            return false
+        }
+        return true
+    }
     override func mouseExited(with event: NSEvent) {
+        if event.window === window, ownsSidebarHand {
+            // Rebuilding a tracking area can synthesize an exit even after mouse-up.
+            if NSCursor.current === NSCursor.arrow { NSCursor.pointingHand.set() }
+            return
+        }
         setPointerInside(false)
     }
     private func setPointerInside(_ inside: Bool) {
         guard pointerInside != inside else { return }
         pointerInside = inside
-        if inside { pointerRegistration.entered() } else { pointerRegistration.exited() }
+        if inside {
+            pointerRegistration.entered()
+            if restoresCursorOnHover { observeSidebarCursor() }
+        } else {
+            sidebarPressOrigin = nil
+            finishSidebarSelection?()
+            if let sidebarIdleObserver {
+                CFRunLoopObserverInvalidate(sidebarIdleObserver)
+                self.sidebarIdleObserver = nil
+            }
+            pointerRegistration.exited()
+        }
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -2242,7 +2530,7 @@ struct KeyboardControlAnchor: NSViewRepresentable {
         view.pointerVerticalInset = verticalInset
         view.role = role; view.name = name; view.region = region; view.enabled = enabled; view.action = action; view.onFocus = onFocus; view.horizontalMove = horizontalMove
         view.identifier = NSUserInterfaceItemIdentifier("elephanto-clickable-" + name)
-        view.pointerFeedbackEnabled = enabled && !usesCustomPointerFeedback
+        view.pointerFeedbackEnabled = enabled && !usesCustomPointerFeedback && !context.environment.elephantoSidebarArranging
         view.drawsPointerHighlight = drawsPointerHighlight
         view.highlightAspectRatio = highlightAspectRatio
         view.drawsKeyboardFocus = !usesCustomPointerFeedback
@@ -2263,6 +2551,7 @@ struct KeyboardControlAnchor: NSViewRepresentable {
         var role = "AXButton"
         var region = "content"
         var enabled = true
+        override var restoresCursorOnHover: Bool { region == "sidebar" && enabled }
         var preservesDistinctFocus = false
         var action: () -> Void = {}
         var onFocus: (() -> Void)?
@@ -3041,6 +3330,96 @@ enum ElephantoSectionBorder {
     }
 }
 
+/// Paint the reflection between an opaque base and its content so labels, keyboard
+/// focus, swipe actions and previews keep their original rendering and hit areas.
+struct ElephantoBalancedGlass: View {
+    enum Surface { case header, band, row, control, icon, badge, native, panel, popover }
+    let tint: Color
+    let radius: CGFloat
+    let surface: Surface
+    var drawsOutline = true
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.elephantoLiquidGlass) private var glass
+
+    private var strength: Double {
+        switch surface {
+        case .header, .band, .control, .icon, .native: 0.68 * glass.intensity
+        case .row, .panel: 0.42 * glass.intensity
+        case .badge, .popover: 0.30 * glass.intensity
+        }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        let dark = scheme == .dark
+        ZStack {
+            if contrast == .increased {
+                if surface != .band && drawsOutline {
+                    shape.strokeBorder(Color.primary.opacity(0.6), lineWidth: 1)
+                }
+            } else if enabled && !reduceTransparency && glass != .normal && surface == .native {
+                // Keep native text, focus and the center of the bezel clear.
+                shape.inset(by: 1).fill(LinearGradient(stops: [
+                    .init(color: .white.opacity(strength * (dark ? 0.34 : 0.72)), location: 0),
+                    .init(color: .clear, location: dark ? 0.14 : 0.24),
+                    .init(color: .clear, location: dark ? 0.86 : 0.76),
+                    .init(color: tint.opacity(dark ? strength * 0.18 : glass.lightTint * 0.55), location: 1)
+                ], startPoint: .top, endPoint: .bottom))
+            } else if enabled && !reduceTransparency && glass != .normal
+                        && (dark || (surface != .panel && surface != .popover)) {
+                if dark {
+                    shape.fill(LinearGradient(stops: [
+                        .init(color: .white.opacity(strength * 0.22), location: 0),
+                        .init(color: .clear, location: 0.39),
+                        .init(color: tint.opacity(strength * 0.14), location: 0.86),
+                        .init(color: .white.opacity(strength * 0.06), location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
+                } else {
+                    // One continuous highlight per surface. Headers sit behind
+                    // controls, so give them a lighter wash than a button.
+                    let depth = glass.lightTint * (surface == .band ? 0.40 : surface == .badge ? 0.60 : 1)
+                    shape.fill(LinearGradient(stops: [
+                        .init(color: .white.opacity(strength * 0.78), location: 0),
+                        .init(color: tint.opacity(depth * 0.24), location: 0.44),
+                        .init(color: tint.opacity(depth), location: 1)
+                    ], startPoint: UnitPoint(x: 0.47, y: 0), endPoint: UnitPoint(x: 0.53, y: 1)))
+                }
+                // Overview header bands already have a card outline and a separate divider.
+                if drawsOutline && surface != .badge && surface != .icon && surface != .band {
+                    shape.inset(by: 0.8).strokeBorder(LinearGradient(colors: [
+                        .white.opacity(dark ? 0.48 : 1), .white.opacity(0.06),
+                        tint.opacity(0.24), .white.opacity(dark ? 0.26 : 0.92)
+                    ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                        .opacity(strength)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// Keep plain actions at their intrinsic size. Apply before a spacer or
+    /// frame that reserves empty space outside the actual button.
+    func elephantoPlainGlassButton(radius: CGFloat = 6) -> some View {
+        buttonStyle(.plain).elephantoBalancedGlass(radius: radius, surface: .control)
+    }
+
+    func elephantoNativeControlGlass(radius: CGFloat = 6) -> some View {
+        overlay(ElephantoBalancedGlass(tint: .accentColor, radius: radius, surface: .native, drawsOutline: false))
+    }
+
+    /// Shared surfaces already have borders. A second rim can detach at rounded ends.
+    func elephantoBalancedGlass(tint: Color = .accentColor, radius: CGFloat = 0,
+                                surface: ElephantoBalancedGlass.Surface = .row) -> some View {
+        background(ElephantoBalancedGlass(tint: tint, radius: radius, surface: surface, drawsOutline: false))
+    }
+}
+
 /// Decorative header band; the owning panel supplies its rounded clipping.
 private struct ElephantoSectionHeaderSurface: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -3060,9 +3439,10 @@ private struct ElephantoSectionHeaderSurface: View {
 
 extension View {
     /// Paint only: inset headers may extend the band to their panel's edges.
-    func elephantoSectionHeaderBackground(insets: EdgeInsets = EdgeInsets()) -> some View {
+    func elephantoSectionHeaderBackground(insets: EdgeInsets = EdgeInsets(), tint: Color = .accentColor) -> some View {
         background {
             ElephantoSectionHeaderSurface()
+                .overlay(ElephantoBalancedGlass(tint: tint, radius: 0, surface: .band))
                 .padding(EdgeInsets(top: -insets.top, leading: -insets.leading,
                                    bottom: -insets.bottom, trailing: -insets.trailing))
         }
@@ -3165,6 +3545,7 @@ extension View {
     /// Active interface card style: adaptive fill, one-pixel separator, rounded corners.
     func remindersPanel(fill: Color, border: Color) -> some View {
         clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .elephantoBalancedGlass(radius: 14, surface: .panel)
             .background {
                 RemindersPanelSurface(fill: fill)
             }
@@ -3180,6 +3561,10 @@ extension View {
     func quickHelp(_ text: String, delay: TimeInterval = QuickHelpTrackingNSView.presentationDelay,
                    style: QuickHelpVisualStyle = .standard, followsPointer: Bool = false) -> some View {
         modifier(QuickHelpModifier(text: text, delay: delay, style: style, followsPointer: followsPointer))
+    }
+
+    func measuredBarHelp(_ text: String, segment: MeasuredBarCallout, active: Bool) -> some View {
+        modifier(MeasuredBarHelpModifier(text: text, segment: segment, active: active))
     }
 
     /// Share the compact action layout across SwiftUI alerts and confirmations.
@@ -3225,12 +3610,15 @@ struct ElephantoInlineAlertSurface: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius)
-        if scheme == .light {
-            shape.fill(Color.white)
-        } else {
-            shape.fill(.regularMaterial)
-                .background(Color(red: 24 / 255, green: 27 / 255, blue: 33 / 255).opacity(0.85), in: shape)
+        Group {
+            if scheme == .light {
+                shape.fill(Color.white)
+            } else {
+                shape.fill(.regularMaterial)
+                    .background(Color(red: 24 / 255, green: 27 / 255, blue: 33 / 255).opacity(0.85), in: shape)
+            }
         }
+        .overlay(ElephantoBalancedGlass(tint: .accentColor, radius: cornerRadius, surface: .popover, drawsOutline: false))
     }
 }
 
@@ -3277,6 +3665,71 @@ enum QuickHelpVisualStyle: Equatable {
     case standard
     case sidebar(RemindersSidebarItem)
     case sidebarNeutral
+}
+
+/// The same header, detail row and arrow as Data copied, anchored above a
+/// horizontal segment. The tip follows the segment center, never the pointer.
+struct MeasuredBarCallout: View, Equatable {
+    let label: String
+    let size: String
+    let share: String
+    let color: Color
+    var segmentFrame: CGRect? = nil
+    var pointer: CGFloat = 115
+    var dark = false
+
+    /// Only split shares emitted by StorageWorkspaceShare. Keep one text run
+    /// for the value and qualifier, and one for the adjacent percent sign.
+    static func darkPercentage(_ share: String) -> AttributedString? {
+        guard share.hasSuffix("%") else { return nil }
+        let number = String(share.dropLast())
+        if number != "<1" {
+            guard let value = Int(number), (0...100).contains(value), String(value) == number else { return nil }
+        }
+        var result = AttributedString(number)
+        result.foregroundColor = Color.white
+        var suffix = AttributedString("%")
+        suffix.foregroundColor = Color(red: 0.35, green: 0.90, blue: 1)
+        result.append(suffix)
+        return result
+    }
+
+    var body: some View {
+        let panel = dark ? Color(red: 0.065, green: 0.08, blue: 0.12) : .white
+        let secondary = dark ? Color(white: 0.69) : ElephantoSecondaryText.color(for: .light)
+        let edge = dark ? Color.clear : secondary.opacity(0.18)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if dark, let percentage = Self.darkPercentage(share) {
+                    Text(percentage).font(.system(size: 11, weight: .semibold))
+                        .accessibilityLabel(Text(share))
+                } else {
+                    Text(share).font(.system(size: 11)).foregroundStyle(secondary)
+                }
+                Spacer(minLength: 0)
+                Text(size).font(.system(size: 12, weight: .semibold))
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(dark ? Color.white.opacity(0.035) : secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+            HStack(spacing: 7) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(label).font(.system(size: 11.5, weight: .medium)).lineLimit(2).truncationMode(.middle)
+            }
+        }
+        .foregroundStyle(dark ? Color.white : Color.primary)
+        .padding(12).frame(width: 230)
+        .background(panel, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(edge))
+        .overlay(alignment: .bottomLeading) {
+            CopiedDataCalloutPointer().fill(panel)
+                .overlay { CopiedDataCalloutPointer(closesPath: false).stroke(edge, lineWidth: 1) }
+                .rotationEffect(.degrees(180)).frame(width: 14, height: 8)
+                .offset(x: pointer - 7, y: 8)
+        }
+        .padding(.bottom, 8)
+        .fixedSize(horizontal: true, vertical: true)
+        .environment(\.colorScheme, dark ? .dark : .light)
+    }
 }
 
 /// Position tips without covering the pointer, including displays with negative coordinates.
@@ -3326,6 +3779,112 @@ extension EnvironmentValues {
     }
 }
 
+/// Expand paint behind the clipped strip. The original buttons, labels,
+/// keyboard outlines and help anchors retain their exact measured widths.
+struct MeasuredBarZoomKey: PreferenceKey {
+    struct Source {
+        let anchor: Anchor<CGRect>
+        let localFrame: CGRect?
+        let color: Color
+    }
+    static var defaultValue: Source? { nil }
+    static func reduce(value: inout Source?, nextValue: () -> Source?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+struct MeasuredBarZoomModifier: ViewModifier {
+    private var motion = ElephantoMotion()
+    static let nativeHighlightOpacity: CGFloat = 0.16
+    static let segmentBrightness = 0.08
+
+    static func expanded(_ frame: CGRect, width: CGFloat) -> CGRect {
+        // Width encodes the measured share. Lift from the same baseline as
+        // Data copied without painting over a separator or another target.
+        let left = max(0, frame.minX)
+        let right = min(width, frame.maxX)
+        let height = frame.height * 1.12
+        return CGRect(x: left, y: frame.maxY - height, width: max(0, right - left), height: height)
+    }
+
+    private struct Lift: View {
+        let frame: CGRect
+        let width: CGFloat
+        let color: Color
+        let native: Bool
+        let feedback: Animation?
+        @State private var raised = false
+
+        var body: some View {
+            let paint = raised ? MeasuredBarZoomModifier.expanded(frame, width: width) : frame
+            let shape = RoundedRectangle(cornerRadius: 3)
+            shape.fill(color)
+                .overlay {
+                    if native { shape.fill(Color.white.opacity(MeasuredBarZoomModifier.nativeHighlightOpacity)) }
+                }
+                .brightness(native ? 0 : MeasuredBarZoomModifier.segmentBrightness)
+                .frame(width: paint.width, height: paint.height)
+                .offset(x: paint.minX)
+                .frame(width: width, height: paint.height, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .offset(y: paint.minY)
+                .onAppear { withAnimation(feedback) { raised = true } }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content.backgroundPreferenceValue(MeasuredBarZoomKey.self) { source in
+            if motion.enabled, let source {
+                GeometryReader { proxy in
+                    let anchor = proxy[source.anchor]
+                    let frame = source.localFrame?.offsetBy(dx: anchor.minX, dy: anchor.minY) ?? anchor
+                    if !frame.isEmpty {
+                        Lift(frame: frame, width: proxy.size.width, color: source.color,
+                             native: source.localFrame != nil, feedback: motion.feedback)
+                            .id(frame.minX)
+                    }
+                }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+private struct MeasuredBarHelpModifier: ViewModifier {
+    @Environment(\.elephantoQuickHelpEnabled) private var helpEnabled
+    @Environment(\.isEnabled) private var enabled
+    private var motion = ElephantoMotion()
+    let text: String
+    let segment: MeasuredBarCallout
+    let active: Bool
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let available = helpEnabled && active && enabled
+        let highlighted = available && isHovered
+        return content
+            .brightness(highlighted ? MeasuredBarZoomModifier.segmentBrightness : 0)
+            .anchorPreference(key: MeasuredBarZoomKey.self, value: .bounds) { anchor in
+                highlighted ? .init(anchor: anchor, localFrame: nil, color: segment.color) : nil
+            }
+            .animation(motion.feedback, value: highlighted)
+            .background {
+                if available && !text.isEmpty {
+                    QuickHelpTrackingView(text: text, delay: 0, style: .standard,
+                                          isHovered: isHovered, followsPointer: false, segment: segment)
+                }
+            }
+            .onHover { inside in
+                if available && inside && !isHovered { StorageMapDialSound.play() }
+                isHovered = available && inside
+            }
+            .onChange(of: available) { enabled in
+                if !enabled { isHovered = false }
+            }
+            .accessibilityHint(Text(text))
+    }
+}
+
 private struct QuickHelpModifier: ViewModifier {
     @Environment(\.elephantoQuickHelpEnabled) private var helpEnabled
     let text: String
@@ -3356,12 +3915,14 @@ private struct QuickHelpTrackingView: NSViewRepresentable {
     let style: QuickHelpVisualStyle
     let isHovered: Bool
     let followsPointer: Bool
+    var segment: MeasuredBarCallout? = nil
 
     func makeNSView(context: Context) -> QuickHelpTrackingNSView {
         QuickHelpTrackingNSView(text: text, delay: delay, style: style, followsPointer: followsPointer)
     }
 
     func updateNSView(_ nsView: QuickHelpTrackingNSView, context: Context) {
+        nsView.segment = segment
         nsView.helpText = text
         nsView.delay = delay
         nsView.style = style
@@ -3385,6 +3946,13 @@ private struct QuickHelpTrackingView: NSViewRepresentable {
 
 final class QuickHelpTrackingNSView: NSView {
     static let presentationDelay: TimeInterval = 0.80
+    var segment: MeasuredBarCallout? {
+        didSet { if oldValue != segment { restartHoveredHelp() } }
+    }
+    var segmentOnScreen: NSRect? {
+        guard let segment, let window else { return nil }
+        return window.convertToScreen(convert(segment.segmentFrame ?? bounds, to: nil))
+    }
 
     var delay: TimeInterval {
         didSet { if delay != oldValue { restartHoveredHelp() } }
@@ -3441,18 +4009,19 @@ final class QuickHelpTrackingNSView: NSView {
     }
 
     override func updateTrackingAreas() {
+        super.updateTrackingAreas()
         if let hoverArea {
             removeTrackingArea(hoverArea)
+            self.hoverArea = nil
         }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .mouseMoved, .activeAlways]
+        let target = followsPointer ? bounds.intersection(visibleRect) : .zero
+        if followsPointer {
+            guard !target.isEmpty else { return }
+        } else { options.insert(.inVisibleRect) }
+        let area = NSTrackingArea(rect: target, options: options, owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
-        super.updateTrackingAreas()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -3486,6 +4055,7 @@ final class QuickHelpTrackingNSView: NSView {
     }
 
     func setHovered(_ hovered: Bool) {
+        if hovered && followsPointer && !pointerIsInside { return }
         guard isHovered != hovered else { return }
         isHovered = hovered
         guard hovered else {
@@ -3655,8 +4225,19 @@ private final class QuickHelpPresenter: NSObject {
         dismiss()
         guard newOwner.pointerIsInside else { return }
 
-        let content = QuickHelpContentView(text: text, style: newOwner.style,
+        let content: NSView
+        if var segment = newOwner.segment {
+            segment.dark = newOwner.window?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let host = NSHostingView(rootView: segment)
+            host.setFrameSize(host.fittingSize)
+            guard let anchor = newOwner.segmentOnScreen, let origin = origin(for: newOwner, size: host.frame.size) else { return }
+            segment.pointer = min(max(anchor.midX - origin.x, 12), host.frame.width - 12)
+            host.rootView = segment
+            content = host
+        } else {
+            content = QuickHelpContentView(text: text, style: newOwner.style,
                                            appearance: newOwner.window?.effectiveAppearance)
+        }
         let panelSize = content.frame.size
         // If no unobscured screen placement exists, omit the tip instead of
         // covering the control whose action the user is trying to reach.
@@ -3702,6 +4283,11 @@ private final class QuickHelpPresenter: NSObject {
         let pointer = view.pointerLocation
         let visibleFrame = NSScreen.screens.first(where: { $0.frame.contains(pointer) })?.visibleFrame
             ?? NSScreen.main?.visibleFrame ?? .zero
+        if let anchor = view.segmentOnScreen {
+            guard let above = QuickHelpLayout.profileOrigin(size: size, controlFrame: anchor, visibleFrame: visibleFrame),
+                  above.y >= anchor.maxY else { return nil }
+            return above
+        }
         let controlFrame: NSRect? = view.style != .standard ? view.window.map {
             $0.convertToScreen(view.convert(view.bounds, to: nil))
         } : nil
@@ -3726,7 +4312,7 @@ private final class QuickHelpPresenter: NSObject {
         if owner.followsPointer, let helpPanel {
             guard let origin = origin(for: owner, size: helpPanel.frame.size) else { dismiss(); return }
             helpPanel.setFrameOrigin(origin)
-        } else if pointerMovedFromPresentation() {
+        } else if owner.segment == nil && pointerMovedFromPresentation() {
             dismiss()
         }
     }
@@ -3977,8 +4563,11 @@ struct ElephantoNamedToggleStyle: ToggleStyle {
                 configuration.label
                     .font(.system(size: 12, weight: .medium)).lineLimit(1)
                 ZStack {
-                    Capsule().fill(configuration.isOn ? accentTheme.fill(for: scheme) : Color.secondary.opacity(0.28))
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.18)))
+                    Capsule(style: .circular)
+                        .fill(configuration.isOn ? accentTheme.fill(for: scheme) : Color.secondary.opacity(0.28))
+                        .overlay(ElephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 11, surface: .band)
+                            .clipShape(Capsule(style: .circular)))
+                        .overlay(Capsule(style: .circular).strokeBorder(Color.primary.opacity(0.18)))
                     Circle().fill(Color(nsColor: .controlBackgroundColor))
                         .frame(width: 18, height: 18)
                         .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
@@ -3988,6 +4577,7 @@ struct ElephantoNamedToggleStyle: ToggleStyle {
             }
             .fixedSize().padding(.leading, 11).padding(.trailing, 6).frame(height: height)
             .foregroundStyle(Color.primary)
+            .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: cornerRadius)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: cornerRadius))
             .overlay(RoundedRectangle(cornerRadius: cornerRadius)
                 .strokeBorder(accentTheme.border(for: scheme).opacity(accentTheme == .lime && scheme == .light ? 0.65 : scheme == .dark ? 0.38 : 0.25))
@@ -4016,11 +4606,12 @@ struct ElephantoLabeledSwitchStyle: ToggleStyle {
             configuration.isOn.toggle()
         } label: {
             ZStack {
-                Capsule(style: .continuous)
+                Capsule(style: .circular)
                     .fill(configuration.isOn ? accentTheme.fill(for: scheme) : Color.secondary.opacity(0.28))
+                    .overlay(ElephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 13, surface: .band).clipShape(Capsule(style: .circular)))
                     .overlay {
-                        Capsule(style: .continuous)
-                            .stroke(Color.primary.opacity(0.28), lineWidth: 1)
+                        Capsule(style: .circular)
+                            .strokeBorder(Color.primary.opacity(0.28), lineWidth: 1)
                     }
 
                 HStack {
@@ -4175,7 +4766,7 @@ struct ElephantoRowSwipeAction<Content: View>: View {
                                 .multilineTextAlignment(.center)
                                 .foregroundStyle(Color.white.opacity(enabled && controlsEnabled && item.enabled ? 1 : 0.45))
                                 .frame(width: 80).frame(maxHeight: .infinity).contentShape(Rectangle())
-                        }.buttonStyle(.plain).elephantoClickableShape(cornerRadius: 0).elephantoKeyboardFocusable()
+                        }.elephantoPlainGlassButton(radius: 0).elephantoClickableShape(cornerRadius: 0).elephantoKeyboardFocusable()
                             .keyboardControlLabel(item.accessibilityLabel ?? item.title)
                             .disabled(!enabled || !controlsEnabled || !item.enabled)
                             .quickHelp(item.help)

@@ -837,6 +837,25 @@ final class AppUpdateChecker: ObservableObject {
         }
     }
 
+    #if ELEPHANTO_DEV_UPDATE_PREVIEW
+    // Uses the production dialog without entering the updater or writing Ignore state.
+    func presentDevelopmentUpdatePreview() {
+        guard DevelopmentSchedules.enabled, !isBusy else { return }
+        _ = UpdateActionDialog.present(
+            title: "Update available",
+            detail: "Dev preview only. Ignore and Restart and Update close this preview without changing anything.",
+            primaryButtonTitle: "Restart and Update",
+            secondaryButtonTitle: "Ignore",
+            details: .init(badge: .update),
+            icon: Self.applicationIcon(),
+            donationAction: {
+                guard let url = URL(string: ElephantoHelpLinks.donate) else { return }
+                NSWorkspace.shared.open(url)
+            }
+        )
+    }
+    #endif
+
     func checkAndPresent(onlyWhenUpdateAvailable: Bool = false) async {
         guard !isBusy else { return }
         await check()
@@ -924,6 +943,7 @@ final class AppUpdateChecker: ObservableObject {
             guard UpdateInstaller.isInstalledApplication(Bundle.main.bundleURL) else {
                 throw UpdateInstaller.Error.appNotInstalled
             }
+            try UpdateInstaller.checkReplacementAccess(to: Bundle.main.bundleURL)
             status = .downloading
             downloadProgress = .init(received: 0, expected: release.fileSizeBytes ?? 0)
             defer { downloadProgress = nil }
@@ -1093,6 +1113,7 @@ final class AppUpdateChecker: ObservableObject {
             scroll.documentView = body; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
             scroll.hasHorizontalScroller = false; scroll.drawsBackground = false
             scroll.contentView.drawsBackground = false; scroll.scrollerStyle = .overlay
+            scroll.sizeElephantoVerticalScroller()
             root.addSubview(scroll)
         } else { body.frame.origin = .init(x: 20, y: 32); root.addSubview(body) }
         func button(_ title: String, id: String, key: String, destructive: Bool, symbol: String? = nil) -> CompactDialogButton {
@@ -1237,6 +1258,7 @@ final class AppUpdateChecker: ObservableObject {
             scroll.hasHorizontalScroller = false; scroll.drawsBackground = false
             scroll.contentView.drawsBackground = false
             scroll.scrollerStyle = .overlay
+            scroll.sizeElephantoVerticalScroller()
             scroll.identifier = .init("manual-backup-outcome-scroll")
             root.addSubview(scroll)
         } else { body.frame.origin = .init(x: 20, y: 32); root.addSubview(body) }
@@ -1550,6 +1572,20 @@ final class CompactDialogButton: NSButton {
         else {
             (hasDialogKeyboardFocus ? NSColor(accentTheme.subtleSurface(for: accentScheme))
                 : NSColor.controlBackgroundColor).setFill(); surface.fill()
+        }
+        // Only the app-owned bezel reflects light. Keep native focus, press,
+        // shortcuts, symbols and the text above this decorative layer.
+        if isEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            && !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+            let glass = ElephantoLiquidGlass.resolved(UserDefaults.standard.string(forKey: ElephantoLiquidGlass.preferenceKey) ?? "")
+            if glass != .normal {
+                let strength = CGFloat(glass.intensity) * (isDefault ? 0.30 : 0.68)
+                let highlight = NSColor.white.withAlphaComponent(strength * (accentScheme == .dark ? 0.22 : 0.74))
+                let tint = isDefault ? NSColor.black : NSColor(accentTheme.fill(for: accentScheme))
+                let amount = accentScheme == .dark ? strength * 0.11 : CGFloat(glass.lightTint) * (isDefault ? 0.18 : 0.74)
+                let shade = tint.withAlphaComponent(amount)
+                NSGradient(colors: [highlight, .clear, shade])?.draw(in: surface, angle: isFlipped ? 90 : -90)
+            }
         }
         if isEnabled && actionHovered && cell?.isHighlighted != true {
             let tint: NSColor = isDefault
@@ -1952,6 +1988,8 @@ enum UpdateInstaller {
 
     enum Error: LocalizedError {
         case appNotInstalled
+        case administratorRequired
+        case restorationFailed
         case invalidDownload
         case downloadTooLarge
         case checksumMismatch
@@ -1964,6 +2002,10 @@ enum UpdateInstaller {
             switch self {
             case .appNotInstalled:
                 return "Move Elephanto to the Applications folder, open that copy, and try again."
+            case .administratorRequired:
+                return "This account can’t replace Elephanto in its current folder. Ask an administrator to install the signed update from the official Elephanto download."
+            case .restorationFailed:
+                return "Elephanto couldn’t restore the previous version. Its backup was retained. Ask an administrator to reinstall the signed app."
             case .invalidDownload:
                 return "The downloaded update was incomplete or came from an untrusted location."
             case .downloadTooLarge:
@@ -2022,7 +2064,10 @@ enum UpdateInstaller {
             let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
             let previous = root.appendingPathComponent("Previous-Elephanto.app")
             let staged = root.appendingPathComponent("Elephanto.app")
-            if ownedDirectory(previous), !fm.fileExists(atPath: staged.path) {
+            if ownedDirectory(previous) {
+                // Both bundles can coexist after a failed installation and
+                // failed restoration. This is never an abandoned download.
+                guard !fm.fileExists(atPath: staged.path) else { continue }
                 completed.append((root, modified))
             } else if root != activeRoot, now.timeIntervalSince(modified) > 86_400 {
                 try fm.removeItem(at: root)
@@ -2141,6 +2186,11 @@ enum UpdateInstaller {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    static func checkReplacementAccess(to current: URL) throws {
+        let directory = current.resolvingSymlinksInPath().deletingLastPathComponent()
+        guard access(directory.path, W_OK | X_OK) == 0 else { throw Error.administratorRequired }
+    }
+
     static func startReplacementHelper(stagedApp: URL, release: AppRelease) throws {
         let policy = try UpdateTrustPolicy.load()
         _ = try authenticateForInstallation(release, policy: policy)
@@ -2149,6 +2199,7 @@ enum UpdateInstaller {
             throw UpdateAuthenticationError.invalidManifest
         }
         guard let executable = Bundle.main.executableURL else { throw Error.helperFailed }
+        try checkReplacementAccess(to: Bundle.main.bundleURL)
         let process = Process()
         process.executableURL = executable
         process.arguments = [
@@ -2229,8 +2280,6 @@ enum UpdateInstaller {
             return
         }
 
-        let updateRoot = resolvedStagedApp.deletingLastPathComponent()
-        let previousApp = updateRoot.appendingPathComponent("Previous-Elephanto.app", isDirectory: true)
         do {
             let policy = try UpdateTrustPolicy.load()
             let originalRoot = try validatedUpdateWorkspace(for: stagedApp)
@@ -2256,10 +2305,9 @@ enum UpdateInstaller {
             if !launched { recordFailure(Error.helperFailed) }
         } catch {
             recordFailure(error)
-            if !fm.fileExists(atPath: resolvedCurrentApp.path), fm.fileExists(atPath: previousApp.path) {
-                try? fm.moveItem(at: previousApp, to: resolvedCurrentApp)
-            }
             AppInstanceLifetime.finishValidatedReplacement(at: resolvedCurrentApp)
+            // A failed restoration can leave an unrelated item at the original URL.
+            if case Error.restorationFailed = error { return }
             if fm.fileExists(atPath: resolvedCurrentApp.path) { launch(resolvedCurrentApp) }
         }
     }
@@ -2268,15 +2316,24 @@ enum UpdateInstaller {
     /// validation. Inject launch in disposable lifecycle tests; file moves and
     /// rollback retention use the same path as an installed update.
     static func replaceValidatedApplication(at current: URL, with staged: URL,
+                                            moveItem: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:),
                                             finishReplacement: () -> Void,
                                             launch: (URL) -> Bool) throws -> Bool {
         let fm = FileManager.default
         let root = staged.deletingLastPathComponent()
         let previous = root.appendingPathComponent("Previous-Elephanto.app", isDirectory: true)
-        try fm.moveItem(at: current, to: previous)
-        do { try fm.moveItem(at: staged, to: current) }
+        try checkReplacementAccess(to: current)
+        try moveItem(current, previous)
+        do { try moveItem(staged, current) }
         catch {
-            try? fm.moveItem(at: previous, to: current)
+            // Only this fresh workspace contains the copy we moved. Never
+            // recover from the caller's original staging directory.
+            do { try moveItem(previous, current) }
+            catch {
+                guard !fm.fileExists(atPath: current.path) else { throw Error.restorationFailed }
+                do { try moveItem(previous, current) }
+                catch { throw Error.restorationFailed }
+            }
             throw error
         }
         finishReplacement()

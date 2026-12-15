@@ -61,7 +61,15 @@ enum ElephantoAboutPanel {
 }
 
 enum ElephantoWindowMetrics {
-    static let defaultWidth: CGFloat = 924
+    /// Keep the original page canvas and reserve a stable lane beyond its right margin.
+    static let originalWidth: CGFloat = 924
+    static let scrollbarLaneWidth: CGFloat = 17
+    static let defaultWidth = originalWidth + scrollbarLaneWidth
+
+    static func fittedWidth(visibleWidth: CGFloat) -> CGFloat {
+        min(defaultWidth, max(originalWidth, visibleWidth.rounded(.down)))
+    }
+
     static let defaultHeight: CGFloat = 848
 }
 
@@ -159,6 +167,13 @@ struct ElephantoApp: App {
                 CommandGroup(replacing: .windowSize) {}
                 if DevelopmentSchedules.enabled {
                     CommandMenu("Development") {
+                        #if ELEPHANTO_DEV_UPDATE_PREVIEW
+                        Button("Preview Update Dialog…") {
+                            updates.presentDevelopmentUpdatePreview()
+                        }
+                        .disabled(updates.isBusy || !appCommandsAreEnabled)
+                        Divider()
+                        #endif
                         Button("Open Development Data") {
                             ElephantoSoundPlayer.playSelected()
                             try? FileManager.default.createDirectory(at: BackupPaths.home, withIntermediateDirectories: true)

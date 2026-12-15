@@ -130,11 +130,13 @@ struct StorageOverviewInfoChip: View {
 /// A positive access probe does not prove that every subfolder was readable.
 enum StorageAccessGuidance {
     static func rootFailure(fullDiskAccess: Bool?, cacheReview: Bool = false) -> String {
+        if cacheReview {
+            return "Access needed. Check cache folder permissions, then select Scan cache."
+        }
         if fullDiskAccess == true {
             return "This folder could not be read. Check its permissions or choose another folder, then Scan."
         }
-        return cacheReview ? "Access needed. Allow cache folder access when macOS asks, then Scan."
-            : "Access needed. Allow folder access when macOS asks, or choose another folder. Then Scan."
+        return "Access needed. Allow folder access when macOS asks, or choose another folder. Then Scan."
     }
 }
 
@@ -187,10 +189,10 @@ struct StorageOverviewMap: View {
         if showsLaunchTransition { return "Partial measurement · Updating…" }
         guard currentDrawing else { return "Preparing overview…" }
         if let error { return error }
-        if loading && !cacheReview && !measurement.complete { return "Partial measurement · Updating…" }
+        if loading && !measurement.complete { return "Partial measurement · Updating…" }
         if loading { return "Refreshing measured overview…" }
         if measurement.root.bytes == 0 { return "No measurable contents found." }
-        let prefix = !cacheReview && !measurement.complete ? "Partial measurement · " : ""
+        let prefix = measurement.complete ? "" : "Partial measurement · "
         return prefix + "Hover over a segment to see details."
     }
     private var summary: String {
@@ -452,6 +454,7 @@ struct StorageQuickLocationChip: View {
                     : StorageWorkspacePalette.ink(scheme))
                 .padding(.horizontal, 8).frame(height: 28)
                 .frame(maxWidth: fillsAvailableWidth ? .infinity : nil)
+                .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 14)
                 .background(accentTheme == .lime ? (selected ? accentTheme.fill(for: scheme) : highlighted ? accentTheme.subtleSurface(for: scheme) : Color.clear) : selected ? (highlighted ? Color(red: 0.10, green: 0.37, blue: 0.76) : Color(red: 0.06, green: 0.30, blue: 0.65))
                     : highlighted ? Color.blue.opacity(scheme == .dark ? 0.24 : 0.14) : Color.clear, in: Capsule())
                 .overlay(Capsule().strokeBorder(StorageWorkspacePalette.line(scheme), lineWidth: 1))
@@ -501,6 +504,7 @@ private struct StorageIntroContextChip: View {
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(ElephantoReadableTint(tint))
         .padding(.horizontal, 9).padding(.vertical, 6)
+        .elephantoBalancedGlass(tint: tint, radius: 14)
         .background(tint.opacity(highlighted ? (scheme == .dark ? 0.22 : 0.13)
             : (scheme == .dark ? 0.14 : 0.08)), in: Capsule())
         .scaleEffect(moves ? 1.025 : 1)
@@ -576,7 +580,7 @@ struct StorageWorkspaceScanStart: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width >= 700 && geometry.size.height < 500
-            ScrollView {
+            ElephantoVerticalScrollView {
                 VStack(spacing: compact ? 8 : 16) {
                     if cacheReview { cacheHero(wide: geometry.size.width >= 700, compact: compact) }
                     else { explorerHero(wide: geometry.size.width >= 700, compact: compact) }
@@ -752,6 +756,7 @@ private struct StorageScanFeatureCard: View {
                 StorageIntroFeatureGlyph(icon: icon, visible: workspaceIsVisible)
                     .font(.system(size: 17)).foregroundStyle(ElephantoReadableTint(tint))
                     .frame(width: 30, height: 30)
+                    .elephantoBalancedGlass(tint: tint, radius: 8, surface: .icon)
                     .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
                     .background(NativeLayoutMarker("storage-intro-feature-tile-" + icon))
                     .accessibilityHidden(true)
@@ -1804,6 +1809,7 @@ private struct StorageMapControlLayer: NSViewRepresentable {
         var input: StorageMapSectorControls?
         var scheme: ColorScheme?
         var soundOnActivation = true
+        var glass = ElephantoLiquidGlass.defaultChoice
         var popover: NSPopover?
         private var helpPresentationEnabled = true
         func setHelpPresentationEnabled(_ enabled: Bool) {
@@ -1879,7 +1885,9 @@ private struct StorageMapControlLayer: NSViewRepresentable {
                 StorageMapAggregateExplanation(name: node.name, bytes: node.bytes, total: input.totalBytes)
                 ElephantoDialogAction(kind: .done) { [weak popup] in popup?.close() }
                     .keyboardControlLabel("Close measured contents details")
-            }.padding(14).frame(width: 320).keyboardNavigationScope { [weak popup] in popup?.close() })
+            }.padding(14).frame(width: 320)
+                .environment(\.elephantoLiquidGlass, glass)
+                .keyboardNavigationScope { [weak popup] in popup?.close() })
             popover?.close(); popover = popup
             popup.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
         }
@@ -1970,6 +1978,7 @@ private struct StorageMapControlLayer: NSViewRepresentable {
     func makeNSView(context: Context) -> Host { Host(frame: .zero) }
     func updateNSView(_ view: Host, context: Context) {
         view.keyboardInteractionEnabled = enabled; view.soundOnActivation = soundOnActivation
+        view.glass = context.environment.elephantoLiquidGlass
         let hidden = !active || !workspaceVisible
         view.setHelpPresentationEnabled(helpEnabled && !hidden)
         if view.input != controls || view.scheme != scheme { view.update(controls, scheme: scheme) }
@@ -2010,6 +2019,28 @@ final class StorageMapPointerActivation {
     }
 }
 
+/// A fixed trailing edge lets the glyph travel left with the opening caption.
+/// Keep the same label mounted through entry, reversal and exit.
+struct ExplorerSlideCaption: View {
+    let text: String
+    let width: CGFloat
+    let height: CGFloat
+    let marker: String
+
+    var body: some View {
+        Color.clear.frame(width: width, height: height)
+            .overlay(alignment: .leading) {
+                Text(text)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1).fixedSize()
+                    .padding(.leading, 3)
+            }
+            .clipped()
+            .background(NativeLayoutMarker(marker).allowsHitTesting(false))
+            .accessibilityHidden(true)
+    }
+}
+
 /// The pie goes to Explorer Home. The house keeps the current scan.
 struct ExplorerMapButtonLabel: View {
     let home: Bool
@@ -2021,23 +2052,21 @@ struct ExplorerMapButtonLabel: View {
     var body: some View {
         let accent = StorageWorkspacePalette.explorerAccent(theme, scheme)
         let shape = RoundedRectangle(cornerRadius: home ? 5 : 8)
-        HStack(spacing: 4) {
-            if !home && expanded {
-                Text("Reset map").font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1).fixedSize()
-                    .transition(.opacity)
-            }
+        HStack(spacing: 0) {
             Image(systemName: home ? "chart.pie.fill" : "house")
                 .font(.system(size: home ? 15 : 12, weight: .medium))
                 .frame(width: home ? 22 : 14)
+            if !home {
+                ExplorerSlideCaption(text: "Reset map", width: expanded ? Self.resetWidth - 26 : 0,
+                                     height: 26, marker: "storage-map-reset-label")
+            }
         }
-        // Keep the house center 13 pt from the trailing edge in both states.
-        .padding(.trailing, home ? 0 : 6)
-        .padding(.leading, home ? 0 : (expanded ? 8 : 6))
+        .padding(.horizontal, home ? 0 : 6)
         .foregroundStyle(accent)
         .frame(height: home ? 22 : 26)
         .fixedSize(horizontal: true, vertical: false)
         .clipped()
+        .elephantoBalancedGlass(tint: accent, radius: home ? 5 : 8, surface: .control)
         .background(accent.opacity(home ? 0.12 : 0.07), in: shape)
         .overlay(shape.strokeBorder(home ? accent.opacity(0.7) : StorageWorkspacePalette.explorerEdge(scheme)))
         .contentShape(shape)
@@ -2064,7 +2093,7 @@ struct ExplorerMapResetButton: View {
             hovered = $0 != nil
         })
         // Reserve the label space outside the button. Only visible content accepts
-        // clicks, and the house stays under the pointer while the label opens left.
+        // clicks as the house moves left and the label opens under the pointer.
         .frame(width: ExplorerMapButtonLabel.resetWidth, alignment: .trailing)
         .animation(motion.feedback, value: expanded)
         .onChange(of: enabled && visible) { if !$0 { hovered = false } }
@@ -2253,7 +2282,7 @@ struct StorageSunburstView: View {
                 KeyboardButton { showParent(from: branchID) } label: {
                     Label("Back", systemImage: "chevron.left").font(.system(size: 12, weight: .semibold))
                         .padding(.vertical, 4).padding(.horizontal, 5)
-                }.buttonStyle(.plain).elephantoClickableShape(cornerRadius: 6)
+                }.elephantoPlainGlassButton().elephantoClickableShape(cornerRadius: 6)
                     .keyboardControlLabel("Show parent folder in storage map")
             }
             Spacer(minLength: 0)
@@ -2267,7 +2296,7 @@ struct StorageSunburstView: View {
                             .frame(width: 24, height: 24)
                             .overlay(NativeLayoutMarker("storage-map-home-icon").allowsHitTesting(false))
                     }
-                    .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 6)
+                    .elephantoPlainGlassButton().elephantoClickableShape(cornerRadius: 6)
                     .environment(\.keyboardOutlineTint, nil)
                     .keyboardControlLabel("Return to scanned folder map")
                     .quickHelp("Return to the initial map for " + root.id)
@@ -2277,7 +2306,7 @@ struct StorageSunburstView: View {
             Group {
                 if onReset != nil && trail.isEmpty {
                     KeyboardButton { showInitialMap() } label: { mapLocationLabel }
-                        .buttonStyle(.plain).disabled(!resetEnabled)
+                        .elephantoPlainGlassButton().disabled(!resetEnabled)
                         .keyboardControlLabel("Reset Explorer from map root name")
                 } else { mapLocationLabel }
             }
@@ -2558,6 +2587,7 @@ struct StorageSunburstView: View {
                         Image(systemName: "house.fill").font(.system(size: 12, weight: .semibold))
                             .frame(width: 28, height: 28)
                             .foregroundStyle(StorageWorkspacePalette.ink(scheme))
+                            .elephantoBalancedGlass(radius: 7, surface: .control)
                             .background(StorageWorkspacePalette.surface(scheme), in: RoundedRectangle(cornerRadius: 7))
                     }.buttonStyle(.plain).elephantoClickableShape(cornerRadius: 7).disabled(!resetEnabled)
                         .keyboardControlLabel("Return to Cache Review home")
@@ -2905,6 +2935,7 @@ struct StorageWorkspacePanel: ViewModifier {
     var explorer = false
     func body(content: Content) -> some View {
         content
+            .elephantoBalancedGlass(tint: tint ?? .accentColor, radius: radius)
             .background {
                 StorageWorkspacePalette.surface(scheme)
                     .overlay(tint?.opacity(scheme == .dark ? 0.08 : 0.035) ?? .clear)
@@ -3006,6 +3037,7 @@ struct StorageWorkspaceControl: ViewModifier {
             .foregroundStyle(labelColor)
             .padding(.horizontal, horizontalPadding).frame(minHeight: 32)
             .frame(maxWidth: expanded ? .infinity : nil)
+            .elephantoBalancedGlass(tint: primaryTint ?? accent, radius: explorerAction ? 8 : 9, surface: primary ? .badge : .control)
             .background {
                 if explorerAction && !enabled {
                     StorageWorkspacePalette.line(scheme).opacity(scheme == .dark ? 0.19 : 0.12)

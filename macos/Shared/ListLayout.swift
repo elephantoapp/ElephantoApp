@@ -108,6 +108,7 @@ struct ElephantoOnboardingSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .elephantoBalancedGlass(tint: .blue, radius: radius, surface: .band)
             .background {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(LinearGradient(colors: scheme == .dark
@@ -145,6 +146,7 @@ struct ElephantoOnboardingCard<Artwork: View, Action: View>: View {
                     .font(.system(size: 21, weight: .regular))
                     .foregroundStyle(tint)
                     .frame(width: 44, height: 44)
+                    .elephantoBalancedGlass(tint: tint, radius: 12, surface: .icon)
                     .background(tint.opacity(scheme == .dark ? 0.20 : 0.09),
                         in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityHidden(true)
@@ -388,6 +390,7 @@ private struct ElephantoIconTileStyle: ViewModifier {
         content
             .foregroundStyle(solid ? Color.white : tint)
             .frame(width: size, height: size)
+            .elephantoBalancedGlass(tint: tint, radius: size / 4, surface: solid || subdued ? .badge : .icon)
             .background(tint.opacity(solid ? 1 : (scheme == .dark ? 0.22 : 0.10) * (subdued ? 0.5 : 1)),
                 in: RoundedRectangle(cornerRadius: size / 4, style: .continuous))
     }
@@ -524,7 +527,7 @@ extension RemindersContentView {
             .padding(.horizontal, ElephantoSectionMetrics.inset)
             .frame(minHeight: ElephantoSectionMetrics.headerHeight)
             .elephantoHeaderDisclosure(headerDisclosure)
-            .elephantoSectionHeaderBackground()
+            .elephantoSectionHeaderBackground(tint: color)
 
             ElephantoSectionDivider()
             content()

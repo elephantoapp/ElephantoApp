@@ -727,6 +727,7 @@ struct DashboardBackupCalendarCard: View {
                         .lineLimit(2)
                 }
                     .padding(.horizontal, 11).padding(.vertical, 7)
+                    .elephantoBalancedGlass(tint: calendarAccent, radius: 10, surface: .band)
                     .background(LinearGradient(colors: [
                         calendarAccent.opacity(colorScheme == .dark ? 0.17 : 0.09),
                         calendarAccent.opacity(colorScheme == .dark ? 0.09 : 0.035)
@@ -790,11 +791,13 @@ struct DashboardBackupCalendarCard: View {
                     legend(counts: counts)
                 }
                 .padding(12).frame(width: monthWidth)
+                .elephantoBalancedGlass(tint: calendarAccent, radius: 10)
                 .background(overviewPalette.cardSurface, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(overviewPalette.detailBorder))
                 .background(NativeLayoutMarker(showingInlineHistory ? "dashboard-calendar-history" : "dashboard-calendar-month"))
                 overviewCalendarDetails(day)
                     .padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
+                    .elephantoBalancedGlass(tint: calendarAccent, radius: 10)
                     .background(overviewPalette.cardSurface, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(overviewPalette.detailBorder))
                     .background(NativeLayoutMarker("dashboard-calendar-details"))
@@ -829,6 +832,7 @@ struct DashboardBackupCalendarCard: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(ElephantoReadableTint(calendarAccent))
                     .padding(.horizontal, 8).padding(.vertical, 5)
+                    .elephantoBalancedGlass(tint: calendarAccent, radius: 7, surface: .badge)
                     .background(calendarAccent.opacity(colorScheme == .dark ? 0.14 : 0.07),
                                 in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(calendarAccent.opacity(0.12), lineWidth: 0.5))
@@ -876,6 +880,7 @@ struct DashboardBackupCalendarCard: View {
             Text(title).font(.system(size: 9)).foregroundStyle(overviewPalette.secondaryText).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+        .elephantoBalancedGlass(tint: tint, radius: 9)
         .background(tint.opacity(colorScheme == .dark ? 0.08 : 0.035), in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(tint.opacity(colorScheme == .dark ? 0.20 : 0.13), lineWidth: 0.5))
         .accessibilityElement(children: .combine)
@@ -995,6 +1000,7 @@ struct DashboardBackupCalendarCard: View {
         }
         .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
         .padding(10)
+        .elephantoBalancedGlass(tint: tint, radius: 9)
         .background(tint.opacity(colorScheme == .dark ? 0.09 : 0.055), in: RoundedRectangle(cornerRadius: 9))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title + ": " + value)
@@ -1072,6 +1078,7 @@ struct DashboardBackupCalendarCard: View {
                                     ? [calendarNoData.opacity(0.13), calendarNoData.opacity(0.09)]
                                     : [tint.opacity(0.92), tint.opacity(0.72)],
                                     startPoint: .topLeading, endPoint: .bottomTrailing)))
+                                .overlay(ElephantoBalancedGlass(tint: tint, radius: min(4, cellSize * 0.27), surface: .badge, drawsOutline: false))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: min(4, cellSize * 0.27))
                                         .strokeBorder(selected ? calendarAccent : tint.opacity(day.status == .noData ? 0.06 : 0.20),
@@ -1152,6 +1159,7 @@ struct DashboardBackupCalendarCard: View {
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.primary)
                 .frame(width: 25, height: 25)
+                .elephantoBalancedGlass(tint: calendarAccent, radius: 9, surface: .control)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
                 .overlay {
                     RoundedRectangle(cornerRadius: 9)
@@ -1203,6 +1211,7 @@ struct DashboardBackupCalendarCard: View {
         }
         .accessibilityHidden(true)
         .frame(height: 24)
+        .elephantoBalancedGlass(tint: calendarAccent, radius: 7, surface: .band)
         .background(colorScheme == .dark
                     ? Color(red: 31/255, green: 46/255, blue: 69/255)
                     : calendarAccent.opacity(0.055),
@@ -1290,6 +1299,7 @@ struct DashboardBackupCalendarCard: View {
         .foregroundStyle(inline ? AnyShapeStyle(day.status == .noData ? overviewPalette.secondaryText : overviewPalette.primaryText)
             : day.isInDisplayedMonth ? AnyShapeStyle(ElephantoReadableTint(dayColor(day.status))) : AnyShapeStyle(ElephantoSecondaryText()))
         .frame(maxWidth: .infinity, minHeight: expanded ? 44 : 29, maxHeight: .infinity)
+        .elephantoBalancedGlass(tint: calendarAccent, radius: 7, surface: .badge)
         .background {
             RoundedRectangle(cornerRadius: 7)
                 .fill(selected ? calendarAccent.opacity(colorScheme == .dark ? 0.20 : 0.13)

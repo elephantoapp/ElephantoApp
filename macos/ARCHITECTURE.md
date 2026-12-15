@@ -130,8 +130,10 @@ Source, Primary and configured Secondary edges. The visible frame begins at its
 heading's leading edge, with 8-point horizontal and 4-point vertical inner padding.
 The first breadcrumb therefore begins 8 points inside the frame. There is no
 background outset or extra trailing padding. The fixed field slots and trailing
-Choose/removal columns retain their widths, including when Use Default hides a
-chooser. Archive paths retain their compact, clear, content-width presentation
+Choose/removal columns retain their widths. Primary Choose stays available for
+an explicit per-plan override. Advanced Settings stores the optional default
+base folder; a new draft snapshots it and suggests a source-named child folder.
+Saved plans store a concrete destination; preference edits do not move backups. Archive paths retain their compact, clear, content-width presentation
 with zero horizontal inset. Nonempty folder columns use zero additional
 heading-to-path stack spacing while keeping header and toggle hit sizes.
 

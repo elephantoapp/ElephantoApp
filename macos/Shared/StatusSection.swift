@@ -330,6 +330,7 @@ private struct BackupRecoveryButtonStyle: ButtonStyle {
     }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .elephantoBalancedGlass(radius: 6)
             .background(surface(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
                 scheme == .dark ? Color.white.opacity(0.14) : Color(red: 0.75, green: 0.82, blue: 0.92), lineWidth: 0.75)
@@ -754,6 +755,12 @@ struct SyncStatusBadge: View {
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, presentation.usesTintedBackground || emphasized ? 11 : 0)
         .padding(.vertical, presentation.usesTintedBackground || emphasized ? 6 : 0)
+        .background {
+            if scheme == .light && (presentation.usesTintedBackground || emphasized) {
+                ElephantoBalancedGlass(tint: badgeColor, radius: 0, surface: .control, drawsOutline: false)
+                    .clipShape(Capsule())
+            }
+        }
         .background(
             presentation.usesAppAccent && (presentation.usesTintedBackground || emphasized)
                 ? accentTheme.subtleSurface(for: scheme)
@@ -889,7 +896,7 @@ extension RemindersContentView {
             .background(Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.10), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.32), lineWidth: 1))
         }
-        .buttonStyle(.plain).elephantoKeyboardFocusable().fixedSize()
+        .elephantoPlainGlassButton(radius: 8).elephantoKeyboardFocusable().fixedSize()
         .keyboardControlLabel("\(expanded ? "Hide" : "Show") " + label)
         .accessibilityValue(title + " · " + (expanded ? "Expanded" : "Collapsed"))
         .quickHelp("\(expanded ? "Hide" : "Show") " + label)

@@ -40,6 +40,7 @@ struct RemindersContentView: View {
     @AppStorage(AppLaunchSound.enabledKey) var launchSoundEnabled = true
     @AppStorage("controlSoundName") var controlSoundName = ElephantoControlSound.sugarcane.rawValue
     @AppStorage("automaticUpdatesEnabled") var automaticUpdatesEnabled = true
+    @AppStorage(ElephantoLiquidGlass.preferenceKey) var liquidGlassName = ElephantoLiquidGlass.defaultChoice.rawValue
     @AppStorage(ElephantoAccentTheme.preferenceKey) var accentThemeName = ElephantoAccentTheme.blue.rawValue
     @AppStorage("appearanceMode") var appearanceMode = AppAppearance.defaultAppearance.rawValue
     @AppStorage(ElephantoEULAAcceptance.receiptKey) var acceptedEULAReceipt = Data()
@@ -56,7 +57,6 @@ struct RemindersContentView: View {
     @State var sidebarDragOriginIndex: Int?
     @GestureState var sidebarDragGestureActive = false
     @State var selection: RemindersSidebarItem = .dashboard
-    @State var hoveredSidebarItem: RemindersSidebarItem?
     @State var keyboardNavigationActive = false
     @State var focusedDetailControlID: UUID?
     @State var awaitingPageEntryTab = false
@@ -83,7 +83,6 @@ struct RemindersContentView: View {
     @State var isEditingSidebarUserName = false
     @State var sidebarUserNameDraft = ""
     @State var excludedFileExtensionDraft = ""
-    @State var detailScrollOffset: CGFloat = 0
     @State var searchText = ""
     @State var discoveredSearchRoots: [URL] = []
     @State var searchRootDiscoveryRevision = UUID()
@@ -234,6 +233,7 @@ struct RemindersContentView: View {
     // Keep the entire header frame below the sidebar section's top edge.
     // This also holds when ViewThatFits selects the smaller title layout.
     var detailTopInset: CGFloat { max(pageTopInset, sidebarTopInset) }
+    var liquidGlass: ElephantoLiquidGlass { .resolved(liquidGlassName) }
     var accentTheme: ElephantoAccentTheme { .resolved(accentThemeName) }
     var appAccent: Color { accentTheme.fill(for: colorScheme) }
     var appControlTint: Color { accentTheme.controlTint(for: colorScheme) }
@@ -395,9 +395,10 @@ struct RemindersContentView: View {
             }
         }
         .environment(\.elephantoAccentTheme, accentTheme)
+        .environment(\.elephantoLiquidGlass, liquidGlass)
         .accentColor(appControlTint)
         .tint(appControlTint)
-        .frame(minWidth: ElephantoWindowMetrics.defaultWidth, minHeight: 650)
+        .frame(minWidth: ElephantoWindowMetrics.originalWidth, minHeight: 650)
         .ignoresSafeArea(
             .container,
             edges: shouldPresentFirstLaunchWelcome ? .all : []
@@ -465,10 +466,6 @@ struct RemindersContentView: View {
             NotificationCenter.default.post(name: .elephantoDismissQuickHelp, object: nil)
             showingPauseScheduleOptions = false
             showingDashboardPreviewPauseOptions = false
-            // Each destination opens at its beginning, even when the shared
-            // detail ScrollView was previously left near the bottom.
-            detailScrollOffset = 0
-            detailScrollResetID = UUID()
             reconcilePlanPresentationSelection()
             if page == .elephantoPlan {
                 controller.refreshNewPlanStartDateIfNeeded()
@@ -963,12 +960,19 @@ struct FirstLaunchWelcomeView: View {
                     .accessibilityHidden(true)
                 welcomeContent
                     .frame(width: 310, alignment: .leading)
+                    .background {
+                        ElephantoBalancedGlass(tint: .blue, radius: 24, surface: .band)
+                            .environment(\.colorScheme, .light)
+                            .padding(-18)
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .padding(.leading, 38)
             }
         }
-        .frame(width: ElephantoWindowMetrics.defaultWidth,
-               height: ElephantoWindowMetrics.defaultHeight)
+        .frame(minWidth: ElephantoWindowMetrics.originalWidth,
+               idealWidth: ElephantoWindowMetrics.defaultWidth,
+               maxWidth: ElephantoWindowMetrics.defaultWidth)
+        .frame(height: ElephantoWindowMetrics.defaultHeight)
         .ignoresSafeArea()
         .background(FirstLaunchWindowStyle())
         .background(FirstLaunchAccessCloseGuard())
@@ -1175,6 +1179,7 @@ private struct WelcomeShineButton: View {
                 .font(.headline)
                 .foregroundStyle(.white)
                 .frame(width: 280, height: 48)
+                .elephantoBalancedGlass(tint: .blue, radius: 11, surface: .badge)
                 .background(
                     LinearGradient(colors: [Color(red: 0.18, green: 0.51, blue: 1),
                         Color(red: 0.10, green: 0.35, blue: 0.86)],
@@ -1774,6 +1779,7 @@ struct FirstLaunchTourView: View {
                     .quickHelp("Close the tour. You can open it again from Help and Support.")
             }
             .padding(20)
+            .elephantoBalancedGlass(tint: .blue, surface: .band)
 
             ElephantoSectionDivider()
 
@@ -1808,6 +1814,7 @@ struct FirstLaunchTourView: View {
                         Capsule()
                             .fill(index == selectedStep ? step.color : Color.secondary.opacity(0.24))
                             .frame(width: index == selectedStep ? 22 : 7, height: 7)
+                            .overlay(ElephantoBalancedGlass(tint: step.color, radius: 3.5, surface: .band).clipShape(Capsule(style: .circular)))
                     }
                 }
                 .frame(height: 7)
@@ -1851,6 +1858,7 @@ struct FirstLaunchTourView: View {
                 .keyboardShortcut(.defaultAction)
             }
             .padding(20)
+            .elephantoBalancedGlass(tint: .blue)
         }
         .frame(width: FirstLaunchTourLayout.width, height: FirstLaunchTourLayout.height)
         .accessibilityElement(children: .contain)
@@ -1967,6 +1975,7 @@ struct HiddenElephantoPlansNotice: View {
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(accentTheme.foreground(for: scheme))
                     .frame(width: 46, height: 46)
+                    .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 12, surface: .icon)
                     .background(accentTheme.subtleSurface(for: scheme), in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityHidden(true)
                     .background(NativeLayoutMarker("hidden-plans-page-symbol"))
@@ -1986,6 +1995,7 @@ struct HiddenElephantoPlansNotice: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 13)
         .background {
             RoundedRectangle(cornerRadius: 13)
                 .fill(scheme == .dark ? Color(red: 0.10, green: 0.13, blue: 0.18) : .white)
@@ -2029,6 +2039,7 @@ private struct HiddenPlansRecoveryActionStyle: ButtonStyle {
         configuration.label.font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(primary ? accentTheme.onFill(for: scheme) : accentTheme.foreground(for: scheme))
             .padding(.horizontal, 12).frame(minHeight: 35)
+            .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 8)
             .background(primary ? accentTheme.fill(for: scheme) : accentTheme.subtleSurface(for: scheme),
                 in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8)

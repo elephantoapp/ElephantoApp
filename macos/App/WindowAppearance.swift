@@ -20,8 +20,10 @@ struct ElephantoMainWindowContent: ViewModifier {
     private func fixedContent(_ content: Content) -> some View {
         content
             // Limit width declaratively without counting the native titlebar inset twice.
-            // The AppKit policy retains the complete 924 × 848pt window frame.
-            .frame(width: ElephantoWindowMetrics.defaultWidth)
+            // AppKit can trim the extra lane on a narrow screen.
+            .frame(minWidth: ElephantoWindowMetrics.originalWidth,
+                   idealWidth: ElephantoWindowMetrics.defaultWidth,
+                   maxWidth: ElephantoWindowMetrics.defaultWidth)
             .background(ElephantoMainWindowSizing())
     }
 }
@@ -48,6 +50,8 @@ struct ElephantoMainWindowSizing: NSViewRepresentable {
             let center = NotificationCenter.default
             center.addObserver(self, selector: #selector(windowContextChanged),
                                name: NSWindow.didBecomeKeyNotification, object: nil)
+            center.addObserver(self, selector: #selector(windowContextChanged),
+                               name: NSWindow.didChangeScreenNotification, object: nil)
             center.addObserver(self, selector: #selector(windowContextChanged),
                                name: NSApplication.didBecomeActiveNotification, object: nil)
         }
@@ -164,17 +168,33 @@ final class ElephantoWindowSizePolicy: NSObject, NSWindowDelegate {
         return super.forwardingTarget(for: selector)
     }
 
+    private func normalSize(for window: NSWindow) -> NSSize {
+        guard let screen = window.screen else { return Self.defaultSize }
+        return NSSize(width: ElephantoWindowMetrics.fittedWidth(visibleWidth: screen.visibleFrame.width),
+                      height: Self.defaultSize.height)
+    }
+
     private func applyConstraints() {
         guard let window else { return }
-        let minimum = mode == .normal ? Self.defaultSize : .zero
-        let maximum = mode == .normal ? Self.defaultSize : Self.unrestrictedSize
+        let target = normalSize(for: window)
+        let minimum = mode == .normal ? target : .zero
+        let maximum = mode == .normal ? target : Self.unrestrictedSize
+        let previous = window.frame
+        if window.contentMinSize.width > maximum.width { window.contentMinSize = minimum }
         if window.contentMaxSize != maximum { window.contentMaxSize = maximum }
         if window.contentMinSize != minimum { window.contentMinSize = minimum }
         if mode == .normal {
             if window.styleMask.contains(.resizable) { window.styleMask.remove(.resizable) }
             window.standardWindowButton(.zoomButton)?.isEnabled = false
             let size = window.contentRect(forFrameRect: window.frame).size
-            if size != Self.defaultSize { window.setContentSize(Self.defaultSize) }
+            if size != target { window.setContentSize(target) }
+            // Expand restored windows to the right. Move left only enough to keep
+            // the new edge visible when the old window already touched the edge.
+            if previous.width < window.frame.width, let screen = window.screen {
+                let visible = screen.visibleFrame
+                let x = max(visible.minX, min(previous.minX, visible.maxX - window.frame.width))
+                if x != window.frame.minX { window.setFrameOrigin(NSPoint(x: x, y: window.frame.minY)) }
+            }
         }
     }
 
@@ -182,7 +202,7 @@ final class ElephantoWindowSizePolicy: NSObject, NSWindowDelegate {
         guard mode == .normal else {
             return forwardedDelegate?.windowWillResize?(sender, to: frameSize) ?? frameSize
         }
-        return sender.frameRect(forContentRect: NSRect(origin: .zero, size: Self.defaultSize)).size
+        return sender.frameRect(forContentRect: NSRect(origin: .zero, size: normalSize(for: sender))).size
     }
 
     func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool { false }

@@ -243,7 +243,7 @@ struct SyncHistoryView: View {
                 // Keep an owned viewport even when empty so keyboard scrolling
                 // stays inside the overlay instead of reaching the page behind.
                 ScrollViewReader { proxy in
-                    ScrollView {
+                    ElephantoVerticalScrollView {
                         if loading, snapshot.records.isEmpty {
                             HStack(spacing: 8) { ElephantoOperationIndicator(); Text("Loading Sync History…") }
                                 .frame(maxWidth: .infinity, minHeight: max(0, viewport.size.height))
@@ -319,6 +319,7 @@ struct SyncHistoryView: View {
             KeyboardButton { requestHeaderAction(.refresh) } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .medium))
                     .frame(width: 28, height: 28)
+                    .elephantoBalancedGlass(tint: headerPalette.fill, radius: 7, surface: .control)
                     .background(headerPalette.fill.opacity(colorScheme == .dark ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(RoundedRectangle(cornerRadius: 7))
             .elephantoClickableShape(cornerRadius: 7)
@@ -329,6 +330,7 @@ struct SyncHistoryView: View {
             KeyboardButton(action: dismiss) {
                 Image(systemName: "xmark").font(.system(size: 13, weight: .medium))
                     .frame(width: 28, height: 28)
+                    .elephantoBalancedGlass(tint: headerPalette.fill, radius: 7, surface: .control)
                     .background(headerPalette.fill.opacity(colorScheme == .dark ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(RoundedRectangle(cornerRadius: 7))
             .elephantoClickableShape(cornerRadius: 7)
@@ -337,6 +339,7 @@ struct SyncHistoryView: View {
             .elephantoKeyboardFocusable().keyboardControlLabel("Close Sync History")
             .quickHelp("Close Notifications")
         }.padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
+            .elephantoBalancedGlass(tint: headerPalette.fill, surface: .band)
             .background(panelSurface)
     }
 
@@ -347,6 +350,7 @@ struct SyncHistoryView: View {
                 sectionButton(.errors, title: "Errors & warnings", count: snapshot.notificationUnreadErrors.count, recordedCount: errorRows.count, tint: .orange)
             }
             .padding(4)
+            .elephantoBalancedGlass(radius: 12)
             .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.055), lineWidth: 1))
             Spacer(minLength: 0)
@@ -358,6 +362,7 @@ struct SyncHistoryView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(canDismissAll ? dismissalTint : Color.secondary)
                 .padding(.horizontal, 10).frame(height: 28)
+                .elephantoBalancedGlass(tint: dismissalPalette.fill, radius: 14, surface: .badge)
                 .background(dismissalPalette.fill.opacity(canDismissAll ? (colorScheme == .dark ? 0.14 : 0.08) : 0.035), in: Capsule())
                 .overlay(Capsule().strokeBorder(dismissalPalette.border.opacity(canDismissAll ? 0.24 : 0.08), lineWidth: 1).allowsHitTesting(false))
                 .elephantoClickableShape(cornerRadius: 14)
@@ -390,6 +395,7 @@ struct SyncHistoryView: View {
             }
             .foregroundStyle(section == value && accentTheme == .lime ? palette.ink : Color.primary)
             .padding(.horizontal, 10).padding(.vertical, 7)
+            .elephantoBalancedGlass(tint: palette.fill, radius: 9, surface: .control)
             .background(section == value ? palette.fill.opacity(colorScheme == .dark ? 0.20 : 0.12) : Color.clear,
                 in: RoundedRectangle(cornerRadius: 9))
             // Plain buttons otherwise leave gaps between text, badge and padding.
@@ -515,6 +521,7 @@ struct SyncHistoryView: View {
                 Spacer()
                 Text("\(day.visibleRows.count) of \(day.rows.count)").monospacedDigit()
             }.font(.system(size: 11)).padding(.horizontal, 12).padding(.vertical, 10)
+                .elephantoBalancedGlass(tint: morePalette.fill, radius: 9, surface: .control)
                 .background(morePalette.fill.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(morePalette.border.opacity(0.16)))
         }.buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(morePalette.ink)).elephantoKeyboardFocusable()
@@ -537,7 +544,7 @@ struct SyncHistoryView: View {
                     }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7)
                         .background(Color.orange.opacity(0.08), in: Capsule())
                         .contentShape(Capsule())
-                }.buttonStyle(.plain).elephantoKeyboardFocusable()
+                }.elephantoPlainGlassButton(radius: 16).elephantoKeyboardFocusable()
                     .elephantoClickableShape(cornerRadius: .infinity)
                     .keyboardControlLabel((expandedRepeats.contains(row.id) ? "Hide" : "Show") + " repeated Sync History attempts " + row.id)
                     .accessibilityValue("\(row.records.count) attempts, " + (expandedRepeats.contains(row.id) ? "Expanded" : "Collapsed"))
@@ -754,7 +761,7 @@ struct SyncHistoryView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 7))
             .elephantoClickableShape(cornerRadius: 7)
             }
-            .buttonStyle(.plain).elephantoKeyboardFocusable().keyboardControlLabel("Dismiss Sync History entry " + record.id)
+            .elephantoPlainGlassButton(radius: 7).elephantoKeyboardFocusable().keyboardControlLabel("Dismiss Sync History entry " + record.id)
             .quickHelp("Hide this entry from Sync History. Recorded history is retained.")
             .disabled(loading || presentationIssue != nil || dismissalBusy)
         }
@@ -817,6 +824,7 @@ struct SyncHistoryView: View {
         }
         .font(.system(size: 10)).foregroundStyle(ElephantoSecondaryText())
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
+        .elephantoBalancedGlass(surface: .badge)
         .background(raisedSurface.opacity(colorScheme == .dark ? 0.65 : 0.45))
         .background(NativeLayoutMarker("sync-history-footer-layout"))
     }
@@ -1055,6 +1063,7 @@ struct SyncHistoryDateHeader: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
+        .elephantoBalancedGlass(tint: calendarPalette.fill, radius: 13, surface: .band)
         .background {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(dark ? Color(red: 0.09, green: 0.14, blue: 0.21) : .white)
@@ -1163,6 +1172,7 @@ struct HistoryMoreAttemptsButton: View {
                 Text("\(min(shown, total)) of \(total)").monospacedDigit()
             }.font(.system(size: 11)).padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity)
+                .elephantoBalancedGlass(tint: palette.fill, radius: 9, surface: .control)
                 .background(palette.fill.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border.opacity(0.16)))
         }.buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(palette.ink))
@@ -1184,6 +1194,7 @@ private struct NotificationPageButtonStyle: ButtonStyle {
             .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(palette.ink)
             .padding(.horizontal, 8).frame(height: 24)
+            .elephantoBalancedGlass(tint: palette.fill, radius: 6)
             .background(palette.fill.opacity(configuration.isPressed ? 0.22 : scheme == .dark ? 0.14 : 0.08),
                 in: RoundedRectangle(cornerRadius: 6))
             .contentShape(RoundedRectangle(cornerRadius: 6))

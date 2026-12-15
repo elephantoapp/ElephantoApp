@@ -296,6 +296,7 @@ struct RestoreDestinationOptions: View {
                 .quickHelp("Choose a different parent folder. Cancel keeps the current destination.")
             }
             .padding(3)
+            .elephantoBalancedGlass(radius: 9)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tint.opacity(0.18)).allowsHitTesting(false))
 
@@ -330,6 +331,7 @@ struct RestoreDestinationOptions: View {
             }
             .font(.subheadline.weight(selected ? .semibold : .regular))
                 .frame(maxWidth: .infinity, minHeight: 26)
+                .elephantoBalancedGlass(tint: choicePalette.fill, radius: 6, surface: .badge)
                 .background(selected ? choicePalette.fill.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? choicePalette.border.opacity(0.28) : .clear))
                 .contentShape(RoundedRectangle(cornerRadius: 6))
@@ -765,7 +767,7 @@ private struct RestoreBrowseContent: View {
                             .frame(width: 336, height: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .elephantoPlainGlassButton()
                     .keyboardControlLabel("Open Any Archive or Elephanto File")
                 } label: {
                     FolderPickerTitle(name: model.planLabel, accentColor: blue)
@@ -826,6 +828,7 @@ private struct RestoreBrowseContent: View {
                 .quickHelp("Choose the latest backup or one of the retained dated archives.")
             }
             .padding(3)
+            .elephantoBalancedGlass(tint: blue, radius: 9)
             .background(colorScheme == .dark ? Color(red: 0.12, green: 0.17, blue: 0.24) : blue.opacity(0.055),
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay {
@@ -1021,7 +1024,7 @@ private struct RestoreBrowseContent: View {
                 .frame(width: compact ? 24 : 27, height: compact ? 24 : 27)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .elephantoPlainGlassButton()
         .elephantoKeyboardFocusable()
         .foregroundStyle(model.hasSelection ? controlPalette.ink : Color.secondary)
         .disabled(!model.hasSelection)
@@ -1064,7 +1067,7 @@ private struct RestoreBrowseContent: View {
             if let warning = model.treeReadWarning {
                 Text(warning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            ScrollView {
+            ElephantoVerticalScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     folderRow("", name: model.planLabel, depth: 0)
                     ForEach(model.visibleFolders) { folder in
@@ -1109,7 +1112,7 @@ private struct RestoreBrowseContent: View {
                                 selected: model.isFullySelected(path), tint: blue)
                     .elephantoContentFeedback(value: model.isFullySelected(path))
             }
-            .buttonStyle(.plain)
+            .elephantoPlainGlassButton(radius: 3)
             .elephantoKeyboardFocusable()
             .keyboardControlLabel("Select \(name) for restore")
             .quickHelp("Select all backed-up files in \(name) for restore.")
@@ -1143,7 +1146,7 @@ private struct RestoreBrowseContent: View {
                     .font(.system(size: compact ? 11 : 12, weight: .semibold))
                     .frame(width: 22, height: 22)
             }
-            .buttonStyle(.plain)
+            .elephantoPlainGlassButton()
             .elephantoKeyboardFocusable()
             .foregroundStyle(ElephantoReadableTint(controlPalette.ink))
             .disabled(model.isOpeningFolder)
@@ -1235,6 +1238,7 @@ private struct RestoreBrowseContent: View {
                         .quickHelp("Search every file in this backup or archive, including nested folders.")
                 }
                 .padding(.horizontal, 9).frame(minHeight: 30)
+                .elephantoBalancedGlass(tint: blue, radius: 7, surface: .control)
                 .background(blue.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(borderColor))
                 .frame(maxWidth: .infinity)
@@ -1243,14 +1247,14 @@ private struct RestoreBrowseContent: View {
                     KeyboardButton { model.previousLivePage() } label: {
                         Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(Color.accentColor))
+                    .elephantoPlainGlassButton().foregroundStyle(ElephantoReadableTint(Color.accentColor))
                     .disabled(model.isLoading || model.livePageLoading || model.livePageOffset == 0)
                     .keyboardControlLabel("Previous page of restore files")
                     .quickHelp("Previous page")
                     KeyboardButton { model.nextLivePage() } label: {
                         Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(Color.accentColor))
+                    .elephantoPlainGlassButton().foregroundStyle(ElephantoReadableTint(Color.accentColor))
                     .disabled(model.isLoading || model.livePageLoading || !model.liveHasMore)
                     .keyboardControlLabel("Next page of restore files")
                     .quickHelp("Next page")
@@ -1267,9 +1271,10 @@ private struct RestoreBrowseContent: View {
                 sortHeading(.size).frame(width: fileSizeColumnWidth)
             }
             .padding(2)
+            .elephantoBalancedGlass(radius: 7)
             .background(Color.secondary.opacity(colorScheme == .dark ? 0.12 : 0.07),
                         in: RoundedRectangle(cornerRadius: 7))
-            ScrollView {
+            ElephantoVerticalScrollView {
                 LazyVStack(spacing: 3) {
                     ForEach(model.files(matching: fileSearch)) { file in
                         HStack(spacing: 6) {
@@ -1278,7 +1283,7 @@ private struct RestoreBrowseContent: View {
                                                 selected: model.isSelectedFile(file.path), tint: blue)
                             }
                             .elephantoClickableShape(cornerRadius: 3)
-                            .buttonStyle(.plain)
+                            .elephantoPlainGlassButton(radius: 3)
                             .elephantoKeyboardFocusable()
                             .quickHelp("Select \(file.name) for restore.")
                             KeyboardButton {
@@ -1321,7 +1326,7 @@ private struct RestoreBrowseContent: View {
                                         .frame(width: 22, height: 22)
                                 }
                                 .elephantoClickableShape(cornerRadius: 5)
-                                .buttonStyle(.plain)
+                                .elephantoPlainGlassButton()
                                 .elephantoKeyboardFocusable()
                                 .foregroundStyle(ElephantoReadableTint(controlPalette.ink))
                                 .disabled(model.isPreparingPreview)
@@ -1360,6 +1365,7 @@ private struct RestoreBrowseContent: View {
                                     : AnyShapeStyle(ElephantoSecondaryText()))
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: 25, alignment: column == .name ? .leading : .trailing)
+            .elephantoBalancedGlass(tint: controlPalette.fill, radius: 5, surface: .badge)
             .background(active ? controlPalette.fill.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
             .contentShape(RoundedRectangle(cornerRadius: 5))
         }
@@ -1379,7 +1385,7 @@ private struct RestoreBrowseContent: View {
                 .elephantoSectionHeaderBackground()
             ElephantoSectionDivider()
 
-            ScrollView(.vertical) {
+            ElephantoVerticalScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     previewSelection
                     if model.isPreparingPreview {
@@ -1502,7 +1508,7 @@ private struct RestoreBrowseContent: View {
                 .padding(3)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .elephantoPlainGlassButton()
         .elephantoKeyboardFocusable()
         .disabled(model.isPreparingPreview)
         .keyboardControlLabel("Preview \(entry.name)")
@@ -1564,7 +1570,7 @@ private struct RestoreBrowseContent: View {
                 .overlay(NativeLayoutMarker("restore-points-divider").allowsHitTesting(false))
             VStack(alignment: .leading, spacing: 8) {
             ScrollViewReader { pointScroll in
-            ScrollView(.vertical) {
+            ElephantoVerticalScrollView {
                 VStack(spacing: 6) {
                     if !currentRestorePoints.isEmpty {
                         RestorePointGroupHeader(mode: model.selectedPlan?.config.resolvedSyncMode ?? .snapshot,
@@ -1628,6 +1634,7 @@ private struct RestoreBrowseContent: View {
         }
         .padding(.horizontal, compact ? 10 : 12)
         .padding(.vertical, compact ? 8 : 10)
+            .elephantoBalancedGlass(tint: pointPalette.fill, radius: 16)
             .background(selected ? pointPalette.fill.opacity(colorScheme == .dark ? 0.08 : 0.055) : Color.primary.opacity(colorScheme == .dark ? 0.015 : 0), in: RoundedRectangle(cornerRadius: 16))
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
@@ -1884,6 +1891,7 @@ private struct RestoreBrowseContent: View {
 private extension View {
     func restorePanel(_ fill: Color, _ border: Color, _ accent: Color) -> some View {
         clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .elephantoBalancedGlass(tint: accent, radius: 14)
             .background {
                 RestorePanelBackground(fill: fill)
             }
@@ -1970,6 +1978,7 @@ private struct RestorePointHeaderActions: View {
                         .fixedSize()
                         .padding(.horizontal, 10)
                         .frame(height: 30)
+                        .elephantoBalancedGlass(tint: fill ?? tint, radius: 10, surface: .control)
                         .background((fill ?? tint).opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder((border ?? tint).opacity(0.16)))
                         .contentShape(RoundedRectangle(cornerRadius: 10))
@@ -2007,6 +2016,7 @@ struct RestorePointCountBadge: View {
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 8).frame(height: 24)
         .foregroundStyle(ElephantoReadableTint(tint))
+        .elephantoBalancedGlass(tint: tint, radius: 7, surface: .control)
         .background(tint.opacity(scheme == .dark ? 0.12 : 0.07), in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.22), lineWidth: 1).allowsHitTesting(false))
         .accessibilityElement(children: .ignore)

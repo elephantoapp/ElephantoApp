@@ -63,6 +63,7 @@ private struct SecureFieldSurface: ViewModifier {
         let active = focused && enabled
         content
             .frame(height: 34)
+            .elephantoBalancedGlass(tint: accent.fill(for: scheme), radius: 8)
             .background(Color(nsColor: .textBackgroundColor), in: shape)
             .overlay {
                 shape.strokeBorder(active ? accent.border(for: scheme) : Color.primary.opacity(0.25),
@@ -116,6 +117,7 @@ struct ElephantoSecureInput: View {
                 Image(systemName: revealed ? "eye.slash" : "eye")
                     .font(.system(size: 14, weight: .medium))
                     .frame(width: 30, height: 30).contentShape(Rectangle())
+                    .elephantoBalancedGlass(radius: 6, surface: .badge)
             }
             .buttonStyle(.plain).elephantoKeyboardFocusable()
             .keyboardControlLabel((revealed ? "Hide " : "Show ") + visibilityLabel)
@@ -631,7 +633,7 @@ struct ManualPasswordSaveHelper: View {
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                     .hidden().accessibilityHidden(true)
             }.overlay(alignment: .topLeading) {
-                ScrollView {
+                ElephantoVerticalScrollView {
                     Text(status ?? "Clipboard copies clear after 60 seconds unless you copy something else.")
                         .font(.callout).foregroundStyle(ElephantoSecondaryText())
                         .fixedSize(horizontal: false, vertical: true)
@@ -971,7 +973,7 @@ struct ElephantoSecureVisibilitySheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .overlay(alignment: .topLeading) {
-                            ScrollView(.vertical) {
+                            ElephantoVerticalScrollView {
                                 if let message = model.settingsUnreadable
                                     ? "Elephanto Secure settings could not be read. Restore them in Preferences before showing hidden Elephantos."
                                     : inputLimit.message ?? failure {
@@ -1113,6 +1115,7 @@ private struct ArchiveSecurityInset: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     func body(content: Content) -> some View {
         content.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .elephantoBalancedGlass(radius: 11, surface: .badge)
             .background(Color.primary.opacity(scheme == .dark ? 0.045 : 0.025),
                         in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
@@ -1358,6 +1361,7 @@ private struct PasswordChangeDetails: View {
             Divider()
             row("shield", "Recovery keys and Archive Protection", "Recovery keys still work. Archive Protection stays on.")
         }
+        .elephantoBalancedGlass(radius: 10)
         .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.14), lineWidth: 1) }
         .background(NativeLayoutMarker("secure-change-details"))
@@ -1518,7 +1522,7 @@ private struct ArchivePasswordFormFeedback: View {
         }
         .frame(height: guidance == nil ? reservedHeight : nil)
         .overlay(alignment: .topLeading) {
-            ScrollView {
+            ElephantoVerticalScrollView {
                 if let message {
                     SecureErrorRow(message: message, identifier: "secure-new-password-error")
                 } else if let guidance {
@@ -1596,7 +1600,7 @@ struct ArchivePasswordChange: View {
                 Text("Current password").tag(false)
                 Text("Recovery key").tag(true)
             }
-            .pickerStyle(.segmented).elephantoKeyboardFocusable()
+            .pickerStyle(.segmented).elephantoKeyboardFocusable().elephantoNativeControlGlass()
             .keyboardControlLabel("Password verification method").disabled(busy)
             .onChange(of: useRecovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }
             .background(NativeLayoutMarker("secure-change-mode-guidance"))
@@ -1761,7 +1765,7 @@ struct ArchivePasswordSetup: View {
                 Text("Protection on existing archives and backup folders stays unchanged.")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
             } else {
-                ScrollView {
+                ElephantoVerticalScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(recoveries.enumerated()), id: \.offset) { index, value in
                             VStack(alignment: .leading, spacing: 4) {
@@ -1780,7 +1784,7 @@ struct ArchivePasswordSetup: View {
                     .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable().disabled(busy)
                 Text("Keep them separate from your backup drives. If the password, all recovery keys and saved Mac key are lost, those archives cannot be recovered.")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
-                KeyboardToggle("I saved all five recovery keys in a safe place.", isOn: $acknowledged)
+                KeyboardToggle("I saved all five recovery keys in a safe place.", isOn: $acknowledged).elephantoNativeControlGlass()
                     .disabled(!exported || busy)
             }
             ArchivePasswordFormFeedback(message: passwordInputFailure ?? confirmationInputFailure ?? failure)
@@ -1891,7 +1895,7 @@ struct ArchiveUnlockSheet: View {
             Label(scheduled ? "Update Archive Protection" : "Unlock Archive", systemImage: "lock").elephantoIconHoverFeedback().font(.title2.weight(.semibold))
             Picker("Unlock with", selection: $recovery.withControlSound(deferred: true)) {
                 Text("Password").tag(false); Text("Recovery key").tag(true)
-            }.pickerStyle(.segmented).elephantoKeyboardFocusable().disabled(busy)
+            }.pickerStyle(.segmented).elephantoNativeControlGlass().elephantoKeyboardFocusable().disabled(busy)
                 .elephantoClickableShape(cornerRadius: 6)
                 .keyboardControlLabel("Archive unlock method")
                 .onChange(of: recovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }

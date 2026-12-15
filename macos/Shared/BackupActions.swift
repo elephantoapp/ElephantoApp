@@ -148,7 +148,7 @@ struct PauseScheduleOptionsView: View {
                     Text(pauseOption.rawValue).tag(pauseOption)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).elephantoNativeControlGlass()
             .elephantoClickableShape(cornerRadius: 6)
             .keyboardControlLabel("Pause option")
             .labelsHidden()
@@ -181,6 +181,7 @@ struct PauseScheduleOptionsView: View {
                         .padding(.horizontal, 15)
                         .frame(height: 30)
                         .foregroundStyle(.white)
+                        .elephantoBalancedGlass(tint: accentColor, radius: 6, surface: .badge)
                         .background(accentColor, in: RoundedRectangle(cornerRadius: 6))
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -238,7 +239,7 @@ struct PauseScheduleOptionsView: View {
                         .monospacedDigit()
                         .frame(width: 24, alignment: .center)
                 }
-                .fixedSize()
+                .fixedSize().elephantoNativeControlGlass()
                 .accessibilityLabel("Pause duration count")
                 .quickHelp("Choose how many \(durationUnit.title(for: durationCount).lowercased()) to pause.")
 
@@ -255,6 +256,7 @@ struct PauseScheduleOptionsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(tint: accentColor, radius: 10, surface: .badge)
         .background(accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -274,6 +276,7 @@ struct PauseScheduleOptionsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(tint: accentColor, radius: 10, surface: .badge)
         .background(accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -314,6 +317,7 @@ struct PlanScheduleActionButtonStyle: ButtonStyle {
             .foregroundStyle(inactiveOutline ? ElephantoSecondaryText.color(for: scheme) : ink)
             .padding(.horizontal, outlined ? 10 : 4)
             .frame(height: ElephantoControlMetrics.standardHeight)
+            .elephantoBalancedGlass(tint: ink, radius: 7)
             .background(inactiveOutline ? ElephantoActionColors.disabledFill(for: scheme) : surface, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(kind == .discard ? .interaction : [], RoundedRectangle(cornerRadius: 7))
             .overlay {

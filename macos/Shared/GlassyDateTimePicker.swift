@@ -37,6 +37,7 @@ struct GlassyDateTimePicker: View {
             }
             .padding(.horizontal, 11)
             .frame(width: controlWidth, height: 28)
+            .elephantoBalancedGlass(radius: 9, surface: .control)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .consistentControlBorder(cornerRadius: 9)
         }
@@ -62,6 +63,7 @@ struct GlassyDateTimePicker: View {
             }
             .padding(16)
             .frame(width: 310)
+            .elephantoBalancedGlass(radius: 12, surface: .badge)
             .keyboardNavigationScope { isPresented = false }
         }
     }
@@ -86,6 +88,7 @@ struct GlassyDateTimePicker: View {
                     }
                 Spacer()
                 KeyboardButton { moveMonth(-1) } label: { Image(systemName: "chevron.left") }
+                    .elephantoBalancedGlass(radius: 5)
                     .elephantoKeyboardFocusable()
                     .keyboardControlLabel("Previous month")
                     .quickHelp("Previous month")
@@ -93,9 +96,11 @@ struct GlassyDateTimePicker: View {
                     ElephantoSoundPlayer.playSelected()
                     displayedMonth = selection
                 } label: { Image(systemName: "calendar") }
+                    .elephantoBalancedGlass(radius: 5)
                     .elephantoKeyboardFocusable()
                     .quickHelp("Show selected date")
                 KeyboardButton { moveMonth(1) } label: { Image(systemName: "chevron.right") }
+                    .elephantoBalancedGlass(radius: 5)
                     .elephantoKeyboardFocusable()
                     .keyboardControlLabel("Next month")
                     .quickHelp("Next month")
@@ -117,6 +122,7 @@ struct GlassyDateTimePicker: View {
                                 .font(.callout.weight(selected ? .semibold : .regular))
                                 .frame(maxWidth: .infinity, minHeight: 28)
                                 .foregroundStyle(!allowed ? Color.secondary.opacity(0.45) : (selected ? accentTheme.onFill(for: accentScheme) : Color.primary))
+                                .elephantoBalancedGlass(tint: accentTheme.fill(for: accentScheme), radius: 7, surface: .badge)
                                 .background(selected && allowed ? accentTheme.fill(for: accentScheme) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                         }
                         .buttonStyle(.plain)

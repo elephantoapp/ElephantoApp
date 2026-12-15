@@ -172,7 +172,7 @@ private struct PolicyText: View {
     var reachedEnd: (Bool) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        ScrollView {
+        ElephantoVerticalScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(Array(document.blocks.dropFirst(2).enumerated()), id: \.offset) { offset, block in
                     if block.kind == "h2" {
@@ -189,6 +189,7 @@ private struct PolicyText: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24).padding(.vertical, 16)
         }
+        .elephantoBalancedGlass(radius: 10)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
@@ -212,6 +213,7 @@ private struct PolicyHeading: View {
             }
             Spacer()
         }.padding(.horizontal, 24).padding(.vertical, 18)
+        .elephantoBalancedGlass(tint: .blue, surface: .band)
     }
 }
 
@@ -248,11 +250,12 @@ struct ElephantoPolicyReader: View {
                         .buttonStyle(ElephantoDialogActionStyle(prominent: true)).elephantoKeyboardFocusable()
                         .keyboardShortcut(.defaultAction).onExitCommand(perform: done)
                 }.padding(.horizontal, 20).padding(.vertical, 14)
+                .elephantoBalancedGlass()
             } else {
                 Text("Policy unavailable").font(.title2.bold()).padding()
                 Text("This copy of Elephanto is missing the complete policy document. Download a fresh copy from the Elephanto website.")
                     .foregroundStyle(ElephantoSecondaryText()).padding()
-                KeyboardButton("Done", action: done).elephantoKeyboardFocusable().keyboardShortcut(.cancelAction).padding()
+                KeyboardButton("Done", action: done).elephantoNativeControlGlass().elephantoKeyboardFocusable().keyboardShortcut(.cancelAction).padding()
             }
         }
         .frame(width: 720, height: 640)
@@ -302,6 +305,7 @@ struct ElephantoEULAAcceptanceView: View {
                             .overlay(NativeLayoutMarker("eula-consent-explanation").allowsHitTesting(false))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .elephantoBalancedGlass(radius: 9)
                     .background(Color.accentColor.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(ElephantoCardBorder.color(for: colorScheme)).allowsHitTesting(false))
                     .overlay(NativeLayoutMarker("eula-consent-row").allowsHitTesting(false))
@@ -328,11 +332,12 @@ struct ElephantoEULAAcceptanceView: View {
                         .accessibilityIdentifier("accept-eula")
                     }
                 }.padding(.horizontal, 20).padding(.vertical, 14)
+                .elephantoBalancedGlass()
             } else {
                 Text("License unavailable").font(.title2.bold()).padding()
                 Text("The complete license could not be loaded. Download a fresh copy of Elephanto to review and accept it. No acceptance has been recorded.")
                     .foregroundStyle(ElephantoSecondaryText()).padding()
-                KeyboardButton("Quit", action: decline).elephantoKeyboardFocusable().keyboardShortcut(.cancelAction).padding()
+                KeyboardButton("Quit", action: decline).elephantoNativeControlGlass().elephantoKeyboardFocusable().keyboardShortcut(.cancelAction).padding()
             }
         }
         .frame(width: 760, height: 650)

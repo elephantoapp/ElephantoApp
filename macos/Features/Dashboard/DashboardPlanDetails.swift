@@ -132,7 +132,9 @@ extension RemindersContentView {
                 Text(controller.manualBackupProgressDetail).font(.system(size: 12)).foregroundStyle(dashboardSecondaryText)
             }
             dashboardDetailActions
-                .padding(12).background(dashboardAccent.opacity(0.035))
+                .padding(12)
+                    .elephantoBalancedGlass(tint: dashboardAccent)
+                    .background(dashboardAccent.opacity(0.035))
                 .padding(.horizontal, -16).padding(.bottom, -16)
         }
         .foregroundStyle(dashboardPrimaryText)
@@ -174,6 +176,7 @@ extension RemindersContentView {
                     dashboardFolderSize(controller.activeBackupSource, role: "Source", completedAt: completedAt).padding(.top, 3)
                 }
         }.padding(14).frame(maxWidth: .infinity, minHeight: compact ? 88 : 116, maxHeight: .infinity, alignment: .topLeading)
+            .elephantoBalancedGlass(radius: 10)
             .background(dashboardCardSurface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(dashboardDetailBorder))
             .background(NativeLayoutMarker("dashboard-source-card"))
@@ -183,6 +186,7 @@ extension RemindersContentView {
         Image(systemName: icon).font(.system(size: 15, weight: .medium))
             .foregroundStyle(ElephantoReadableTint(tint))
             .frame(width: 30, height: 30)
+            .elephantoBalancedGlass(tint: tint, radius: 8, surface: .icon)
             .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             .accessibilityHidden(true)
     }
@@ -219,6 +223,7 @@ extension RemindersContentView {
         let badge = Label(health, systemImage: failed ? "exclamationmark.triangle" : working ? "ellipsis.circle" : recorded ? "checkmark" : "clock")
             .font(.system(size: 9, weight: .semibold)).foregroundStyle(ElephantoReadableTint(healthTint))
             .padding(.horizontal, 6).padding(.vertical, 4)
+            .elephantoBalancedGlass(tint: healthTint, radius: 12, surface: .badge)
             .background(healthTint.opacity(0.10), in: Capsule()).fixedSize()
         return VStack(alignment: .leading, spacing: 12) {
             DashboardFolderHeaderLayout {
@@ -255,6 +260,7 @@ extension RemindersContentView {
             }
 
         }.padding(14).frame(maxWidth: .infinity, minHeight: 116, maxHeight: .infinity, alignment: .topLeading)
+            .elephantoBalancedGlass(tint: failed ? .orange : tint, radius: 10, surface: .badge)
             .background((failed ? Color.orange : tint).opacity(colorScheme == .dark ? 0.07 : 0.045), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke((failed ? Color.orange : tint).opacity(0.22)))
             .background(NativeLayoutMarker("dashboard-destination-card-" + String(index)))
@@ -764,7 +770,7 @@ struct DashboardScheduleSummary: View {
             Image(systemName: "calendar").foregroundStyle(accent).accessibilityHidden(true)
             Text("Run schedule").foregroundStyle(secondary)
             KeyboardButton("View calendar", action: viewCalendar)
-                .buttonStyle(.plain).foregroundStyle(accent)
+                .elephantoPlainGlassButton().foregroundStyle(accent)
                 .font(.system(size: 12, weight: .semibold))
                 .elephantoKeyboardFocusable().keyboardControlLabel("View plan calendar")
         }

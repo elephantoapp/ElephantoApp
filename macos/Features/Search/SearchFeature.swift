@@ -252,9 +252,11 @@ struct ElephantoAnchoredSearchPanel<Content: View>: NSViewRepresentable {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .elephantoBalancedGlass(radius: 18, surface: .popover)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .environment(\.colorScheme, context.environment.colorScheme)
+            .environment(\.elephantoLiquidGlass, context.environment.elephantoLiquidGlass)
             .environment(\.scenePhase, context.environment.scenePhase)
             .environment(\.elephantoMotionOverride, context.environment.accessibilityReduceMotion ? false : context.environment.elephantoMotionOverride))
         coordinator.scheme = context.environment.colorScheme
@@ -386,7 +388,7 @@ struct ElephantoAnchoredSearchPanel<Content: View>: NSViewRepresentable {
                 panel.frame.height - overhead - footerHeight))
             let body = content.environment(\.elephantoSearchViewportHeight, viewportHeight)
             if panel.frame.height < overhead + footerHeight + 80 {
-                host.rootView = AnyView(ScrollView { body.fixedSize(horizontal: false, vertical: true) })
+                host.rootView = AnyView(ElephantoVerticalScrollView { body.fixedSize(horizontal: false, vertical: true) })
             } else { host.rootView = AnyView(body) }
         }
         private func installDismissal(parent: NSWindow) {
@@ -443,6 +445,7 @@ private struct SearchExtensionActionStyle: ButtonStyle {
             .font(.system(size: 11, weight: prominent ? .semibold : .regular))
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .padding(.horizontal, 8).frame(minWidth: 52, minHeight: 24)
+            .elephantoBalancedGlass(radius: 7, surface: .badge)
             .background(prominent ? Color.accentColor : (scheme == .dark ? Color(white: 0.16) : Color.white),
                         in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7)
@@ -462,6 +465,7 @@ private struct SearchRefinementInputChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(height: height)
+            .elephantoBalancedGlass(radius: 7)
             .background(Color.accentColor.opacity(hovered && enabled ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 7))
             .overlay {
                 RoundedRectangle(cornerRadius: 7)
@@ -874,6 +878,7 @@ enum ElephantoSearchStatus: Equatable {
     case needsMoreCharacters
     case searching
     case ready
+    case fileSearchFailed
     case noResults
     case unavailable(String)
 }
@@ -937,6 +942,7 @@ final class ElephantoSearchController: NSObject, ObservableObject {
     @Published private(set) var externalLocations: [ElephantoSearchLocation] = []
     @Published private(set) var iCloudRoot: URL?
 
+    private let startMetadataQuery: (NSMetadataQuery) -> Bool
     private var metadataQuery: NSMetadataQuery?
     private var notificationTokens: [NSObjectProtocol] = []
     private var volumeNotificationTokens: [NSObjectProtocol] = []
@@ -952,6 +958,10 @@ final class ElephantoSearchController: NSObject, ObservableObject {
     private var supplementalResults: [ElephantoSearchResult] = []
     private var allResults: [ElephantoSearchResult] = []
     private var metadataConsumption: MetadataConsumption?
+
+    var hasCompletedResults: Bool {
+        status == .ready || (status == .fileSearchFailed && !results.isEmpty)
+    }
 
     var totalPages: Int {
         guard totalResultCount > 0 else { return 0 }
@@ -973,7 +983,8 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         ElephantoSearchClipboard.text(for: allResults)
     }
 
-    override init() {
+    init(startMetadataQuery: @escaping (NSMetadataQuery) -> Bool = { $0.start() }) {
+        self.startMetadataQuery = startMetadataQuery
         super.init()
         refreshAvailableLocationsInBackground(force: true)
         let workspaceCenter = NSWorkspace.shared.notificationCenter
@@ -1232,9 +1243,10 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         }
         notificationTokens = [finished]
 
-        guard query.start() else {
+        guard startMetadataQuery(query) else {
             cancelMetadataQuery()
-            replaceResults([], status: .unavailable("Search could not start. Try again in a moment."))
+            // The ordered local matches above do not depend on Spotlight.
+            status = .fileSearchFailed
             return
         }
 
@@ -1686,7 +1698,7 @@ extension RemindersContentView {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(ElephantoSecondaryText())
                 }
-                .buttonStyle(.plain)
+                .elephantoPlainGlassButton(radius: 10)
                 .elephantoKeyboardFocusable()
                 .quickHelp("Close Search")
                 .keyboardControlLabel("Close Search")
@@ -1695,6 +1707,7 @@ extension RemindersContentView {
         .font(.system(size: compact ? 13 : 14))
         .padding(.horizontal, 11)
         .frame(height: compact ? 32 : 34)
+        .elephantoBalancedGlass(radius: 9, surface: .control)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.82),
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay {
@@ -1732,7 +1745,7 @@ extension RemindersContentView {
             }
         }
         .background(ElephantoAnchoredSearchPanel(isPresented: $isSearchPresented, compact: compact,
-            footerHeight: (searchController.status == .ready && searchController.totalPages > 1 ? 26 : 0)
+            footerHeight: (searchController.hasCompletedResults && searchController.totalPages > 1 ? 26 : 0)
                 + ((searchLocation.kind == .mac || searchLocation.kind == .all) && !controller.fullDiskAccessGranted ? 44 : 0)) {
             ElephantoSearchPopover(
                 controller: searchController,
@@ -1757,7 +1770,8 @@ extension RemindersContentView {
                 onOpenPrivacySettings: controller.openPrivacySettings,
                 onClose: {
                     dismissSearch(clearQuery: true)
-                }
+                },
+                onRetrySearch: { refreshSearchResults(immediate: true) }
             )
             .transaction { transaction in
                 // Search must remain stable even if a surrounding view starts
@@ -1927,7 +1941,7 @@ extension RemindersContentView {
             (.elephantoPlan, "Open Elephanto Plan", "View or change your backup plan", "backup plan source destination modify elephantos"),
             (.history, "View Elephanto Config History", "Review plan changes and activity", "configuration schedule folders archival retention activity timeline logs daily weekly next run pause skip stop scheduler"),
             (.restore, "Open Restore Center", "Browse and restore backed-up files", "restore recovery backed up files archives"),
-            (.preferences, "Open Preferences", "Adjust app settings and behavior", "settings advanced exclusions sounds updates"),
+            (.preferences, "Open Preferences", "Adjust app settings and behavior", "settings advanced exclusions sounds updates liquid glass"),
             (.help, "Open Help and Support", "Find answers and support options", "help support faq troubleshooting")
         ]
 
@@ -2059,6 +2073,7 @@ struct ElephantoSearchPopover: View {
     let onSearchAll: () -> Void
     let onOpenPrivacySettings: () -> Void
     let onClose: () -> Void
+    var onRetrySearch: (() -> Void)? = nil
     var externalDeviceSpaceReader: @Sendable (URL) -> ElephantoSearchDeviceSpace? = { ElephantoSearchDeviceSpace.load($0) }
     @State private var showingCustomExtension = false
     @State private var showingFileTypePicker = false
@@ -2087,6 +2102,7 @@ struct ElephantoSearchPopover: View {
             searchPanelHeader
             locationFilters
                 .padding(compact ? 8 : 10)
+                .elephantoBalancedGlass(radius: 11, surface: .band)
                 .background(searchCardFill, in: RoundedRectangle(cornerRadius: 11))
                 .overlay { RoundedRectangle(cornerRadius: 11).stroke(searchCardBorder, lineWidth: 1).allowsHitTesting(false) }
             searchRefinementControls
@@ -2113,7 +2129,7 @@ struct ElephantoSearchPopover: View {
                     .font(.caption)
                     .foregroundStyle(ElephantoSecondaryText())
                 }
-                if controller.status == .ready {
+                if controller.hasCompletedResults {
                     Text("\(controller.totalResultCount) results")
                         .font(.caption).foregroundStyle(ElephantoSecondaryText())
                 }
@@ -2129,7 +2145,7 @@ struct ElephantoSearchPopover: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 if showingFileTypePicker {
-                    ScrollView {
+                    ElephantoVerticalScrollView {
                         VStack(spacing: 8) {
                             fileTypePicker
                         }
@@ -2143,7 +2159,7 @@ struct ElephantoSearchPopover: View {
 
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: compact ? 8 : 10) {
-            if controller.status == .ready, controller.totalPages > 1 {
+            if controller.hasCompletedResults, controller.totalPages > 1 {
                 paginationControls.frame(height: 26)
             }
             if (location.kind == .mac || location.kind == .all), !fullDiskAccessGranted {
@@ -2152,7 +2168,7 @@ struct ElephantoSearchPopover: View {
 
             ElephantoSectionDivider()
             HStack(spacing: 8) {
-                if controller.status == .ready {
+                if controller.hasCompletedResults {
                     Text(controller.pageSummary)
                         .lineLimit(1)
                         .foregroundStyle(ElephantoSecondaryText())
@@ -2166,7 +2182,7 @@ struct ElephantoSearchPopover: View {
                 .disabled(query.isEmpty)
                 .quickHelp(query.isEmpty ? "Enter a search to enable Clear." : "Clear the current search. Command-Delete.")
                 .keyboardControlLabel("Clear Search")
-                if controller.status == .ready, controller.totalResultCount > 0 {
+                if controller.hasCompletedResults, controller.totalResultCount > 0 {
                     KeyboardButton {
                         copyAllSearchResults()
                     } label: {
@@ -2286,7 +2302,7 @@ struct ElephantoSearchPopover: View {
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle.fill")
                 }
-                .buttonStyle(.plain)
+                .elephantoPlainGlassButton()
                 .elephantoKeyboardFocusable()
                 .foregroundStyle(Color.accentColor)
                 .quickHelp("Clear file type filters")
@@ -2312,6 +2328,7 @@ struct ElephantoSearchPopover: View {
         }
         .font(.caption)
         .padding(compact ? 8 : 10)
+        .elephantoBalancedGlass(radius: 11)
         .background(searchCardFill, in: RoundedRectangle(cornerRadius: 11))
         .overlay { RoundedRectangle(cornerRadius: 11).stroke(searchCardBorder, lineWidth: 1).allowsHitTesting(false) }
     }
@@ -2398,6 +2415,7 @@ struct ElephantoSearchPopover: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 7)
             .foregroundStyle(scopeTint(target.kind))
+            .elephantoBalancedGlass(tint: scopeTint(target.kind), radius: 8, surface: .control)
             .background(scopeTint(target.kind).opacity(location.id == target.id ? 0.14 : 0.04),
                         in: RoundedRectangle(cornerRadius: 8))
             .overlay { RoundedRectangle(cornerRadius: 8)
@@ -2479,6 +2497,7 @@ struct ElephantoSearchPopover: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 7)
                 .foregroundStyle(scopeTint(.external))
+                .elephantoBalancedGlass(tint: scopeTint(.external), radius: 8, surface: .control)
                 .background(scopeTint(.external).opacity(location.kind == .external ? 0.14 : 0.04),
                             in: RoundedRectangle(cornerRadius: 8))
                 .overlay { RoundedRectangle(cornerRadius: 8)
@@ -2576,6 +2595,7 @@ struct ElephantoSearchPopover: View {
             }
         }
         .padding(10)
+        .elephantoBalancedGlass(radius: 9)
         .background(Color.accentColor.opacity(colorScheme == .dark ? 0.045 : 0.025), in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).stroke(searchCardBorder, lineWidth: 1).allowsHitTesting(false) }
     }
@@ -2609,7 +2629,7 @@ struct ElephantoSearchPopover: View {
                         .padding(.vertical, 4)
                         .background(Color.accentColor.opacity(0.10), in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .elephantoPlainGlassButton(radius: 14)
                     .elephantoKeyboardFocusable()
                     .keyboardControlLabel("Remove \(chip.title) filter")
                     .quickHelp("Remove \(chip.title) filter")
@@ -2700,7 +2720,7 @@ struct ElephantoSearchPopover: View {
                 .contentShape(Rectangle())
 
         }
-        .buttonStyle(.plain)
+        .elephantoPlainGlassButton()
         .elephantoKeyboardFocusable()
         .controlSize(.mini)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2728,6 +2748,7 @@ struct ElephantoSearchPopover: View {
                 .quickHelp("Open macOS Privacy & Security settings.")
         }
         .padding(compact ? 6 : 8)
+        .elephantoBalancedGlass(radius: 8)
         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 
@@ -2738,6 +2759,7 @@ struct ElephantoSearchPopover: View {
                 ElephantoSoundPlayer.playSelected()
                 controller.showPreviousPage()
             }
+            .elephantoNativeControlGlass()
             .disabled(!controller.hasPreviousPage)
             .elephantoKeyboardFocusable()
             .quickHelp("Show the previous 250 search results.")
@@ -2750,6 +2772,7 @@ struct ElephantoSearchPopover: View {
                 ElephantoSoundPlayer.playSelected()
                 controller.showNextPage()
             }
+            .elephantoNativeControlGlass()
             .disabled(!controller.hasNextPage)
             .elephantoKeyboardFocusable()
             .quickHelp("Show the next 250 search results.")
@@ -2776,6 +2799,21 @@ struct ElephantoSearchPopover: View {
                           detail: "Looking in \(locationTitle).")
         case let .unavailable(message):
             searchMessage(symbol: "exclamationmark.triangle", title: "Search unavailable", detail: message)
+        case .fileSearchFailed:
+            HStack(spacing: 8) {
+                Label("File search couldn’t start.", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+                if let retry = onRetrySearch {
+                    searchRecoveryAction("Retry", symbol: "arrow.clockwise", controlLabel: "Retry file search") {
+                        ElephantoSoundPlayer.playSelected()
+                        retry()
+                    }
+                }
+            }
+            .padding(8)
+            .background(searchCardFill, in: RoundedRectangle(cornerRadius: 9))
+            if !controller.results.isEmpty { resultsList }
         case .noResults:
             noResults
         case .searching, .ready:
@@ -2807,6 +2845,7 @@ struct ElephantoSearchPopover: View {
         .padding(.horizontal, 8)
         .padding(.vertical, compactQuickActions ? 4 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(radius: 9)
         .background(searchCardFill, in: RoundedRectangle(cornerRadius: 9))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("search-introduction")
@@ -2815,7 +2854,7 @@ struct ElephantoSearchPopover: View {
 
     private var resultsList: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ElephantoVerticalScrollView {
                 LazyVStack(alignment: .leading, spacing: compactQuickActions ? 8 : 12) {
                     ForEach(ElephantoSearchResultCategory.allCases, id: \.self) { category in
                         let matches = controller.results.filter { $0.category == category }
@@ -2926,7 +2965,7 @@ struct ElephantoSearchPopover: View {
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.borderless).elephantoBalancedGlass(radius: 7, surface: .control)
                     .elephantoKeyboardFocusable()
                     .quickHelp("Select this backed-up item in Restore Center")
                     .keyboardControlLabel("Restore \(result.title)")
@@ -2942,7 +2981,7 @@ struct ElephantoSearchPopover: View {
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.borderless).elephantoBalancedGlass(radius: 7, surface: .control)
                 .elephantoKeyboardFocusable()
                 .quickHelp("Copy path")
                 .keyboardControlLabel("Copy path for \(result.title)")
@@ -2952,7 +2991,7 @@ struct ElephantoSearchPopover: View {
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 30, height: 30)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.borderless).elephantoBalancedGlass(radius: 7, surface: .control)
                 .elephantoKeyboardFocusable()
                 .quickHelp("Show in Finder")
                 .keyboardControlLabel("Show \(result.title) in Finder")
@@ -3022,6 +3061,7 @@ struct ElephantoSearchPopover: View {
                     }
                 }
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .elephantoBalancedGlass(radius: 11)
                 .background(searchCardFill, in: RoundedRectangle(cornerRadius: 11))
             }
         }
@@ -3057,6 +3097,7 @@ struct ElephantoSearchPopover: View {
             Spacer(minLength: 0)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(radius: 11)
         .background(searchCardFill, in: RoundedRectangle(cornerRadius: 11))
     }
 

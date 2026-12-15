@@ -12,6 +12,7 @@ enum AppPreferencesReset {
         [
             "appearanceMode": AppAppearance.defaultAppearance.rawValue,
             ElephantoAccentTheme.preferenceKey: ElephantoAccentTheme.blue.rawValue,
+            ElephantoLiquidGlass.preferenceKey: ElephantoLiquidGlass.defaultChoice.rawValue,
             "hourFormat": "24",
             "controlSoundsEnabled": true,
             AppLaunchSound.enabledKey: true,
@@ -82,6 +83,7 @@ extension RemindersContentView {
         Image(systemName: symbol).elephantoIconHoverFeedback()
             .elephantoIconEntrance()
             .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(ElephantoBlueIconInk(tint: tint))
             .elephantoIconTile(tint: tint, size: 30)
             .accessibilityHidden(true)
     }
@@ -119,7 +121,7 @@ extension RemindersContentView {
                     Text("24HR").tag("24")
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).elephantoNativeControlGlass()
                 .elephantoKeyboardFocusable()
                 .controlSize(ElephantoControlMetrics.standardControlSize)
                 .frame(width: ElephantoControlMetrics.standardWidth)
@@ -170,7 +172,31 @@ extension RemindersContentView {
         .onAppear { controller.refreshGlobalBackupControl() }
     }
 
-    /// Reports the app's current ability to read Full Disk Access-protected data.
+    private var liquidGlassPicker: some View {
+        KeyboardMenu(customLabel: true, popoverWidth: 190, choiceSpacing: 2) {
+            ForEach(ElephantoLiquidGlass.allCases) { choice in
+                KeyboardButton {
+                    liquidGlassName = choice.rawValue
+                    playControlSound()
+                } label: {
+                    ElephantoPickerChoiceRow(selected: liquidGlass == choice,
+                                             accentColor: appControlTint, minimumHeight: 32) {
+                        Text(choice.rawValue).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.buttonStyle(.plain).keyboardControlLabel("Use " + choice.rawValue + " Liquid Glass")
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Text(liquidGlass.rawValue)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }.padding(.horizontal, 10).frame(height: ElephantoControlMetrics.standardHeight)
+                .elephantoBalancedGlass(tint: appAccent, radius: 7, surface: .control)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).consistentControlBorder().keyboardControlLabel("Liquid Glass")
+            .accessibilityValue(liquidGlass.rawValue)
+    }
+
     var storageMapPreferencesGroup: some View {
         let settings = StorageMapColorSettings(name: storageMapPaletteName)
         let palette = settings.palette
@@ -198,8 +224,14 @@ extension RemindersContentView {
                         Text(accentTheme.rawValue); Spacer(minLength: 0)
                         Image(systemName: "chevron.up.chevron.down").font(.caption)
                     }.padding(.horizontal, 10).frame(height: ElephantoControlMetrics.standardHeight)
+                        .elephantoBalancedGlass(tint: appAccent, radius: 7, surface: .control)
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).consistentControlBorder().keyboardControlLabel("Elephanto accent color")
+            }
+            listDivider
+            preferenceRow("Liquid Glass", subtitle: "Adjust reflections on panels and controls.",
+                icon: "drop.fill", tint: teal) {
+                liquidGlassPicker
             }
             listDivider
             preferenceRow("Map color", subtitle: hideExplorerPageMap ? "Show the results map to change its color." : palette.summary, icon: "chart.pie.fill", tint: teal) {
@@ -223,6 +255,7 @@ extension RemindersContentView {
                         Text(palette.rawValue); Spacer(minLength: 0)
                         Image(systemName: "chevron.up.chevron.down").font(.caption)
                     }.padding(.horizontal, 10).frame(height: ElephantoControlMetrics.standardHeight)
+                        .elephantoBalancedGlass(radius: 7, surface: .control)
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).consistentControlBorder().keyboardControlLabel("Storage map color")
                     .disabled(hideExplorerPageMap)
@@ -285,13 +318,14 @@ extension RemindersContentView {
                                     .keyboardControlLabel("Full Disk Access granted")
                                     .background(NativeLayoutMarker("preferences-permission-badge"))
                             } else {
+                                let badge = RoundedRectangle(cornerRadius: 10.5, style: .circular)
                                 Label(controller.fullDiskAccessDenied ? FullDiskAccessPresentation.deniedTitle : FullDiskAccessPresentation.unverifiedTitle, systemImage: "exclamationmark.circle.fill")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(ElephantoReadableTint(.orange))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(Color.orange.opacity(0.13), in: Capsule())
-                                    .overlay(Capsule().strokeBorder(Color.orange.opacity(0.28), lineWidth: 1))
+                                    .background(Color.orange.opacity(0.13), in: badge)
+                                    .overlay(badge.strokeBorder(Color.orange.opacity(0.28), lineWidth: 1))
                                     .fixedSize(horizontal: true, vertical: false)
                                     .background(NativeLayoutMarker("preferences-permission-badge"))
                             }
@@ -469,7 +503,7 @@ extension RemindersContentView {
 
                         TextField("Size", value: maximumFileSizeBinding, format: .number)
                             .literalTextInput()
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.roundedBorder).elephantoNativeControlGlass()
                             .controlSize(ElephantoControlMetrics.standardControlSize)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 66)
@@ -480,7 +514,7 @@ extension RemindersContentView {
                         Stepper("", value: maximumFileSizeBinding.withControlSound(deferred: true), in: 1...1_000_000, step: 50)
                             .labelsHidden()
                             .elephantoKeyboardFocusable()
-                            .controlSize(ElephantoControlMetrics.standardControlSize)
+                            .controlSize(ElephantoControlMetrics.standardControlSize).elephantoNativeControlGlass()
                             .disabled(!controller.excludeFilesLargerThan)
                     }
                 }
@@ -536,7 +570,7 @@ extension RemindersContentView {
                             playControlSound()
                             controller.setPrimaryBackupDefaultFolder(nil)
                         } label: { Text("Reset Location") }
-                        .buttonStyle(.bordered).elephantoKeyboardFocusable()
+                        .buttonStyle(.bordered).elephantoKeyboardFocusable().elephantoNativeControlGlass()
                         .keyboardControlLabel("Reset default backup location")
                     }
                     KeyboardButton {
@@ -656,7 +690,7 @@ extension RemindersContentView {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
-                            .buttonStyle(.plain)
+                            .elephantoPlainGlassButton(radius: 8)
                             .elephantoKeyboardFocusable()
                             .foregroundStyle(ElephantoSecondaryText())
                             .keyboardControlLabel("Remove excluded folder \(path)")
@@ -664,6 +698,7 @@ extension RemindersContentView {
                         }
                         .padding(.horizontal, 10)
                         .frame(height: 30)
+                        .elephantoBalancedGlass(radius: 8, surface: .badge)
                         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
@@ -688,7 +723,7 @@ extension RemindersContentView {
                 Spacer(minLength: 12)
                 TextField("Extension", text: $excludedFileExtensionDraft)
                     .literalTextInput()
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.roundedBorder).elephantoNativeControlGlass()
                     .controlSize(ElephantoControlMetrics.standardControlSize)
                     .frame(width: ElephantoControlMetrics.standardWidth)
                     .onSubmit { addExcludedFileExtension() }
@@ -720,7 +755,7 @@ extension RemindersContentView {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
-                            .buttonStyle(.plain)
+                            .elephantoPlainGlassButton(radius: 8)
                             .elephantoKeyboardFocusable()
                             .foregroundStyle(ElephantoSecondaryText())
                             .keyboardControlLabel("Remove .\(fileExtension) exclusion")
@@ -729,6 +764,7 @@ extension RemindersContentView {
                         .font(ElephantoTypography.supporting)
                         .padding(.horizontal, 9)
                         .frame(height: 28)
+                        .elephantoBalancedGlass(tint: brandPurple, radius: 14)
                         .background(brandPurple.opacity(0.10), in: Capsule())
                     }
                 }
@@ -773,6 +809,7 @@ extension RemindersContentView {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .elephantoKeyboardFocusable()
+        .elephantoBalancedGlass(radius: 7, surface: .control)
         .consistentControlBorder()
         .frame(width: AppAppearance.controlWidth, alignment: .trailing)
         .keyboardControlLabel("App appearance")
@@ -804,6 +841,7 @@ extension RemindersContentView {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .elephantoKeyboardFocusable()
+        .elephantoBalancedGlass(radius: 7, surface: .control)
         .consistentControlBorder()
         .disabled(!controlSoundsEnabled)
         .keyboardControlLabel("Interaction sound")
@@ -856,6 +894,7 @@ private struct HistoryRetentionPreferences: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "clock.arrow.circlepath").font(.system(size: 14, weight: .medium))
+                .foregroundStyle(ElephantoBlueIconInk(tint: .blue))
                 .elephantoIconTile(tint: .blue, size: 30).accessibilityHidden(true)
                 .background(NativeLayoutMarker("preferences-history-icon"))
             VStack(alignment: .leading, spacing: 5) {
@@ -1117,20 +1156,20 @@ private struct DuplicateFileTypesPreferences: View {
                         checkmark(selected: allSelected, mixed: !allSelected && !draft.selectedTypes.isEmpty)
                         Text("All file types").font(.system(size: 12, weight: .semibold))
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).elephantoKeyboardFocusable()
+                }.elephantoPlainGlassButton().elephantoKeyboardFocusable()
                     .keyboardControlLabel("Include all file types in duplicate checks")
                     .accessibilityValue(allSelected ? "Selected" : draft.selectedTypes.isEmpty ? "Not selected" : "Partially selected")
                     .accessibilityAddTraits(allSelected ? .isSelected : [])
                     .quickHelp("Select or clear the file-type categories while keeping custom include and exclude rules.")
                 Spacer(minLength: 8)
                 KeyboardButton("Reset to All") { draft = .all; resetCustomEditors() }
-                    .buttonStyle(.plain).elephantoKeyboardFocusable()
+                    .elephantoPlainGlassButton().elephantoKeyboardFocusable()
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(ink)
                     .disabled(!canResetToAll).opacity(canResetToAll ? 1 : 0.42)
                     .keyboardControlLabel("Reset duplicate checks to all file types")
                     .quickHelp("Select every category and remove all custom include and exclude rules.")
                 KeyboardButton("Clear") { clearSelectedFileTypes() }
-                    .buttonStyle(.plain).elephantoKeyboardFocusable()
+                    .elephantoPlainGlassButton().elephantoKeyboardFocusable()
                     .font(.system(size: 11, weight: .semibold)).foregroundStyle(ElephantoSecondaryText())
                     .keyboardControlLabel("Clear duplicate check file types")
                     .quickHelp("Clear categories and custom includes. Custom exclusions are kept.")
@@ -1138,7 +1177,7 @@ private struct DuplicateFileTypesPreferences: View {
             divider
             // Exactly one scroller: the header, All controls and footer stay put.
             ScrollViewReader { scrollProxy in
-                ScrollView(.vertical) {
+                ElephantoVerticalScrollView {
                     VStack(spacing: 0) {
                         ForEach(DuplicateCheckFileType.allCases) { type in
                             typeRow(type)
@@ -1177,6 +1216,7 @@ private struct DuplicateFileTypesPreferences: View {
             }.frame(height: 26).padding(.horizontal, 14).padding(.vertical, 10)
         }
         .frame(width: 360)
+        .elephantoBalancedGlass(radius: 14, surface: .panel)
         .background(Color(nsColor: .windowBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .background(DuplicateFileTypesPopupOwnerMarker(owner: popupOwner).frame(width: 0, height: 0))
@@ -1203,6 +1243,7 @@ private struct DuplicateFileTypesPreferences: View {
                     Text("Custom file types").font(ElephantoTypography.rowTitle)
                     Spacer(minLength: 4)
                 }.padding(.horizontal, 14).frame(height: 38).contentShape(Rectangle())
+                .elephantoBalancedGlass(surface: .band)
             }.buttonStyle(.plain).elephantoKeyboardFocusable()
                 .keyboardControlLabel("Custom duplicate file types")
                 .accessibilityValue(customExpanded ? "Expanded" : "Collapsed")
@@ -1211,7 +1252,7 @@ private struct DuplicateFileTypesPreferences: View {
                 VStack(alignment: .leading, spacing: 10) {
                     DuplicateFileTypesModeControl(includeMode: $includeMode,
                         includedCount: draft.customIncludedExtensions.count,
-                        excludedCount: draft.customExcludedExtensions.count)
+                        excludedCount: draft.customExcludedExtensions.count).elephantoNativeControlGlass()
                     .frame(maxWidth: .infinity)
                     .keyboardControlLabel("Custom duplicate extension rule")
                     .accessibilityIdentifier("preferences-duplicates-custom-mode")
@@ -1247,6 +1288,7 @@ private struct DuplicateFileTypesPreferences: View {
                     .disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(3)
+            .elephantoBalancedGlass(radius: 8)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(line).allowsHitTesting(false))
             .background(NativeLayoutMarker("preferences-duplicates-custom-entry-row").allowsHitTesting(false))
@@ -1270,6 +1312,7 @@ private struct DuplicateFileTypesPreferences: View {
                                 .keyboardControlLabel("Remove " + (including ? "included" : "excluded") + " ." + value + " duplicate extension")
                         }.font(ElephantoTypography.supporting)
                             .padding(.horizontal, 8).frame(height: 26)
+                            .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), radius: 13)
                             .background(accentTheme.subtleSurface(for: scheme), in: Capsule())
                             .accessibilityIdentifier("preferences-duplicates-custom-" + category + "-" + value)
                     }
@@ -1330,6 +1373,7 @@ private struct DuplicateFileTypesPreferences: View {
                 Image(systemName: type.systemImage).font(.system(size: 13, weight: .medium))
                     .foregroundStyle(ElephantoSecondaryText())
                     .frame(width: 28, height: 28)
+                    .elephantoBalancedGlass(tint: .indigo, radius: 9, surface: .icon)
                     .background(Color.indigo.opacity(scheme == .dark ? 0.18 : 0.09), in: RoundedRectangle(cornerRadius: 9))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -1339,6 +1383,7 @@ private struct DuplicateFileTypesPreferences: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 14).frame(height: 48)
+            .elephantoBalancedGlass(tint: accentTheme.fill(for: scheme), surface: .badge)
             .background(selected ? accentTheme.subtleSurface(for: scheme).opacity(0.25) : Color.clear)
             .contentShape(Rectangle())
         }

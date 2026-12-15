@@ -289,6 +289,7 @@ extension RemindersContentView {
                                           completedAt: historySelectedDestinationCompletionDate)
                 }
                 .padding(.horizontal, 12)
+                .elephantoBalancedGlass(radius: 12)
                 .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.025),
                             in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -759,6 +760,7 @@ extension RemindersContentView {
             )) {
                 Label(ElephantoActivityFilter.all.title, systemImage: ElephantoActivityFilter.all.icon)
             }
+            .elephantoNativeControlGlass()
             .keyboardControlLabel(ElephantoActivityFilter.all.title)
             Divider()
             ForEach(ElephantoActivityFilter.allCases.filter { $0 != .all }) { filter in
@@ -774,6 +776,7 @@ extension RemindersContentView {
                 )) {
                     Label(filter.title, systemImage: filter.icon)
                 }
+                .elephantoNativeControlGlass()
                 .keyboardControlLabel(filter.title)
             }
         } label: {
@@ -929,6 +932,7 @@ extension RemindersContentView {
                             Spacer()
                             Text("\(min(count, rows.count)) of \(rows.count)").monospacedDigit()
                         }.font(.system(size: 12)).padding(12)
+                            .elephantoBalancedGlass(tint: historyActivityPalette.fill, radius: 9, surface: .control)
                             .background(historyActivityPalette.fill.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
                     }.buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(historyActivityPalette.ink))
                         .elephantoKeyboardFocusable()
@@ -954,7 +958,7 @@ extension RemindersContentView {
                     }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7)
                         .background(Color.orange.opacity(0.08), in: Capsule())
                         .contentShape(Capsule())
-                }.buttonStyle(.plain).elephantoKeyboardFocusable()
+                }.elephantoPlainGlassButton(radius: 16).elephantoKeyboardFocusable()
                     .elephantoClickableShape(cornerRadius: .infinity)
                     .keyboardControlLabel((expandedHistoryIncidents.contains(row.id) ? "Hide" : "Show") + " repeated History attempts " + row.id)
                     .accessibilityValue("\(row.events.count) attempts, " + (expandedHistoryIncidents.contains(row.id) ? "Expanded" : "Collapsed"))
@@ -998,6 +1002,7 @@ extension RemindersContentView {
         .foregroundStyle(ElephantoSecondaryText())
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 38)
+        .elephantoBalancedGlass(surface: .band)
         .background { Rectangle().fill(historyInsetBackground) }
     }
 
@@ -1170,6 +1175,7 @@ extension RemindersContentView {
         .font(.system(size: 12))
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoBalancedGlass(tint: color, radius: 11, surface: .badge)
         .background(color.opacity(colorScheme == .dark ? 0.11 : 0.055),
                     in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
@@ -1367,6 +1373,7 @@ struct DestinationStatusSelectionRows: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: selected ? 76 : 64, alignment: .topLeading)
+        .elephantoBalancedGlass(tint: accent, radius: 11)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
             .fill(accent)
             .modifier(DestinationSelectionOpacity(opacity: selected ? selectedFill : unselectedFill)))
@@ -1452,6 +1459,7 @@ struct DestinationStatusSelectionRows: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+            .elephantoBalancedGlass(tint: accent, surface: .badge)
             .background(destinationFill(accent: accent, selected: safeSelection == index))
             .contentShape(Rectangle())
         }
@@ -1500,6 +1508,7 @@ struct DestinationStatusSelectionRows: View {
             }
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+            .elephantoBalancedGlass(tint: accent, surface: .badge)
             .background(destinationFill(accent: accent, selected: safeSelection == index))
             .contentShape(Rectangle())
         }
@@ -1717,10 +1726,29 @@ struct FolderPickerHeaderStyle: ViewModifier {
     }
 }
 
+/// Match the adjacent Edit plan control in Lime. Menu entries and source
+/// indicators elsewhere retain their own role colors.
+struct FolderHeaderSurface: ViewModifier {
+    let tint: Color
+    let radius: CGFloat
+    @Environment(\.elephantoAccentTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content
+            .elephantoBalancedGlass(tint: theme == .lime ? theme.fill(for: scheme) : tint, radius: radius)
+            .background(theme == .lime && enabled ? theme.subtleSurface(for: scheme) : .clear,
+                        in: RoundedRectangle(cornerRadius: radius))
+    }
+}
+
 struct FolderFinderButton: View {
     var label = "Open selected Elephanto folder in Finder"
     let tint: Color
     let action: () -> Void
+    @Environment(\.elephantoAccentTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         KeyboardButton {
@@ -1729,8 +1757,9 @@ struct FolderFinderButton: View {
         } label: {
             Image(systemName: "binoculars.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ElephantoReadableTint(tint))
+                .foregroundStyle(theme == .lime ? theme.foreground(for: scheme) : ElephantoReadableTint.color(tint, for: scheme))
                 .frame(width: 24, height: 24)
+                .modifier(FolderHeaderSurface(tint: tint, radius: 6))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1745,14 +1774,20 @@ struct FolderPickerTitle: View {
     let accentColor: Color
     var titleStyle = AnyShapeStyle(Color.primary)
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.elephantoAccentTheme) private var theme
+
+    private var folderInk: Color {
+        if theme == .lime { return theme.foreground(for: colorScheme) }
+        return colorScheme == .dark
+            ? Color(.sRGB, red: 0.33, green: 0.70, blue: 1)
+            : ElephantoReadableTint.color(accentColor, for: .light)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "folder.fill")
                 .font(.system(size: 20))
-                .foregroundStyle(colorScheme == .dark
-                    ? Color(.sRGB, red: 0.33, green: 0.70, blue: 1)
-                    : ElephantoReadableTint.color(accentColor, for: .light))
+                .foregroundStyle(folderInk)
                 .elephantoFolderHoverFeedback().elephantoIconEntrance()
                 .frame(width: 20, height: 20).fixedSize().accessibilityHidden(true)
                 .background(NativeLayoutMarker("compact-plan-name-icon"))
@@ -1761,10 +1796,12 @@ struct FolderPickerTitle: View {
                 .lineLimit(1).truncationMode(.middle)
                 .background(NativeLayoutMarker("compact-plan-name"))
             Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(ElephantoSecondaryText()).fixedSize().accessibilityHidden(true)
+                .foregroundStyle(theme == .lime ? folderInk : ElephantoSecondaryText.color(for: colorScheme))
+                .fixedSize().accessibilityHidden(true)
         }
         .padding(.horizontal, 6)
         .frame(minHeight: 30)
+        .modifier(FolderHeaderSurface(tint: accentColor, radius: 8))
         .contentShape(Rectangle())
         .elephantoClickableShape(cornerRadius: 8)
         .background(NativeLayoutMarker("compact-plan-picker"))
@@ -1848,7 +1885,7 @@ struct ScheduleFolderSelector: View {
             .padding(.horizontal, popoverInset + 10)
 
             ScrollViewReader { proxy in
-                ScrollView {
+                ElephantoVerticalScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(visibleSchedules) { schedule in
                             let selected = schedule.id == highlightedID

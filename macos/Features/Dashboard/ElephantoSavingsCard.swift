@@ -315,6 +315,7 @@ struct ElephantoSavingsCard: View {
         }
         if overallScope, !requests.isEmpty { measurementProgressSummary }
         }.padding(cardInset + 2).frame(maxWidth: .infinity, alignment: .leading)
+            .elephantoBalancedGlass(radius: 16)
             .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
             .accessibilityElement(children: .combine)
@@ -332,7 +333,7 @@ struct ElephantoSavingsCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .background(NativeLayoutMarker("savings-heading-title"))
                 KeyboardButton { details.toggle() } label: { ElephantoInfoIcon() }
-                    .buttonStyle(.plain).elephantoKeyboardFocusable().keyboardControlLabel("About savings estimates")
+                    .elephantoPlainGlassButton(radius: 10).elephantoKeyboardFocusable().keyboardControlLabel("About savings estimates")
                     .accessibilityValue(details ? "Expanded" : "Collapsed")
             }
             Text(showingSavedMeasurement ? "Updating saved measurement…"
@@ -345,18 +346,22 @@ struct ElephantoSavingsCard: View {
     }
     private var scopeSelector: some View {
         HStack(spacing: 0) { scopeButton("This Elephanto", all: false); scopeButton("All Elephantos", all: true) }
+            .elephantoBalancedGlass(radius: 10, surface: .band)
             .background(scheme == .dark ? Color.black.opacity(0.25) : Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.12)).allowsHitTesting(false))
     }
     private func savingsInformation(_ value: RetainedSavingsMeasurement) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             calculationLink(estimateValue(value))
-        }.background(surface, in: RoundedRectangle(cornerRadius: 16))
+        }
+            .elephantoBalancedGlass(radius: 16)
+            .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
             .background(NativeLayoutMarker("savings-calculation-panel"))
     }
     private var cleanupPanel: some View {
         cleanupSummary.frame(maxWidth: .infinity, alignment: .leading)
+            .elephantoBalancedGlass(radius: 16)
             .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
     }
@@ -389,6 +394,7 @@ struct ElephantoSavingsCard: View {
                 .background {
                     if overallScope == all {
                         RoundedRectangle(cornerRadius: 9).fill(Color(red: 0.23, green: 0.43, blue: 0.86))
+                            .overlay(ElephantoBalancedGlass(tint: .blue, radius: 9, surface: .badge, drawsOutline: false))
                             .matchedGeometryEffect(id: "savings-scope-highlight", in: scopeAnimation).padding(2)
                     }
                 }
@@ -480,6 +486,7 @@ struct ElephantoSavingsCard: View {
                 .rotationEffect(.degrees(refreshing && motion.enabled ? 360 : 0))
                 .animation(refreshing && motion.enabled ? .linear(duration: 0.8).repeatForever(autoreverses: false) : nil, value: refreshing)
                 .frame(width: 28, height: 28).contentShape(RoundedRectangle(cornerRadius: 7))
+                .elephantoBalancedGlass(radius: 7, surface: .control)
         }.buttonStyle(.plain).elephantoKeyboardFocusable().keyboardControlLabel("Refresh savings measurements")
             .elephantoClickableShape(cornerRadius: 7).disabled(refreshing)
             .accessibilityValue(refreshing ? "Refreshing" : refreshFeedback ?? "Ready")
@@ -506,6 +513,7 @@ struct ElephantoSavingsCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             if overallScope, !requests.isEmpty { measurementProgressSummary }
         }.padding(cardInset + 2).frame(maxWidth: .infinity, alignment: .leading)
+            .elephantoBalancedGlass(radius: 16)
             .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
             .background(NativeLayoutMarker("savings-no-data-panel"))
@@ -545,6 +553,7 @@ struct ElephantoSavingsCard: View {
                 }
             }
         }.padding(cardInset + 2).frame(minHeight: wide ? 126 : nil, maxHeight: wide ? .infinity : nil, alignment: .topLeading)
+            .elephantoBalancedGlass(radius: 16)
             .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
             .background(NativeLayoutMarker("savings-retained-card"))
@@ -657,6 +666,7 @@ struct ElephantoSavingsCard: View {
                 Text(incompleteMessage).font(.system(size: 11.5)).foregroundStyle(textSecondary)
             }
         }.padding(cardInset + 2).frame(minHeight: wide ? 126 : nil, maxHeight: wide ? .infinity : nil, alignment: .topLeading)
+            .elephantoBalancedGlass(radius: 16)
             .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
             .background(NativeLayoutMarker("savings-estimated-panel"))
@@ -694,6 +704,7 @@ struct ElephantoSavingsCard: View {
             }
         }.font(.system(size: bodySize)).monospacedDigit().padding(cardInset)
             .background(NativeLayoutMarker("savings-comparison-panel"))
+            .elephantoBalancedGlass(radius: 16)
             .background(surface, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.secondary.opacity(0.15)))
     }

@@ -238,7 +238,7 @@ extension RemindersContentView {
             compactPlanTitle
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .background(NativeLayoutMarker("compact-plan-title-region"))
-            compactPlanModeSegments
+            PlanModeSegments(controller: controller, hasBegunNewPlan: $hasBegunNewPlan)
                 .fixedSize(horizontal: true, vertical: false)
                 .background(NativeLayoutMarker("compact-plan-modes"))
         }
@@ -264,44 +264,6 @@ extension RemindersContentView {
             ScheduleFolderSelector(controller: controller, allowedPlanIDs: presentationVisiblePlanIDs, accentColor: blue)
                 .frame(minWidth: 0, maxWidth: .infinity)
         }
-    }
-
-    private var compactPlanModeSegments: some View {
-        HStack(spacing: 2) {
-            ForEach([false, true], id: \.self) { isNew in
-                KeyboardButton {
-                    controller.setNewElephantoPlan(isNew)
-                    if isNew && controller.isNewElephantoPlan { hasBegunNewPlan = true }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isNew ? "plus" : "square.and.pencil")
-                            .elephantoIconHoverFeedback().elephantoIconEntrance().accessibilityHidden(true)
-                        Text(isNew ? "Create new" : "Modify existing")
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(controller.isNewElephantoPlan == isNew ? accentTheme.onFill(for: colorScheme) : Color.primary.opacity(0.78))
-                    .padding(.leading, isNew ? 0 : 4)
-                    .padding(.trailing, isNew ? 0 : 8)
-                    .frame(width: isNew ? 110 : 132, height: 28)
-                    .elephantoBalancedGlass(tint: appAccent, radius: 7, surface: .control)
-                    .background(controller.isNewElephantoPlan == isNew ? appAccent : .clear,
-                        in: RoundedRectangle(cornerRadius: 7))
-                    .overlay {
-                        if controller.isNewElephantoPlan == isNew {
-                            RoundedRectangle(cornerRadius: 7).strokeBorder(accentTheme.border(for: colorScheme), lineWidth: 1)
-                        }
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 7))
-                }
-                .buttonStyle(.plain).elephantoKeyboardFocusable()
-                .keyboardControlLabel(isNew ? "New Elephanto Plan" : "Modify Existing Elephanto")
-                .accessibilityValue(controller.isNewElephantoPlan == isNew ? "Selected" : "Not selected")
-                .disabled(controller.isWorking || (!isNew && !controller.hasInstalledSchedule))
-            }
-        }
-        .padding(3)
-        .background(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.065), in: RoundedRectangle(cornerRadius: 10))
-        .fixedSize()
     }
 
     var compactPlanFolders: some View {
@@ -432,6 +394,7 @@ extension RemindersContentView {
                         .init(id: "retryAccess", title: "Retry access", icon: "arrow.clockwise",
                             help: "Retry access to this saved Source.", enabled: !controller.isWorking,
                             isChecking: controller.folderCheckFeedback(for: nil)?.isChecking == true,
+                            isRetry: true,
                             perform: { playControlSound(); controller.retryFolderAccess() }),
                         .init(id: "accessSettings", title: "Access settings", icon: "gearshape",
                             help: "Open macOS Files and Folders permissions.",
@@ -913,6 +876,97 @@ extension RemindersContentView {
             }, feedback: controller.folderCheckFeedback(for: target))
     }
 
+}
+
+/// One moving highlight behind two stationary buttons. The accepted controller
+/// mode is the only source of selection, including after an unsaved-edits prompt.
+@MainActor
+struct PlanModeSegments: View {
+    @ObservedObject var controller: BackupController
+    @Binding var hasBegunNewPlan: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var theme
+    @Environment(\.layoutDirection) private var direction
+    private var motion = ElephantoMotion()
+
+    init(controller: BackupController, hasBegunNewPlan: Binding<Bool>) {
+        self.controller = controller
+        _hasBegunNewPlan = hasBegunNewPlan
+    }
+
+    private let spacing: CGFloat = 2
+    private let height: CGFloat = 28
+    private let shape = RoundedRectangle(cornerRadius: 7)
+    private var selected: Bool { controller.isNewElephantoPlan }
+    private var canGlide: Bool {
+        motion.enabled && !controller.isWorking && controller.hasInstalledSchedule && controller.alertMessage == nil
+    }
+    private func width(_ isNew: Bool) -> CGFloat { isNew ? 110 : 132 }
+    private func start(_ isNew: Bool) -> CGFloat { isNew ? width(false) + spacing : 0 }
+
+    private func choose(_ isNew: Bool) {
+        guard !controller.isWorking, isNew || controller.hasInstalledSchedule else { return }
+        controller.setNewElephantoPlan(isNew)
+        if isNew && selected { hasBegunNewPlan = true }
+    }
+
+    // Scope the Dashboard spring to paint. Neither button, the editor nor the
+    // controller action inherits the movement. Leading padding mirrors in RTL.
+    private func glide<Paint: View>(_ paint: Paint) -> some View {
+        paint.frame(width: width(selected), height: height)
+            .padding(.leading, start(selected))
+            .animation(canGlide ? .spring(response: 0.24, dampingFraction: 1) : nil, value: selected)
+            .id(canGlide)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func label(_ isNew: Bool) -> some View {
+        // Apply the same moving contrast to a single copy of each symbol and
+        // title. Keep the label's original hover, entrance and keyboard effects.
+        Color.primary.opacity(0.78)
+            .frame(width: width(isNew), height: height)
+            .overlay(alignment: .leading) {
+                glide(shape.fill(theme.onFill(for: scheme)))
+                    .frame(width: start(true) + width(true), alignment: .leading)
+                    .padding(.leading, -start(isNew))
+            }
+            .mask {
+                HStack(spacing: 5) {
+                    Image(systemName: isNew ? "plus" : "square.and.pencil")
+                        .elephantoIconHoverFeedback().elephantoIconEntrance().accessibilityHidden(true)
+                    Text(isNew ? "Create new" : "Modify existing")
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .padding(.leading, isNew ? 0 : 4)
+                .padding(.trailing, isNew ? 0 : 8)
+            }
+            .elephantoBalancedGlass(tint: theme.fill(for: scheme), radius: 7, surface: .control)
+            .contentShape(shape)
+    }
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            ForEach([false, true], id: \.self) { isNew in
+                KeyboardButton { choose(isNew) } label: { label(isNew) }
+                    .onHorizontalMove { delta in
+                        let next = direction == .rightToLeft ? delta < 0 : delta > 0
+                        if next != selected { choose(next) }
+                    }
+                    .buttonStyle(.plain).elephantoKeyboardFocusable()
+                    .keyboardControlLabel(isNew ? "New Elephanto Plan" : "Modify Existing Elephanto")
+                    .accessibilityValue(selected == isNew ? "Selected" : "Not selected")
+                    .disabled(controller.isWorking || (!isNew && !controller.hasInstalledSchedule))
+            }
+        }
+        .background(alignment: .leading) {
+            glide(shape.fill(theme.fill(for: scheme))
+                .overlay(shape.strokeBorder(theme.border(for: scheme), lineWidth: 1))
+                .background(NativeLayoutMarker("compact-plan-mode-selection")))
+        }
+        .padding(3)
+        .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: RoundedRectangle(cornerRadius: 10))
+        .fixedSize()
+    }
 }
 
 /// Lifecycle for the delayed page turn. Modal alerts consume a mode change and
@@ -1413,6 +1467,7 @@ private struct PlanWarningAction: View {
             }
         }
         .buttonStyle(PlanWarningActionStyle())
+        .elephantoRetryControlGlass(when: retry, radius: 9)
     }
 }
 

@@ -299,6 +299,7 @@ struct ElephantoAlert: Identifiable {
     var attentionRequired = false
     // Explicit visual state is independent of sound and completion success.
     var badge: ElephantoAlertBadge? = nil
+    var drawsNativeSuccessBadge = true
     var hasSuccessfulOutcome: Bool { tone == .success || (tone == .none && completedSuccessfully) }
 }
 

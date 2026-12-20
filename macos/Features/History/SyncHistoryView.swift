@@ -1,5 +1,68 @@
 import SwiftUI
 import AppKit
+import Darwin
+
+/// Journal changes are hints only. All counts still come from the existing
+/// scoped, authoritative history refresh, with polling as a fallback.
+final class SyncHistoryJournalObservation {
+    private let urls: [URL]
+    private let queue = DispatchQueue(label: "com.elephanto.notification-journals", qos: .utility)
+    private var sources: [DispatchSourceFileSystemObject] = []
+    private var timer: DispatchSourceTimer?
+    let updates: AsyncStream<Void>
+    private let signal: AsyncStream<Void>.Continuation
+
+    init(urls: [URL], fallback: DispatchTimeInterval = .seconds(5)) {
+        self.urls = urls
+        (updates, signal) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        rearm()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + fallback, repeating: fallback)
+        let signal = self.signal
+        timer.setEventHandler { signal.yield() }
+        self.timer = timer
+        timer.resume()
+        signal.yield()
+    }
+
+    static func journalURLs(directories: [URL], home: URL) -> [URL] {
+        [SyncHistoryStore.globalControlFile(home: home)] + directories.flatMap { directory in
+            let activity = ElephantoActivityHistory.file(in: directory)
+            return [SyncHistoryStore.file(in: directory), activity,
+                    ElephantoPlanHistory.file(in: ElephantoPlanHistory.root(for: activity))]
+        }
+    }
+
+    func rearm() {
+        sources.forEach { $0.cancel() }
+        sources.removeAll()
+        var seen = Set<URL>()
+        let signal = self.signal
+        // Parent vnodes catch creation and atomic replacement of the journals.
+        for candidate in urls.flatMap({ [$0, $0.deletingLastPathComponent()] })
+            where sources.count < 192 && seen.insert(candidate).inserted {
+            let descriptor = open(candidate.path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard descriptor >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+                eventMask: [.write, .extend, .rename, .delete, .revoke], queue: queue)
+            source.setEventHandler { signal.yield() }
+            source.setCancelHandler { close(descriptor) }
+            sources.append(source)
+            source.resume()
+        }
+    }
+
+    func cancel() {
+        signal.finish()
+        timer?.cancel()
+        timer = nil
+        sources.forEach { $0.cancel() }
+        sources.removeAll()
+    }
+
+    deinit { cancel() }
+}
+
 
 /// Day visibility is presentation state; recorded entries remain available.
 struct SyncHistoryDayExpansionState: Sendable {
@@ -61,6 +124,35 @@ struct HistoryInteractionPalette {
 }
 
 /// A contained account panel. Presentation preferences never remove recorded history.
+private struct SyncHistorySectionFrames: PreferenceKey {
+    static let defaultValue: [Bool: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [Bool: Anchor<CGRect>], nextValue: () -> [Bool: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
+}
+
+/// The section's paging transaction stays immediate. Only this passive fill
+/// can animate across the measured and potentially unequal tab widths.
+private struct SyncHistorySectionHighlight: View {
+    let frame: CGRect
+    let errors: Bool
+    let tint: Color
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 9)
+            .fill(tint)
+            .background(NativeLayoutMarker("sync-history-section-selection").allowsHitTesting(false))
+            .frame(width: frame.width, height: frame.height)
+            .position(x: frame.midX, y: frame.midY)
+            .animation(motion.enabled ? .spring(response: 0.24, dampingFraction: 1) : nil, value: errors)
+            .transaction { if motion.enabled { $0.disablesAnimations = false } }
+            .id(motion.enabled)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct SyncHistoryView: View {
     let directories: [URL]
     let home: URL
@@ -349,6 +441,17 @@ struct SyncHistoryView: View {
                 sectionButton(.activity, title: "Sync activity", count: snapshot.notificationUnreadActivity.count, recordedCount: activity.count, tint: .teal)
                 sectionButton(.errors, title: "Errors & warnings", count: snapshot.notificationUnreadErrors.count, recordedCount: errorRows.count, tint: .orange)
             }
+            .backgroundPreferenceValue(SyncHistorySectionFrames.self) { frames in
+                GeometryReader { geometry in
+                    let errors = section == .errors
+                    if let anchor = frames[errors] {
+                        let palette = HistoryInteractionPalette(theme: accentTheme, scheme: colorScheme,
+                                                               legacy: errors ? .orange : .teal)
+                        SyncHistorySectionHighlight(frame: geometry[anchor], errors: errors,
+                            tint: palette.fill.opacity(colorScheme == .dark ? 0.20 : 0.12))
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
             .padding(4)
             .elephantoBalancedGlass(radius: 12)
             .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -389,22 +492,26 @@ struct SyncHistoryView: View {
         return KeyboardButton { selectSection(value) } label: {
             HStack(spacing: 7) {
                 Text(title).font(.system(size: 12, weight: .semibold))
-                Text("\(count)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                Text("\(count)").elephantoOdometer(Double(count))
+                    .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(section == value ? tint.opacity(0.14) : Color.primary.opacity(0.05), in: Capsule())
             }
             .foregroundStyle(section == value && accentTheme == .lime ? palette.ink : Color.primary)
             .padding(.horizontal, 10).padding(.vertical, 7)
             .elephantoBalancedGlass(tint: palette.fill, radius: 9, surface: .control)
-            .background(section == value ? palette.fill.opacity(colorScheme == .dark ? 0.20 : 0.12) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 9))
             // Plain buttons otherwise leave gaps between text, badge and padding.
             .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .onHorizontalMove { direction in
+            selectSection(direction > 0 ? .errors : .activity)
         }
         .buttonStyle(.plain).elephantoKeyboardFocusable()
         .elephantoClickableShape(cornerRadius: 9)
         .keyboardControlLabel(value == .activity ? "Show sync activity" : "Show Sync History errors")
         .accessibilityValue((section == value ? "Selected, " : "") + "\(count) unread, \(recordedCount) recorded entries")
+        .anchorPreference(key: SyncHistorySectionFrames.self, value: .bounds) { [value == .errors: $0] }
+        .background(NativeLayoutMarker(value == .errors ? "sync-history-section-errors" : "sync-history-section-activity").allowsHitTesting(false))
         .quickHelp("\(count) unread notifications. \(recordedCount) loaded entries remain available. Activate an entry’s left status icon to mark only that entry read. Opening, refreshing and browsing leave unread notifications unchanged.")
     }
 
@@ -520,6 +627,7 @@ struct SyncHistoryView: View {
                 Text("Show \(min(30, remaining)) more").fontWeight(.semibold)
                 Spacer()
                 Text("\(day.visibleRows.count) of \(day.rows.count)").monospacedDigit()
+                    .elephantoOdometer(Double(day.visibleRows.count))
             }.font(.system(size: 11)).padding(.horizontal, 12).padding(.vertical, 10)
                 .elephantoBalancedGlass(tint: morePalette.fill, radius: 9, surface: .control)
                 .background(morePalette.fill.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
@@ -816,10 +924,24 @@ struct SyncHistoryView: View {
             .accessibilityLabel("Sizes are recorded at sync time. Not recorded means no historical size is available. Dismissing hides entries; recorded history and backups are kept.")
             .quickHelp("“Not recorded” means no historical size is available. Dismissing only hides entries here; recorded history and backups are kept.")
             if snapshot.omittedRecords > 0 { Text("Older entries may have expired or exceeded the retained history limit.") }
-            if let policyIssue = snapshot.policyIssue { Text(policyIssue).foregroundStyle(.orange) }
-            if let presentationIssue { Text(presentationIssue).foregroundStyle(.orange) }
-            if snapshot.unreadableFiles > 0 {
-                Text("\(snapshot.unreadableFiles) history file(s) could not be read. Existing records were left untouched.").foregroundStyle(.orange)
+            if snapshot.policyIssue != nil || presentationIssue != nil || snapshot.unreadableFiles > 0 {
+                let severity: ElephantoInlineNoticeSeverity = presentationIssue == nil ? .caution : .failure
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: severity.icon).foregroundStyle(severity.ink(for: colorScheme))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let policyIssue = snapshot.policyIssue { Text(policyIssue) }
+                        if let presentationIssue { Text(presentationIssue) }
+                        if snapshot.unreadableFiles > 0 {
+                            Text("\(snapshot.unreadableFiles) history file(s) could not be read. Existing records were left untouched.")
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .elephantoInlineNoticeSurface(severity)
+                .accessibilityIdentifier("sync-history-footer-notice")
             }
         }
         .font(.system(size: 10)).foregroundStyle(ElephantoSecondaryText())
@@ -871,7 +993,12 @@ struct SyncHistoryView: View {
     }
 
     private func refreshHistory() async {
-        repeat {
+        let observation = SyncHistoryJournalObservation(urls:
+            SyncHistoryJournalObservation.journalURLs(directories: directories, home: home))
+        defer { observation.cancel() }
+        for await _ in observation.updates {
+            guard !Task.isCancelled else { return }
+            observation.rearm()
             resetDayExpansionForCalendarChange()
             let mutationID = presentationMutationID, request = notificationRequest
             if let result = await notificationData.refresh(request) {
@@ -900,8 +1027,7 @@ struct SyncHistoryView: View {
                     loading = false
                 }
             }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-        } while !Task.isCancelled
+        }
     }
 
     private func changeNotificationPage(earlier: Bool) {
@@ -1170,6 +1296,7 @@ struct HistoryMoreAttemptsButton: View {
                 Text("Show \(min(10, total - shown)) more attempt\(min(10, total - shown) == 1 ? "" : "s")").fontWeight(.semibold)
                 Spacer(minLength: 12)
                 Text("\(min(shown, total)) of \(total)").monospacedDigit()
+                    .elephantoOdometer(Double(min(shown, total)))
             }.font(.system(size: 11)).padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity)
                 .elephantoBalancedGlass(tint: palette.fill, radius: 9, surface: .control)

@@ -963,9 +963,10 @@ enum ArchiveCrypto {
     /// A revisit may reuse a listing authenticated by this exact session only.
     /// On a miss decryption reads the same descriptor used for the identity check.
     static func withSessionArchive<T>(_ url: URL, namespace: String,
+                                      input openedInput: FileHandle? = nil,
                                       read: (SessionArchiveIdentity, () throws -> FileHandle) throws -> T) throws -> T {
-        let input = try openRegularFile(url)
-        defer { try? input.close() }
+        let input = try openedInput ?? openRegularFile(url)
+        defer { if openedInput == nil { try? input.close() } }
         let stamp = listingStamp(input, at: url)
         let (header, digest) = try readHeader(input)
         let identity = ArchiveKeychain.SessionIdentity(id: header.envelope.id, namespace: namespace)
@@ -981,9 +982,10 @@ enum ArchiveCrypto {
         return result
     }
 
-    static func readableArchive(_ url: URL, namespace: String) throws -> FileHandle? {
+    static func readableArchive(_ url: URL, namespace: String, input openedInput: FileHandle? = nil) throws -> FileHandle? {
         guard isEncrypted(url) else { return nil }
-        let input = try openRegularFile(url); defer { try? input.close() }
+        let input = try openedInput ?? openRegularFile(url)
+        defer { if openedInput == nil { try? input.close() } }
         let (header, _) = try readHeader(input)
         let key = try ArchiveKeychain.sessionKey(id: header.envelope.id, namespace: namespace)
         return try decryptedArchive(input, key: key)

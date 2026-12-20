@@ -30,6 +30,127 @@ private struct SidebarArrangeClick: NSViewRepresentable {
     func updateNSView(_ target: Target, context: Context) { target.arrange = arrange }
 }
 
+/// A badge-only reel, independent of SwiftUI's text transition and scene focus.
+struct SyncHistoryBadgeDigits: View, Animatable {
+    var value: Double
+    var animatableData: Double {
+        get { value }
+        set { value = newValue }
+    }
+
+    static func label(_ count: Int) -> String { count >= 100 ? "99+" : String(count) }
+
+    var body: some View {
+        let bounded = min(100, max(0, value))
+        let lower = Int(bounded.rounded(.down))
+        let upper = min(100, lower + 1)
+        let fraction = CGFloat(bounded - Double(lower))
+        let from = Array(Self.label(lower).reversed())
+        let to = Array(Self.label(upper).reversed())
+        let slots = fraction == 0 ? from.count : max(from.count, to.count)
+        HStack(spacing: 0) {
+            ForEach(Array((0..<slots).reversed()), id: \.self) { index in
+                let old = index < from.count ? String(from[index]) : " "
+                let next = index < to.count ? String(to[index]) : " "
+                ZStack {
+                    Text(old).offset(y: old == next ? 0 : -fraction * 12)
+                    if old != next && fraction > 0 {
+                        Text(next).offset(y: (1 - fraction) * 12)
+                    }
+                }
+                .frame(width: 6, height: 12)
+                .clipped()
+            }
+        }
+        .font(.system(size: 9, weight: .bold)).monospacedDigit()
+        .accessibilityHidden(true)
+    }
+}
+
+struct SyncHistoryBadgeButton: View {
+    let count: Int
+    let foreground: Color
+    let fill: Color
+    let open: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.elephantoReduceMotionForPreview) private var previewReduceMotion
+
+    var body: some View {
+        let visibleCount = Double(min(count, 100))
+        KeyboardButton(action: open) {
+            HStack(spacing: 2) {
+                Image(systemName: "bell.fill").font(.system(size: 8, weight: .semibold))
+                SyncHistoryBadgeDigits(value: visibleCount)
+                    .animation(reduceMotion || previewReduceMotion ? nil : .easeInOut(duration: 0.36),
+                               value: visibleCount)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 5).frame(height: 18)
+            .background(fill, in: Capsule())
+            .overlay(Capsule().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
+                .allowsHitTesting(false))
+            .contentShape(Rectangle())
+        }
+        .customHoverHighlight()
+        .accessibilityLabel("\(count) unread notifications")
+        .buttonStyle(.plain)
+        .elephantoClickableShape(cornerRadius: .infinity)
+        .accessibilityHint("Opens Notifications")
+        .accessibilityIdentifier("SyncHistoryProfileBadge")
+    }
+}
+
+struct SyncHistoryBadgePop: ViewModifier {
+    // A nil count is an unproven snapshot, not a measured zero.
+    let count: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.elephantoReduceMotionForPreview) private var previewReduceMotion
+    private var animate: Bool { !reduceMotion && !previewReduceMotion }
+    @State private var previous: Int?
+    @State private var scale: CGFloat = 1
+    @State private var settle: Task<Void, Never>?
+
+    static func shouldPop(from previous: Int?, to count: Int?) -> Bool {
+        guard let previous, let count else { return false }
+        return count > previous
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(animate ? scale : 1)
+            .offset(y: animate ? (1 - scale) * 12 : 0)
+            .onAppear { previous = count }
+            .onChange(of: count) { next in
+                let shouldPop = Self.shouldPop(from: previous, to: next)
+                previous = next
+                guard shouldPop, animate else {
+                    if next == nil || next == 0 { reset() }
+                    return
+                }
+                reset()
+                withAnimation(.spring(response: 0.16, dampingFraction: 0.78)) { scale = 1.26 }
+                settle = Task { @MainActor in
+                    do { try await Task.sleep(nanoseconds: 120_000_000) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.56)) { scale = 1 }
+                }
+            }
+            .onChange(of: animate) { enabled in
+                if !enabled { reset() }
+            }
+            .onDisappear { reset() }
+    }
+
+    private func reset() {
+        settle?.cancel()
+        settle = nil
+        var immediate = Transaction(animation: nil)
+        immediate.disablesAnimations = true
+        withTransaction(immediate) { scale = 1 }
+    }
+}
+
 private enum SidebarQuickHelp {
     static let delay: TimeInterval = 0.2 // Profile controls keep their current delay.
     static func delay(iconOnly: Bool) -> TimeInterval { iconOnly ? 0 : 0.6 }
@@ -76,6 +197,23 @@ enum SidebarUserName {
 
     static func profileReservedWidth(compact: Bool) -> CGFloat {
         compact ? 204 : 228
+    }
+}
+
+private struct SidebarUserNameShade: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.elephantoLiquidGlass) private var glass
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        if scheme == .dark && glass != .normal && enabled && !reduceTransparency && contrast != .increased {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.white.opacity(0.03))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -705,7 +843,7 @@ extension RemindersContentView {
                         }
                     }
                     .onSubmit { saveSidebarUserName() }
-                    .onExitCommand { saveSidebarUserName() }
+                    .onExitCommand { cancelSidebarUserNameEdit() }
                     .background(SidebarUserNameOutsideClick(commit: saveSidebarUserName))
                     .keyboardControlLabel("User name, maximum 15 characters")
             } else {
@@ -718,6 +856,7 @@ extension RemindersContentView {
                         .frame(maxWidth: compact ? 144 : 168, alignment: .trailing)
                 }
                 .elephantoPlainGlassButton()
+                .background(SidebarUserNameShade())
                 .elephantoKeyboardFocusable()
                 .quickHelp("Edit user name", delay: SidebarQuickHelp.delay, style: .sidebarNeutral)
                 .keyboardControlLabel("Edit user name: \(displayedSidebarUserName)")
@@ -730,24 +869,23 @@ extension RemindersContentView {
                 playControlSound()
                 openSyncHistory()
             }
+            // Reserve the overhang so the entire badge is inside the hit region.
+            .padding(.trailing, 8)
             .overlay(alignment: .topTrailing) {
                 let badge = currentSyncHistoryBadge
-                if badge.count > 0 {
-                    HStack(spacing: 2) {
-                        Image(systemName: "bell.fill").font(.system(size: 8, weight: .semibold))
-                        Text(badge.count > 99 ? "99+" : "\(badge.count)")
-                            .font(.system(size: 9, weight: .bold)).monospacedDigit()
+                ZStack {
+                    if badge.count > 0 {
+                        SyncHistoryBadgeButton(count: badge.count,
+                            foreground: badge.hasErrors ? .white : accentTheme.onFill(for: colorScheme),
+                            fill: badge.hasErrors ? .red : appAccent) {
+                                playControlSound()
+                                openSyncHistory()
+                            }
+                            .offset(y: -4)
                     }
-                    .foregroundStyle(badge.hasErrors ? Color.white : accentTheme.onFill(for: colorScheme))
-                    .padding(.horizontal, 5).frame(height: 18)
-                    .background(badge.hasErrors ? Color.red : appAccent, in: Capsule())
-                    .overlay(Capsule().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-                    .offset(x: 8, y: -4)
-                    .allowsHitTesting(false)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(badge.count) unread notifications")
-                    .accessibilityIdentifier("SyncHistoryProfileBadge")
                 }
+                .modifier(SyncHistoryBadgePop(count: syncHistoryBadgeNamespace == badge.namespace ? badge.count : nil))
+                .id(badge.namespace)
             }
         }
         .frame(height: ElephantoPageLayout.profileHeight(compact: compact))
@@ -759,7 +897,17 @@ extension RemindersContentView {
         playControlSound()
         sidebarUserNameDraft = displayedSidebarUserName
         isEditingSidebarUserName = true
-        DispatchQueue.main.async { isSidebarUserNameFocused = true }
+        DispatchQueue.main.async {
+            if isEditingSidebarUserName { isSidebarUserNameFocused = true }
+        }
+    }
+
+    func cancelSidebarUserNameEdit() {
+        guard isEditingSidebarUserName else { return }
+        // Leave editing before clearing focus so the focus-loss save sees a cancellation.
+        isEditingSidebarUserName = false
+        sidebarUserNameDraft = displayedSidebarUserName
+        isSidebarUserNameFocused = false
     }
 
     func saveSidebarUserName() {

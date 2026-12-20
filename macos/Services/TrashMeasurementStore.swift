@@ -12,6 +12,7 @@ final class TrashMeasurementStore: ObservableObject {
     @Published private(set) var snapshot: CacheTrashService.Snapshot?
     @Published private(set) var measuredAt: Date?
     @Published private(set) var isRefreshing = false
+    @Published private(set) var measuringBytes: Int64 = 0
     @Published private(set) var measurementFailed = false
     @Published private(set) var measurementAccessDenied = false
     struct EmptyingResult {
@@ -19,6 +20,7 @@ final class TrashMeasurementStore: ObservableObject {
         let detail: String
         let succeeded: Bool
         var elapsedSeconds: TimeInterval = 0
+        var checkmarkCue: ElephantoCheckmarkCue? = nil
     }
     @Published private(set) var emptyingProgress: CacheTrashService.EmptyProgress?
     @Published private(set) var emptyingResult: EmptyingResult?
@@ -28,17 +30,20 @@ final class TrashMeasurementStore: ObservableObject {
     private var emptyingRun: UUID?
     typealias EmptyOperation = @Sendable (CacheTrashService.Snapshot, @Sendable (CacheTrashService.EmptyProgress) -> Void) throws -> CacheTrashService.EmptyProgress
     private struct EmptyWork: Sendable {
-        let remaining: CacheTrashService.Snapshot?
+        let isEmpty: Bool
         let progress: CacheTrashService.EmptyProgress
     }
     private var emptyingWorker: Task<Result<EmptyWork, Error>, Never>?
     private var emptyingHeartbeat: Task<Void, Never>?
     private var lastEmptyingProgressAt: TimeInterval = 0
     private let empty: EmptyOperation
-    private let measure: @Sendable () throws -> CacheTrashService.Snapshot
+    private let measure: @Sendable (@Sendable (Int64) -> Void) throws -> CacheTrashService.Snapshot
     private let now: () -> Date
     private let onTrashEmptied: () -> Void
     private var observers = 0
+    private var cacheCleanupSizingRuns: Set<UUID> = []
+    private var needsPostCleanupRead = false
+    var isSizingForCacheCleanup: Bool { !cacheCleanupSizingRuns.isEmpty || needsPostCleanupRead }
     private var dirty = true
     private var generation = UUID()
     private var task: Task<Void, Never>?
@@ -59,7 +64,9 @@ final class TrashMeasurementStore: ObservableObject {
          empty: @escaping EmptyOperation = { try CacheTrashService.empty($0, onProgress: $1) },
          now: @escaping () -> Date = Date.init, observeNotifications: Bool = true,
          watchRoot: URL? = nil, onTrashEmptied: @escaping () -> Void = {}) {
-        self.measure = measure ?? { try CacheTrashService.measure() }; self.empty = empty; self.now = now
+        if let measure { self.measure = { _ in try measure() } }
+        else { self.measure = { try CacheTrashService.measure(onProgress: $0) } }
+        self.empty = empty; self.now = now
         self.onTrashEmptied = onTrashEmptied
         if let watchRoot { watchLocation = { watchRoot } }
         else if measure == nil && observeNotifications { watchLocation = { try CacheTrashService.root() } }
@@ -84,6 +91,10 @@ final class TrashMeasurementStore: ObservableObject {
         observers = max(0, observers - 1)
         guard observers == 0 else { return }
         stopObservation()
+        guard cacheCleanupSizingRuns.isEmpty, !needsPostCleanupRead else {
+            refreshIfNeeded()
+            return
+        }
         generation = UUID(); task?.cancel(); task = nil
         isRefreshing = false; dirty = true
     }
@@ -91,6 +102,23 @@ final class TrashMeasurementStore: ObservableObject {
     func invalidate() {
         dirty = true
         if observers > 0 { _ = reconcileObservation() }
+        refreshIfNeeded()
+    }
+
+    /// Overlap a read-only scan with the confirmed cache move, even before the
+    /// receipt is visible. A read taken during the move cannot authorize Empty Trash.
+    func beginCacheCleanupSizing(_ run: UUID) {
+        guard cacheCleanupSizingRuns.insert(run).inserted else { return }
+        dirty = true
+        observationDebounce?.cancel(); observationDebounce = nil
+        refreshIfNeeded(cleanupPreview: true)
+    }
+
+    func endCacheCleanupSizing(_ run: UUID) {
+        guard cacheCleanupSizingRuns.remove(run) != nil, cacheCleanupSizingRuns.isEmpty else { return }
+        needsPostCleanupRead = true
+        dirty = true
+        observationDebounce?.cancel(); observationDebounce = nil
         refreshIfNeeded()
     }
 
@@ -149,7 +177,7 @@ final class TrashMeasurementStore: ObservableObject {
             observation?.cancel(); observation = nil; observationKey = nil
             _ = reconcileObservation()
         }
-        guard emptyingRun == nil else { return }
+        guard emptyingRun == nil, cacheCleanupSizingRuns.isEmpty else { return }
         isRefreshing = true // Includes the queued read; the cached footer stays visually quiet.
         observationDebounce?.cancel()
         observationDebounce = Task { [weak self] in
@@ -161,15 +189,16 @@ final class TrashMeasurementStore: ObservableObject {
     }
 
     func captureForConfirmation() -> CacheTrashService.Snapshot? {
-        guard emptyingRun == nil, !isRefreshing, !dirty, !measurementFailed,
-              let snapshot, snapshot.complete, !snapshot.items.isEmpty else { return nil }
+        guard emptyingRun == nil, cacheCleanupSizingRuns.isEmpty, !needsPostCleanupRead,
+              !isRefreshing, !dirty, !measurementFailed,
+              let snapshot, snapshot.complete, !snapshot.exceedsEmptyingBudget, !snapshot.items.isEmpty else { return nil }
         return snapshot
     }
 
     /// Only the separately confirmed snapshot is passed here. Keep the operation
     /// shared across cards so reopening a page cannot start a second deletion.
     func emptyConfirmed(_ captured: CacheTrashService.Snapshot) {
-        guard emptyingRun == nil else { return }
+        guard emptyingRun == nil, cacheCleanupSizingRuns.isEmpty, !needsPostCleanupRead else { return }
         let run = UUID(); emptyingRun = run; emptyingResult = nil
         observationDebounce?.cancel(); observationDebounce = nil
         generation = UUID(); task?.cancel(); task = nil; isRefreshing = false; dirty = true
@@ -192,7 +221,7 @@ final class TrashMeasurementStore: ObservableObject {
         let worker = Task.detached(priority: .utility) {
             Result {
                 let progress = try empty(captured, reportProgress)
-                return EmptyWork(remaining: try? CacheTrashService.measure(at: captured.root.url), progress: progress)
+                return EmptyWork(isEmpty: CacheTrashService.isEmptyAfterRemoval(captured.root), progress: progress)
             }
         }
         emptyingWorker = worker
@@ -214,12 +243,12 @@ final class TrashMeasurementStore: ObservableObject {
             emptyingRun = nil; emptyingProgress = nil
             switch result {
             case .success(let work):
-                let remaining = work.remaining
-                let empty = remaining?.complete == true && remaining?.items.isEmpty == true
+                let empty = work.isEmpty
                 let completed = work.progress.completed == captured.items.count
                 emptyingResult = .init(title: empty ? "Trash emptied" : "Confirmed Trash items deleted",
                     detail: "\(work.progress.completed.formatted()) confirmed entries finished; \(work.progress.removedNodes.formatted()) files, folders and links removed. New top-level arrivals are kept.",
-                    succeeded: completed, elapsedSeconds: elapsed)
+                    succeeded: completed, elapsedSeconds: elapsed,
+                    checkmarkCue: completed && empty && work.progress.removedNodes > 0 ? ElephantoCheckmarkCue() : nil)
                 if completed && empty && !captured.items.isEmpty { onTrashEmptied() }
             case .failure(let error):
                 let failure = error as? CacheTrashService.EmptyFailure
@@ -243,13 +272,22 @@ final class TrashMeasurementStore: ObservableObject {
         emptyingWorker?.cancel()
     }
 
-    private func refreshIfNeeded() {
-        guard emptyingRun == nil, observers > 0, dirty, task == nil, observationDebounce == nil else { return }
-        dirty = false; isRefreshing = true
+    private func refreshIfNeeded(cleanupPreview: Bool = false) {
+        guard emptyingRun == nil, dirty, task == nil, observationDebounce == nil,
+              cleanupPreview || cacheCleanupSizingRuns.isEmpty,
+              cleanupPreview || needsPostCleanupRead || observers > 0 else { return }
+        let isPostCleanupRead = !cleanupPreview && needsPostCleanupRead
+        dirty = false; isRefreshing = true; measuringBytes = 0
         let token = UUID(); generation = token
         let measure = measure
+        let report: @Sendable (Int64) -> Void = { [weak self] bytes in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token, self.isRefreshing else { return }
+                self.measuringBytes = max(self.measuringBytes, bytes)
+            }
+        }
         task = Task { [weak self] in
-            let worker = Task.detached(priority: .utility) { Result { try measure() } }
+            let worker = Task.detached(priority: .utility) { Result { try measure(report) } }
             let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, let self, self.generation == token else { return }
             self.task = nil
@@ -262,8 +300,11 @@ final class TrashMeasurementStore: ObservableObject {
                 // Keep the last displayed amount while clearly marking it stale.
                 self.measurementFailed = true
             }
+            if isPostCleanupRead && !self.dirty { self.needsPostCleanupRead = false }
             self.refreshIfNeeded() // coalesce invalidations during the read
-            if self.task == nil && self.observationDebounce == nil { self.isRefreshing = false }
+            if self.task == nil && self.observationDebounce == nil && self.cacheCleanupSizingRuns.isEmpty {
+                self.isRefreshing = false
+            }
         }
     }
 

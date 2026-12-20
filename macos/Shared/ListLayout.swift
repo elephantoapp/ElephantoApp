@@ -448,8 +448,8 @@ extension RemindersContentView {
         }
     }
 
-    func beginNewElephantoPlan(confirmUnsavedChanges: Bool = false) {
-        playControlSound()
+    func beginNewElephantoPlan(confirmUnsavedChanges: Bool = false, playsControlSound: Bool = true) {
+        if playsControlSound { playControlSound() }
         if confirmUnsavedChanges {
             guard controller.requestNewPlanDraft() else { return }
         } else { controller.beginNewPlanDraft() }

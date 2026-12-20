@@ -655,6 +655,12 @@ struct PersonalCacheCleanResult: Sendable {
     var movedUnfinishedDownloadIDs: Set<String> = []
     /// Monotonic durations; absent on historical/uninstrumented outcomes.
     var timing: PersonalCacheCleanupTiming? = nil
+    var didMoveToTrash = false
+
+    var canDrawCleanupSuccess: Bool {
+        didMoveToTrash && cleanedFolders > 0 && problems.isEmpty &&
+            skippedFolders == 0 && incompleteFolders == 0 && cleanedSizeComplete && savingsWarning == nil
+    }
 
     var incompleteFolders: Int {
         max(max(0, problems.count - skippedFolders),
@@ -701,6 +707,12 @@ enum PersonalCacheCleanupMetrics {
         var successes = 0
         var failures = 0
         var moverSeconds: TimeInterval = 0
+        var liveActivityChecks = 0
+        var liveActivitySeconds: TimeInterval = 0
+        var wholeTreeChecks = 0
+        var wholeTreeCheckSeconds: TimeInterval = 0
+        var postActivityTreeChecks = 0
+        var postActivityTreeCheckSeconds: TimeInterval = 0
         var confirmedToLastMoveSeconds: TimeInterval?
 
         mutating func record(disposable: Bool, succeeded: Bool, started: TimeInterval, ended: TimeInterval) {
@@ -719,6 +731,27 @@ enum PersonalCacheCleanupMetrics {
     // in other tasks must never contribute to its count or completion time.
     @TaskLocal static var activeMoves: OSAllocatedUnfairLock<TrashMoves>?
 
+    enum ValidationStage { case liveActivity, wholeTree, postActivityTree }
+
+    static func timeValidation<T>(_ stage: ValidationStage, _ operation: () throws -> T) rethrows -> T {
+        guard let metrics = activeMoves else { return try operation() }
+        let started = ProcessInfo.processInfo.systemUptime
+        defer {
+            let elapsed = max(0, ProcessInfo.processInfo.systemUptime - started)
+            metrics.withLock {
+                switch stage {
+                case .liveActivity:
+                    $0.liveActivityChecks += 1; $0.liveActivitySeconds += elapsed
+                case .wholeTree:
+                    $0.wholeTreeChecks += 1; $0.wholeTreeCheckSeconds += elapsed
+                case .postActivityTree:
+                    $0.postActivityTreeChecks += 1; $0.postActivityTreeCheckSeconds += elapsed
+                }
+            }
+        }
+        return try operation()
+    }
+
     /// Local diagnostics requested for cleanup investigations. No paths or app
     /// names are logged, and nothing is sent to a service.
     static func record(operation: UUID, phase: String, timing: PersonalCacheCleanupTiming,
@@ -736,6 +769,12 @@ enum PersonalCacheCleanupMetrics {
             fields["successfulTrashMoves"] = moves.successes
             fields["failedTrashMoves"] = moves.failures
             fields["trashMoverSeconds"] = moves.moverSeconds
+            fields["liveActivityChecks"] = moves.liveActivityChecks
+            fields["liveActivitySeconds"] = moves.liveActivitySeconds
+            fields["wholeTreeChecks"] = moves.wholeTreeChecks
+            fields["wholeTreeCheckSeconds"] = moves.wholeTreeCheckSeconds
+            fields["postActivityTreeChecks"] = moves.postActivityTreeChecks
+            fields["postActivityTreeCheckSeconds"] = moves.postActivityTreeCheckSeconds
             fields["validationAndOverheadSeconds"] = max(0, timing.moveSeconds - moves.moverSeconds)
             if let elapsed = moves.confirmedToLastMoveSeconds { fields["confirmedToLastMoveSeconds"] = elapsed }
         }
@@ -770,7 +809,8 @@ struct PersonalCacheCleanupPreparation: Sendable {
             includedUnfinishedDownloads: result.includedUnfinishedDownloads
                 || folders.contains(where: { $0.location == .unfinishedDownloads })
                 || blockedFolders.contains(where: { $0.location == .unfinishedDownloads }),
-            movedUnfinishedDownloadIDs: result.movedUnfinishedDownloadIDs, timing: result.timing)
+            movedUnfinishedDownloadIDs: result.movedUnfinishedDownloadIDs, timing: result.timing,
+            didMoveToTrash: result.didMoveToTrash)
     }
 }
 
@@ -1230,7 +1270,9 @@ struct PersonalCacheStore: Sendable {
     private struct RemovedContents {
         var bytes: Int64 = 0
         var complete = true
+        var didMoveToTrash = false
         mutating func add(_ value: Int64) {
+            didMoveToTrash = true
             let (sum, overflow) = bytes.addingReportingOverflow(value)
             bytes = overflow ? Int64.max : sum
             complete = complete && !overflow
@@ -1745,7 +1787,7 @@ struct PersonalCacheStore: Sendable {
             }
             // The activity probe can take time. Recheck which item the mover
             // will see after it returns.
-            try beforeTrash()
+            try PersonalCacheCleanupMetrics.timeValidation(.liveActivity) { try beforeTrash() }
             if PersonalCacheToolManagement.containsEnvironment(in: parent) ||
                 environmentAncestors.contains(where: PersonalCacheToolManagement.hasEnvironmentMarker) {
                 throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.environmentReason)
@@ -1778,8 +1820,10 @@ struct PersonalCacheStore: Sendable {
                 case .failed(let code): throw failure("Cache metadata could not be read; scan again", errnoCode: code)
                 case .changed: throw failure("Cache contents changed; scan again.")
                 }
-                bytes = try measure(child, device: device, budget: &budget,
-                    allowLinks: allowLinks, allowProtectedContents: allowProtectedContents)
+                bytes = try PersonalCacheCleanupMetrics.timeValidation(.postActivityTree) {
+                    try measure(child, device: device, budget: &budget,
+                        allowLinks: allowLinks, allowProtectedContents: allowProtectedContents)
+                }
             } else {
                 bytes = try allocatedBytes(current)
             }
@@ -1937,7 +1981,10 @@ struct PersonalCacheStore: Sendable {
                     var budget = 100_000
                     // Revalidate the entire reviewed tree before deleting anything.
                     // Only links themselves are removed; their targets are never opened.
-                    _ = try measure(child, device: info.st_dev, budget: &budget, allowLinks: reviewed, allowProtectedContents: override && !entry.allowsReviewedInUseCleanup)
+                    _ = try PersonalCacheCleanupMetrics.timeValidation(.wholeTree) {
+                        try measure(child, device: info.st_dev, budget: &budget, allowLinks: reviewed,
+                            allowProtectedContents: override && !entry.allowsReviewedInUseCleanup)
+                    }
                     budget = 100_000
                     try removeContents(child, device: info.st_dev, budget: &budget, allowLinks: reviewed, allowProtectedContents: override && !entry.allowsReviewedInUseCleanup, removed: &removed, movedBytes: movedBytes)
                     cleaned += 1
@@ -1947,7 +1994,8 @@ struct PersonalCacheStore: Sendable {
                 }
             }
             return PersonalCacheCleanResult(cleanedFolders: cleaned, problems: problems, cleanedBytes: removed.bytes, cleanedSizeComplete: removed.complete,
-                requestedBytes: PersonalCacheReviewAccounting.total(selected.map(\.bytes)), details: details)
+                requestedBytes: PersonalCacheReviewAccounting.total(selected.map(\.bytes)), details: details,
+                didMoveToTrash: removed.didMoveToTrash)
         } catch {
             return PersonalCacheCleanResult(cleanedFolders: 0, problems: [error.localizedDescription],
                 details: selected.map { .init(folder: $0, reason: error.localizedDescription, disposition: .incomplete) })
@@ -2583,6 +2631,7 @@ struct PersonalCacheRecipe: Sendable {
     var projectRoot: URL? = nil
     var identity: String? = nil
     var ownerBundlePaths: Set<String> = []
+    var requiresClosedOwner = false
     var readOnly = false
     var additionalLocation = false
     var inspectionOnlyReason: String? = nil
@@ -3027,7 +3076,7 @@ struct PersonalCacheRecipe: Sendable {
         var result: [Self] = []
         var visited: Set<String> = []
         func append(_ name: String, id: String, identity: String, review: Bool, owners: Set<String> = [],
-                    inspectionOnly: Bool = false) {
+                    inspectionOnly: Bool = false, requiresClosedOwner: Bool = false) {
             guard allowedName(name), visited.insert(name.lowercased()).inserted else { return }
             let parent = support.appendingPathComponent(name, isDirectory: true)
             // Electron sessions use both the app root and persistent Partitions.
@@ -3065,7 +3114,7 @@ struct PersonalCacheRecipe: Sendable {
                 for leaf in leaves {
                     result.append(Self(parent: session, leaf: leaf, location: .applicationSupportCaches,
                         appID: id, title: name + " · " + leaf, review: review, identity: identity, ownerBundlePaths: owners,
-                        inspectionOnlyReason: inspectionOnly || !ownershipComplete
+                        requiresClosedOwner: requiresClosedOwner, inspectionOnlyReason: inspectionOnly || !ownershipComplete
                             ? "App ownership is not verified. Cache size is shown for inspection; cleanup is disabled." : nil))
                 }
             }
@@ -3079,9 +3128,10 @@ struct PersonalCacheRecipe: Sendable {
             // bind every owner fingerprint; conflicting nonempty IDs still fail
             // the guard above, and fresh cleanup revalidates the full owner set.
             let identity = identities.isEmpty ? "verified:" + id + ":" + name : identities.sorted().joined(separator: "|")
+            let missingIdentifier = matches.contains { $0.bundleIdentifier.isEmpty }
             append(name, id: id, identity: identity,
-                   review: ["azuredatastudio", "Claude-3p"].contains(name) || identities.count > 1 || matches.contains { $0.bundleIdentifier.isEmpty },
-                   owners: Set(matches.compactMap(\.bundlePath)))
+                   review: ["azuredatastudio", "Claude-3p"].contains(name) || identities.count > 1 || missingIdentifier,
+                   owners: Set(matches.compactMap(\.bundlePath)), requiresClosedOwner: missingIdentifier)
         }
         // Newly discovered Chromium apps expose the same bounded cache leaves,
         // with explicit review until a known app recipe establishes ready status.
@@ -3275,7 +3325,7 @@ struct PersonalCacheActivity: Sendable {
     var projectActivityUnavailable = false
 
     func blocksCleanup(_ entry: PersonalCacheFolder, in root: URL, reviewed: Bool,
-                       project: URL? = nil, owners: Set<String> = []) -> Bool {
+                       project: URL? = nil, owners: Set<String> = [], requiresClosedOwner: Bool = false) -> Bool {
         if entry.needsPhaseARecipeValidation && projectActivityUnavailable { return true }
         let target = root.appendingPathComponent(entry.name)
         // Review never authorizes moving a running executable or a working tree
@@ -3284,7 +3334,7 @@ struct PersonalCacheActivity: Sendable {
         let id = entry.appBundleIdentifier ?? entry.name
         let inUse = blocks(id) || owners.contains { containsRunningApp(in: URL(fileURLWithPath: $0)) }
         guard inUse else { return false }
-        return !(reviewed && entry.allowsReviewedInUseCleanup && !activityUnavailable(for: id))
+        return requiresClosedOwner || !(reviewed && entry.allowsReviewedInUseCleanup && !activityUnavailable(for: id))
     }
 
     func blocksProject(_ project: URL?) -> Bool {
@@ -3366,14 +3416,20 @@ struct PersonalCacheActivity: Sendable {
         for _ in 0..<1_024 {
             guard !Task.isCancelled else { return nil }
             var info = stat()
-            if lstat(ancestor.path, &info) == 0 {
+            let ancestorPath = ancestor.path
+            if lstat(ancestorPath, &info) == 0 {
                 guard info.st_mode & S_IFMT == S_IFDIR || info.st_mode & S_IFMT == S_IFLNK,
-                      let resolved = realpath(ancestor.path, nil) else { return nil }
+                      let resolved = realpath(ancestorPath, nil) else { return nil }
                 defer { free(resolved) }
                 let canonical = String(cString: resolved)
                 var target = stat()
                 guard lstat(canonical, &target) == 0, target.st_mode & S_IFMT == S_IFDIR else { return nil }
-                return URL(fileURLWithPath: canonical).pathComponents + suffix.reversed()
+                // realpath already returns absolute, normalized components.
+                // Split UTF-8 on the POSIX separator even before a combining mark.
+                var components = ["/"]
+                components.append(contentsOf: canonical.utf8.split(separator: 47).map { String(decoding: $0, as: UTF8.self) })
+                components.append(contentsOf: suffix.reversed())
+                return components
             }
             guard errno == ENOENT || errno == ENOTDIR else { return nil }
             let parent = ancestor.deletingLastPathComponent()
@@ -3567,6 +3623,32 @@ enum PersonalCacheNativeActivity {
         }
     }
 
+    private static let toolNames: Set<String> = ["xcodebuild", "swift", "swiftc", "swift-frontend", "clang", "node", "nodejs", "npm", "npx", "pnpm", "brew", "ruby", "pip", "pip3", "python", "cargo", "rustc", "rustup", "gradle", "java", "go", "yarn", "bun", "composer", "php", "pod", "simulator", "coresimulatorservice", "com.apple.coresimulator.coresimulatorservice"]
+
+    /// Keep the original String rules for non-ASCII input. Most processes
+    /// have ASCII executable paths, so parse just their leaf rather than
+    /// constructing and splitting a Swift String for each process on every move.
+    static func isCandidateExecutablePath(_ path: UnsafeBufferPointer<CChar>) -> Bool {
+        guard let start = path.baseAddress, path.last == 0 else { return false }
+        func matchesToolName(_ name: String) -> Bool {
+            let key = name.lowercased()
+            return toolNames.contains(key) || key.hasPrefix("python3")
+        }
+        guard path.allSatisfy({ $0 >= 0 }) else {
+            let decoded = String(cString: start)
+            return matchesToolName(decoded.split(separator: "/").last.map(String.init) ?? "")
+                || decoded.contains("/ms-playwright/") || decoded.contains("/puppeteer/")
+        }
+        if strstr(start, "/ms-playwright/") != nil || strstr(start, "/puppeteer/") != nil { return true }
+        // proc_pidpath normally returns a file path. Preserve the original
+        // empty-component behavior even when presented with a terminal slash.
+        if path.count >= 2 && path[path.count - 2] == 47 {
+            return matchesToolName(String(cString: start).split(separator: "/").last.map(String.init) ?? "")
+        }
+        let leaf = strrchr(start, 47).map { UnsafePointer($0.advanced(by: 1)) } ?? start
+        return matchesToolName(String(cString: leaf))
+    }
+
     static func capture(timeout: TimeInterval = 2) throws -> Snapshot {
         let deadline = ProcessInfo.processInfo.systemUptime + min(2, max(0, timeout))
         func checkpoint() throws {
@@ -3590,7 +3672,7 @@ enum PersonalCacheNativeActivity {
         guard sysctl(&limitMIB, UInt32(limitMIB.count), &argumentLimit, &limitSize, nil, 0) == 0,
               argumentLimit > 0, argumentLimit <= 2 * 1_024 * 1_024 else { throw Failure(stage: "argumentLimit", code: errno) }
         var argumentBuffer = [UInt8](repeating: 0, count: Int(argumentLimit))
-        let toolNames: Set<String> = ["xcodebuild", "swift", "swiftc", "swift-frontend", "clang", "node", "nodejs", "npm", "npx", "pnpm", "brew", "ruby", "pip", "pip3", "python", "cargo", "rustc", "rustup", "gradle", "java", "go", "yarn", "bun", "composer", "php", "pod", "simulator", "coresimulatorservice", "com.apple.coresimulator.coresimulatorservice"]
+        var pathBytes = [CChar](repeating: 0, count: 4_096)
         for var process in processes.prefix(filled / MemoryLayout<kinfo_proc>.size) where process.kp_proc.p_pid > 0 {
             try checkpoint()
             let pid = process.kp_proc.p_pid
@@ -3603,16 +3685,21 @@ enum PersonalCacheNativeActivity {
             // CWD cannot be inspected; do not silently call them inactive.
             if process.kp_eproc.e_ucred.cr_uid != getuid(), !namedTool,
                !["chrome", "chromium", "firefox", "headless_shell", "google chrome"].contains(where: shortName.hasPrefix) { continue }
-            var pathBytes = [CChar](repeating: 0, count: 4_096)
             let length = proc_pidpath(pid, &pathBytes, UInt32(pathBytes.count))
             guard length > 0, length < pathBytes.count else {
                 if errno == ESRCH { continue }
                 throw Failure(stage: "executablePath", code: errno)
             }
-            let path = String(cString: pathBytes)
-            let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
-            guard namedTool || toolNames.contains(name) || name.hasPrefix("python3")
-                    || path.contains("/ms-playwright/") || path.contains("/puppeteer/") else { continue }
+            if !namedTool {
+                let matches = try pathBytes.withUnsafeBufferPointer { buffer in
+                    // The return count need not include its trailing NUL.
+                    guard let start = buffer.baseAddress else { throw Failure(stage: "executablePath", code: EINVAL) }
+                    let count = strnlen(start, buffer.count)
+                    guard count > 0, count < buffer.count else { throw Failure(stage: "executablePath", code: EINVAL) }
+                    return isCandidateExecutablePath(.init(start: start, count: count + 1))
+                }
+                guard matches else { continue }
+            }
             var before = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &before, size) == size else {
@@ -4179,20 +4266,28 @@ struct PersonalReviewStore: Sendable {
             // A retry replaces bytes, not the fact that a folder was checked.
             // Keep distinct identities for this scan, including rows a later
             // retry no longer finds. Rechecking a row never counts it twice.
-            checkedFolderIDs.formUnion(folders.filter { !$0.isLocationStatus }.map(folderID))
-            let completedFolders = folders.filter { !$0.isLocationStatus && !replacingIDs.contains(folderID($0)) }
             var byLocation: [PersonalReviewLocation: Int64] = [:]
-            for folder in completedFolders {
-                guard let location = folder.location else { continue }
-                byLocation[location] = PersonalCacheReviewAccounting.total([byLocation[location] ?? 0, folder.bytes])
+            var measured: Int64 = 0
+            func adding(_ bytes: Int64, to total: Int64) -> Int64 {
+                let (sum, overflow) = total.addingReportingOverflow(max(0, bytes))
+                return overflow ? Int64.max : sum
+            }
+            // Both folder and loose-file rows feed the same total. A retry
+            // replaces bytes but never increments the checked count twice.
+            for folder in folders where !folder.isLocationStatus {
+                let id = folderID(folder)
+                checkedFolderIDs.insert(id)
+                guard !replacingIDs.contains(id) else { continue }
+                measured = adding(folder.bytes, to: measured)
+                if let location = folder.location {
+                    byLocation[location] = adding(folder.bytes, to: byLocation[location] ?? 0)
+                }
             }
             if let location {
-                byLocation[location] = PersonalCacheReviewAccounting.total([byLocation[location] ?? 0, partialBytes])
+                byLocation[location] = adding(partialBytes, to: byLocation[location] ?? 0)
             }
-            // Both folder and loose-file rows feed the same settled summary.
-            // rootFileBytes is diagnostic metadata, not a second copy of those rows.
-            // A retry replaces its old partial measurement in progress too.
-            progress(PersonalCacheScanProgress(measuredBytes: PersonalCacheReviewAccounting.total(completedFolders.map(\.bytes) + [partialBytes]), foldersChecked: checkedFolderIDs.count, bytesByLocation: byLocation))
+            progress(PersonalCacheScanProgress(measuredBytes: adding(partialBytes, to: measured),
+                foldersChecked: checkedFolderIDs.count, bytesByLocation: byLocation))
             nextProgress = now + 0.15
         }
         func progressForLocation(_ location: PersonalReviewLocation, replacingIDs: Set<String> = []) -> ((Int64) -> Void)? {
@@ -4306,7 +4401,7 @@ struct PersonalReviewStore: Sendable {
                     || activityPaths.usesCacheDirectory(recipe.parent.appendingPathComponent(folder.name)) {
                     copy.isProtectedForActivity(unverified: activity.activityUnavailable(for: recipe.appID)
                         || ((recipe.projectRoot != nil || copy.needsPhaseARecipeValidation) && activity.projectActivityUnavailable),
-                        reviewable: !activityPaths.blocksProject(recipe.projectRoot)
+                        reviewable: !recipe.requiresClosedOwner && !activityPaths.blocksProject(recipe.projectRoot)
                             && !activityPaths.containsRunningApp(in: recipe.parent.appendingPathComponent(folder.name))
                             && !activityPaths.usesCacheDirectory(recipe.parent.appendingPathComponent(folder.name)))
                 } else if copy.requiresReview && copy.issue == nil && !copy.isProtected && copy.bytes > 0 {
@@ -4498,8 +4593,7 @@ struct PersonalReviewStore: Sendable {
                     if supportRoot.lastPathComponent == "Group Containers" { continue }
                     guard FileManager.default.fileExists(atPath: supportRoot.path) else { continue }
                     do {
-                        let result = try PersonalCacheStore(root: supportRoot, modelProtection: modelProtection).scanWithTotals(
-                            including: { name in
+                        let result = try PersonalCacheStore(root: supportRoot, modelProtection: modelProtection).scanWithTotals(including: { name in
                                 let candidate = supportRoot.appendingPathComponent(name)
                                 return !catalog.owns(name)
                                     && PossibleOrphanApp.matches(name, isInstalled: isAppInstalled)
@@ -4727,7 +4821,7 @@ struct PersonalReviewStore: Sendable {
             return recipes
         }
         func phaseARecipe(for entry: PersonalCacheFolder, location: PersonalReviewLocation) throws -> PersonalCacheRecipe? {
-            guard entry.needsPhaseARecipeValidation || location == .developer else { return nil }
+            guard entry.needsPhaseARecipeValidation || location == .developer || location == .applicationSupportCaches else { return nil }
             guard let captured = entry.sourceRoot, captured.isFileURL,
                   captured.host == nil || captured.host == "" || captured.host == "localhost",
                   let recipe = currentRecipes().first(where: {
@@ -4781,7 +4875,8 @@ struct PersonalReviewStore: Sendable {
                 let recipe = try phaseARecipe(for: entry, location: location)
                 let activity = currentActivity()
                 guard !activity.blocksCleanup(entry, in: selectedRoot, reviewed: reviewedIDs.contains(entry.id),
-                    project: recipe?.projectRoot, owners: recipe?.ownerBundlePaths ?? []) else {
+                    project: recipe?.projectRoot, owners: recipe?.ownerBundlePaths ?? [],
+                        requiresClosedOwner: recipe?.requiresClosedOwner == true) else {
                     throw PersonalCacheCleanupAccessError(reason: "Related app or developer tool is running. Close it and scan again.")
                 }
                 let current = try PersonalCacheStore(root: selectedRoot, readOnlyReview: location == .systemCaches, modelProtection: modelProtection)
@@ -4849,6 +4944,7 @@ struct PersonalReviewStore: Sendable {
         }
         var cleaned = 0
         var cleanedBytes: Int64 = 0
+        var didMoveToTrash = false
         var movedUnfinishedDownloadIDs: Set<String> = []
         var sizeComplete = true
         var problems: [String] = []
@@ -4916,6 +5012,7 @@ struct PersonalReviewStore: Sendable {
                     let bytes = try unfinishedDownloadReview.clean(entry, reviewed: reviewedIDs.contains(entry.id))
                     cleaned += 1
                     movedUnfinishedDownloadIDs.insert(entry.id)
+                    didMoveToTrash = true
                     let (sum, overflow) = cleanedBytes.addingReportingOverflow(bytes)
                     cleanedBytes = overflow ? Int64.max : sum; sizeComplete = sizeComplete && !overflow
                 } catch { skip(entry, error.localizedDescription); skipped += 1 }
@@ -4946,7 +5043,7 @@ struct PersonalReviewStore: Sendable {
                     skip(entry, recipe.inspectionOnlyReason!); skipped += 1; continue
                 }
                 guard !activity().blocksCleanup(entry, in: captured, reviewed: reviewedIDs.contains(entry.id),
-                    project: recipe.projectRoot, owners: recipe.ownerBundlePaths) else {
+                    project: recipe.projectRoot, owners: recipe.ownerBundlePaths, requiresClosedOwner: recipe.requiresClosedOwner) else {
                     skip(entry, "Related app or developer tool is running. Close it and scan again.", running: true)
                     skipped += 1
                     continue
@@ -4991,13 +5088,15 @@ struct PersonalReviewStore: Sendable {
                 beforeTrash: {
                     let current = activityOverride ?? provider?() ?? systemCapture?() ?? PersonalCacheActivity.capture(for: cacheRoot)
                     guard !current.blocksCleanup(entry, in: selectedRoot, reviewed: reviewedIDs.contains(entry.id),
-                        project: recipe?.projectRoot, owners: recipe?.ownerBundlePaths ?? []) else {
+                        project: recipe?.projectRoot, owners: recipe?.ownerBundlePaths ?? [],
+                        requiresClosedOwner: recipe?.requiresClosedOwner == true) else {
                         throw PersonalCacheCleanupAccessError(reason: "Related app or developer tool is running. Close it and scan again.")
                     }
                 }, modelProtection: modelProtection)
                 .clean([entry], reviewedIDs: reviewedIDs, protectionOverrides: override ? [entry.id] : [],
                     movedBytes: { partial in movedBytes?(PersonalCacheReviewAccounting.total([completedBefore, partial])) })
             cleaned += result.cleanedFolders
+            didMoveToTrash = didMoveToTrash || result.didMoveToTrash
             let (sum, overflow) = cleanedBytes.addingReportingOverflow(result.cleanedBytes)
             cleanedBytes = overflow ? Int64.max : sum
             sizeComplete = sizeComplete && result.cleanedSizeComplete && !overflow
@@ -5007,7 +5106,7 @@ struct PersonalReviewStore: Sendable {
         return PersonalCacheCleanResult(cleanedFolders: cleaned, problems: problems, skippedFolders: skipped, cleanedBytes: cleanedBytes, cleanedSizeComplete: sizeComplete,
             requestedBytes: PersonalCacheReviewAccounting.total(Array(Dictionary(selected.map { ($0.id, $0.bytes) }, uniquingKeysWith: { first, _ in first }).values)), details: details,
             includedUnfinishedDownloads: selected.contains { $0.location == .unfinishedDownloads },
-            movedUnfinishedDownloadIDs: movedUnfinishedDownloadIDs)
+            movedUnfinishedDownloadIDs: movedUnfinishedDownloadIDs, didMoveToTrash: didMoveToTrash)
     }
 }
 
@@ -5033,7 +5132,12 @@ enum CacheTrashService {
         let bytes: Int64
         let complete: Bool
         var accessDenied = false
+        var exceedsEmptyingBudget = false
     }
+    static let emptyingInspectionLimit = 1_250_000
+    // Measure farther than the deletion budget, so a large complete total
+    // can still offer an honest size with a safe Finder handoff.
+    private static let measurementEntryLimit = 1_500_000
     nonisolated static func root() throws -> URL {
         let environment = ProcessInfo.processInfo.environment
         if environment["XCTestConfigurationFilePath"] != nil {
@@ -5073,73 +5177,98 @@ enum CacheTrashService {
         guard info.st_uid == getuid() else { throw CocoaError(.fileReadUnknown) }
         return Node(url: url, device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
     }
-    nonisolated static func measure(at location: URL? = nil) throws -> Snapshot {
+    nonisolated private static func isRootMetadata(_ url: URL, root: URL, info: stat) -> Bool {
+        info.st_uid == getuid() && info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+            && url.lastPathComponent == ".DS_Store"
+            && url.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path
+    }
+
+    nonisolated static func measure(at location: URL? = nil,
+                                    onProgress: @Sendable (Int64) -> Void = { _ in }) throws -> Snapshot {
         let location = try location ?? root()
         let identity = try node(location)
         let values = try location.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadUnknown) }
-        let metadataPath = location.appendingPathComponent(".DS_Store").standardizedFileURL.path
-        func isRootMetadata(_ url: URL, _ info: stat) -> Bool {
-            info.st_uid == getuid() && info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
-                && url.lastPathComponent == ".DS_Store" && url.standardizedFileURL.path == metadataPath
-        }
-        var items: [Node] = [], bytes: Int64 = 0, complete = true, remaining = 200_000
-        // Traversal limits and I/O errors also make a total incomplete. Only
-        // an explicit denial warrants sending the user to privacy settings.
+        var items: [Node] = [], bytes: Int64 = 0, complete = true, visited = 0, nested = 0
         var readFailure = false, accessDenied = false
-        func recordFailure(_ url: URL, _ error: Error) -> Bool {
-            readFailure = true
-            accessDenied = accessDenied || StorageReadFailure.isPermissionFailure(error)
-            return false
-        }
-        let deadline = ProcessInfo.processInfo.systemUptime + 2
-        guard let children = FileManager.default.enumerator(at: location, includingPropertiesForKeys: nil,
-            options: [.skipsSubdirectoryDescendants], errorHandler: recordFailure) else {
-            throw CocoaError(accessDenied ? .fileReadNoPermission : .fileReadUnknown)
-        }
-        for case let child as URL in children {
-            try Task.checkCancellation()
-            if items.count >= 10_000 || ProcessInfo.processInfo.systemUptime >= deadline { complete = false; break }
-            if child.lastPathComponent == ".DS_Store" {
-                var info = stat()
-                // Finder's own root bookkeeping is not a user Trash item. Never delete it here.
-                if lstat(child.path, &info) == 0 && isRootMetadata(child, info) { continue }
-            }
-            items.append(try node(child))
-        }
+        let started = ProcessInfo.processInfo.systemUptime
+        let deadline = started + 35
+        var lastProgress = started
         guard let enumerator = FileManager.default.enumerator(at: location, includingPropertiesForKeys: nil,
-            options: [], errorHandler: recordFailure) else {
-            throw CocoaError(accessDenied ? .fileReadNoPermission : .fileReadUnknown)
-        }
-        for case let url as URL in enumerator {
+            options: [], errorHandler: { _, error in
+                readFailure = true
+                accessDenied = accessDenied || StorageReadFailure.isPermissionFailure(error)
+                return false
+            }) else { throw CocoaError(accessDenied ? .fileReadNoPermission : .fileReadUnknown) }
+
+        while let url = enumerator.nextObject() as? URL {
             try Task.checkCancellation()
-            remaining -= 1
-            if remaining < 0 || ProcessInfo.processInfo.systemUptime >= deadline { complete = false; break }
+            visited += 1
+            if visited > measurementEntryLimit { complete = false; break }
+            if visited.isMultiple(of: 64) {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= deadline { complete = false; break }
+                if now - lastProgress >= 0.25 { onProgress(bytes); lastProgress = now }
+            }
             var info = stat()
             guard lstat(url.path, &info) == 0 else {
                 let code = errno
                 accessDenied = accessDenied || code == EACCES || code == EPERM
                 complete = false; continue
             }
-            guard info.st_uid == getuid() else { complete = false; continue }
-            if isRootMetadata(url, info) { continue }
+            guard info.st_uid == getuid() else {
+                if enumerator.level == 1 { throw CocoaError(.fileReadUnknown) }
+                complete = false; continue
+            }
+            if isRootMetadata(url, root: location, info: info) { continue }
+            if enumerator.level == 1 {
+                guard items.count < 10_000 else { complete = false; break }
+                items.append(Node(url: url, device: UInt64(info.st_dev), inode: UInt64(info.st_ino)))
+            } else {
+                nested += 1
+            }
             let kind = info.st_mode & mode_t(S_IFMT)
-            // Foundation does not descend into symlink targets. Calling
-            // skipDescendants() for a non-directory can skip the next real
-            // directory and falsely mark an incomplete total as complete.
+            // Foundation does not descend into symbolic links. Do not skip a sibling.
             if kind == mode_t(S_IFDIR) { continue }
             guard kind == mode_t(S_IFREG) || kind == mode_t(S_IFLNK), info.st_blocks >= 0 else {
                 complete = false; continue
             }
-            // Match cache scan/preflight/moved bytes: allocated payload blocks,
-            // excluding directory metadata and unallocated sparse-file holes.
             let (amount, sizeOverflow) = Int64(info.st_blocks).multipliedReportingOverflow(by: 512)
             guard !sizeOverflow else { complete = false; continue }
             let (sum, overflow) = bytes.addingReportingOverflow(amount)
             bytes = overflow ? Int64.max : sum
             if overflow { complete = false }
         }
-        return Snapshot(root: identity, items: items, bytes: bytes, complete: complete && !readFailure, accessDenied: accessDenied)
+        try Task.checkCancellation()
+        let verified = try node(location)
+        guard verified.device == identity.device, verified.inode == identity.inode else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return Snapshot(root: identity, items: items, bytes: bytes, complete: complete && !readFailure,
+            accessDenied: accessDenied, exceedsEmptyingBudget: nested > emptyingInspectionLimit)
+    }
+
+    // Completion needs only a same-root, top-level emptiness proof. Do not
+    // recursively size the rest of the Trash before showing the receipt.
+    nonisolated static func isEmptyAfterRemoval(_ identity: Node) -> Bool {
+        let root = identity.url
+        func stillSameRoot() -> Bool {
+            var info = stat()
+            return lstat(root.path, &info) == 0 && info.st_uid == getuid() &&
+                info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) &&
+                UInt64(info.st_dev) == identity.device && UInt64(info.st_ino) == identity.inode
+        }
+        guard stillSameRoot() else { return false }
+        var failed = false
+        guard let children = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+            options: [.skipsSubdirectoryDescendants], errorHandler: { _, _ in failed = true; return false })
+        else { return false }
+        for case let child as URL in children {
+            if child.lastPathComponent != ".DS_Store" { return false }
+            var info = stat()
+            guard lstat(child.path, &info) == 0, isRootMetadata(child, root: root, info: info) else { return false }
+        }
+        return !failed && stillSameRoot()
     }
     struct EmptyProgress: Sendable, Equatable {
         let completed: Int
@@ -5215,7 +5344,7 @@ enum CacheTrashService {
                         let child = try StorageDirectoryEntryName.read(entry)
                         if child == "." || child == ".." { continue }
                         inspected += 1
-                        guard inspected <= 200_000 else { throw POSIXError(.E2BIG) }
+                        guard inspected <= emptyingInspectionLimit else { throw POSIXError(.E2BIG) }
                         entries.append((child, try metadata(child, parent: fd)))
                     }
                 }
@@ -5241,6 +5370,7 @@ enum CacheTrashService {
         }
         do {
             guard snapshot.complete else { throw CocoaError(.fileReadUnknown) }
+            guard !snapshot.exceedsEmptyingBudget else { throw POSIXError(.E2BIG) }
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                 guard snapshot.root.url.standardizedFileURL == (try root()).standardizedFileURL else { throw CocoaError(.fileWriteNoPermission) }
             }

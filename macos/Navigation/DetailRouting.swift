@@ -79,6 +79,11 @@ extension RemindersContentView {
                     cleanupSavingsURL: controller.cleanupSavingsURL, onboardingEligible: onboardingEligible,
                     tab: $storageCacheTab, hasStarted: $hasStartedExplorer)
                     .equatable()
+                    .environment(\.openLargeFilesExclusionSettings, {
+                        guard selection == .storageCache else { return }
+                        largeFilesExclusionSettingsRequest = UUID()
+                        selection = .preferences
+                    })
                     .environment(\.storageFullDiskAccessGranted, controller.fullDiskAccessGranted ? true
                         : controller.fullDiskAccessDenied ? false : nil)
                     .task(id: selection == .storageCache) {
@@ -160,6 +165,14 @@ extension RemindersContentView {
                 scrollProxy.scrollTo("history-activity-timeline", anchor: .top)
                 historyTimelineRequest = nil
             }
+            .task(id: largeFilesExclusionSettingsRequest) {
+                guard let request = largeFilesExclusionSettingsRequest, selection == .preferences else { return }
+                await Task.yield()
+                guard !Task.isCancelled, largeFilesExclusionSettingsRequest == request,
+                      selection == .preferences else { return }
+                scrollProxy.scrollTo(ExplorerLargeFilePreferences.exclusionsSectionID, anchor: .center)
+                largeFilesExclusionSettingsRequest = nil
+            }
             .onChange(of: dashboardDestinationDetailsRequest) { _ in
                 guard selection.isDashboard else { return }
                 DispatchQueue.main.async {
@@ -193,6 +206,7 @@ extension RemindersContentView {
             // Reset for the destination itself rather than publishing a second
             // root state change after each click. Height reductions still reset.
             .onChange(of: DetailScrollReset(page: selection, viewport: detailScrollResetID)) { _ in
+                guard selection != .preferences || largeFilesExclusionSettingsRequest == nil else { return }
                 withAnimation(.none) {
                     scrollProxy.scrollTo(selection == .history && historyTimelineRequest != nil
                         ? "history-activity-timeline" : "detail-page-top", anchor: .top)
@@ -211,6 +225,7 @@ extension RemindersContentView {
                 NotificationCenter.default.post(name: .elephantoDashboardHiddenForUpdate, object: nil)
             }
             .onChange(of: selection) { page in
+                if page != .preferences { largeFilesExclusionSettingsRequest = nil }
                 if page.isDashboard {
                     DispatchQueue.main.async {
                         guard selection.isDashboard, !isFirstLaunchFlowVisible else { return }

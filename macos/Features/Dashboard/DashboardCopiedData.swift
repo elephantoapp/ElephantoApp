@@ -365,6 +365,7 @@ struct DashboardCopiedDataCard: View {
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(value.displayAmount)
+                            .elephantoOdometer(value.numericAmount == nil ? nil : value.bytes.map(Double.init))
                             .font(.system(size: value.numericAmount != nil || value.showsUnrecordedQualifier ? 31 : 17,
                                 weight: value.numericAmount != nil || value.showsUnrecordedQualifier ? .bold : .semibold))
                             .lineLimit(1).minimumScaleFactor(0.76)
@@ -542,6 +543,35 @@ struct DashboardCopiedPeriodGlass: View {
     }
 }
 
+/// Only an intentional dwell on a single day opens the first pointer callout.
+struct DashboardCopiedHoverIntent {
+    struct Request: Equatable {
+        let id = UUID()
+        let date: Date
+        let deadline: ContinuousClock.Instant
+    }
+
+    private(set) var hoveredDate: Date?
+    private var pending: Request?
+    static let dwell: Duration = .milliseconds(300)
+
+    mutating func move(to date: Date, at now: ContinuousClock.Instant, detailsVisible: Bool) -> Request? {
+        guard hoveredDate != date else { return nil }
+        hoveredDate = date
+        pending = detailsVisible ? nil : Request(date: date, deadline: now.advanced(by: Self.dwell))
+        return pending
+    }
+
+    mutating func end() {
+        hoveredDate = nil
+        pending = nil
+    }
+
+    func canReveal(_ request: Request, at now: ContinuousClock.Instant) -> Bool {
+        pending == request && now >= request.deadline
+    }
+}
+
 /// The callout is an overlay: its presence never changes card or page layout.
 private struct DashboardCopiedDataGraph: View {
     let value: DashboardCopiedData.Summary
@@ -559,6 +589,8 @@ private struct DashboardCopiedDataGraph: View {
     @State private var hoveringCallout = false
     @State private var calloutHoverOwner = UUID()
     @State private var dismissTask: Task<Void, Never>?
+    @State private var revealTask: Task<Void, Never>?
+    @State private var hoverIntent = DashboardCopiedHoverIntent()
     private var motion = ElephantoMotion()
     private var ink: Color { accentTheme.foreground(for: scheme) }
     private var secondary: Color { ElephantoSecondaryText.color(for: scheme) }
@@ -580,26 +612,40 @@ private struct DashboardCopiedDataGraph: View {
         .onChange(of: planIDs) { _ in dismissDetails() }
         .onChange(of: keyboardNavigationActive) { active in if !active { dismissDetails() } }
         .onExitCommand { dismissDetails() }
-        .onDisappear { dismissTask?.cancel() }
+        .onChange(of: enabled) { isEnabled in if !isEnabled { dismissDetails() } }
+        .onDisappear { dismissDetails() }
         .background(NativeLayoutMarker("dashboard-copied-bars"))
     }
 
+    private let periodWidth: CGFloat = 37
+    private let periodSpacing: CGFloat = 2
+
+    private func periodLabel(_ choice: DashboardCopiedData.Period) -> some View {
+        Text(choice.compactTitle).font(.system(size: 11, weight: .semibold))
+            .frame(width: periodWidth, height: 24)
+    }
+
+    // Move only the glass and its ink mask. Leading padding follows layout direction;
+    // the five controls and the chart never inherit this animation transaction.
+    private func glide<Paint: View>(_ paint: Paint, to index: Int) -> some View {
+        paint.frame(width: periodWidth, height: 24)
+            .padding(.leading, CGFloat(index) * (periodWidth + periodSpacing))
+            .animation(motion.enabled ? .spring(response: 0.24, dampingFraction: 1) : nil, value: index)
+            .id(motion.enabled)
+    }
+
     private var periodPicker: some View {
-        HStack {
+        let choices = DashboardCopiedData.Period.allCases
+        let selected = choices.firstIndex(of: period) ?? 1
+        return HStack {
             Spacer(minLength: 0)
-            HStack(spacing: 2) {
-                ForEach(DashboardCopiedData.Period.allCases) { choice in
+            HStack(spacing: periodSpacing) {
+                ForEach(choices) { choice in
                     KeyboardButton { period = choice } label: {
-                        Text(choice.compactTitle).font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(period == choice ? accentTheme.onFill(for: scheme) : ink)
-                            .frame(width: 37, height: 24)
-                            .background {
-                                if period == choice { DashboardCopiedPeriodGlass(layer: .selection) }
-                            }
+                        periodLabel(choice).foregroundStyle(ink)
                             .contentShape(Capsule())
                             .background(NativeLayoutMarker("dashboard-copied-period-pill-" + String(choice.rawValue)))
                     }.onHorizontalMove { direction in
-                        let choices = DashboardCopiedData.Period.allCases
                         let index = choices.firstIndex(of: period) ?? 1
                         period = choices[min(max(index + direction, 0), choices.count - 1)]
                     }
@@ -607,7 +653,22 @@ private struct DashboardCopiedDataGraph: View {
                     .keyboardControlLabel("Copied data for " + choice.title)
                     .accessibilityValue(period == choice ? "Selected" : "Not selected")
                 }
-            }.padding(2).background(DashboardCopiedPeriodGlass(layer: .track))
+            }
+            .background(alignment: .leading) {
+                glide(DashboardCopiedPeriodGlass(layer: .selection)
+                    .background(NativeLayoutMarker("dashboard-copied-period-selection")), to: selected)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .overlay {
+                // Contrast follows the pill even while it crosses intermediate labels.
+                HStack(spacing: periodSpacing) {
+                    ForEach(choices) { choice in periodLabel(choice) }
+                }
+                .foregroundStyle(accentTheme.onFill(for: scheme))
+                .mask(alignment: .leading) { glide(Capsule(style: .circular), to: selected) }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .padding(2).background(DashboardCopiedPeriodGlass(layer: .track))
         }
     }
 
@@ -640,19 +701,34 @@ private struct DashboardCopiedDataGraph: View {
                 case .active(let point):
                     guard enabled, let index = DashboardCopiedChartHitMap.dayIndex(
                         at: point, in: geometry.size, count: value.days.count, spacing: columnSpacing) else {
-                        hoveringChart = false
+                        endChartHover()
                         scheduleDismissal()
                         return
                     }
                     let date = value.days[index].date
                     let enteredChart = !hoveringChart
-                    let changedDay = activeDate != date
+                    let changedDay = hoverIntent.hoveredDate != date
                     hoveringChart = true
                     dismissTask?.cancel()
-                    if changedDay { selectDay(date) }
+                    if changedDay {
+                        revealTask?.cancel()
+                        let visible = activeDay != nil
+                        let request = hoverIntent.move(to: date, at: .now, detailsVisible: visible)
+                        if visible {
+                            selectDay(date)
+                        } else if let request {
+                            revealTask = Task { @MainActor in
+                                do { try await Task.sleep(until: request.deadline, clock: .continuous) } catch { return }
+                                guard enabled, hoveringChart, activeDay == nil,
+                                      hoverIntent.canReveal(request, at: .now),
+                                      value.days.contains(where: { $0.date == request.date }) else { return }
+                                selectDay(request.date)
+                            }
+                        }
+                    }
                     if enteredChart || changedDay { StorageMapDialSound.play() }
                 case .ended:
-                    hoveringChart = false
+                    endChartHover()
                     scheduleDismissal()
                 }
             }
@@ -796,7 +872,15 @@ private struct DashboardCopiedDataGraph: View {
         selectDay(value.days[min(max(current + direction, 0), value.days.count - 1)].date)
         detailsPinned = true; dismissTask?.cancel()
     }
+    private func endChartHover() {
+        hoveringChart = false
+        hoverIntent.end()
+        revealTask?.cancel()
+        revealTask = nil
+    }
+
     private func dismissDetails() {
+        endChartHover()
         dismissTask?.cancel(); showsAllCalloutPlans = false; activeDate = nil; detailsPinned = false
         hoveringCallout = false
     }

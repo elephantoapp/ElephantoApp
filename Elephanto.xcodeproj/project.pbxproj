@@ -50,6 +50,7 @@
 		AD1029010000000000000002 /* NextReleasePresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1029010000000000000001 /* NextReleasePresentationTests.swift */; };
 		B2F685F67DAC988474F3816A /* SyncHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF1D9978B4CFAA3DCC2C6CA /* SyncHistory.swift */; };
 		B4199FA87057B673C4419C11 /* SyncHistoryRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0036260885C18D9B0D035832 /* SyncHistoryRegressionTests.swift */; };
+		C84F1D71590D4BBAB61842B1 /* NotificationBadgeRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8431D9B6FA24D08B80C95FB /* NotificationBadgeRegressionTests.swift */; };
 		B91000000000000000000001 /* TrashMeasurementStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000001 /* TrashMeasurementStore.swift */; };
 		B91000000000000000000002 /* SupportDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000002 /* SupportDiagnostics.swift */; };
 		B91000000000000000000003 /* UpdateActivityIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B92000000000000000000003 /* UpdateActivityIndicator.swift */; };
@@ -115,6 +116,8 @@
 		F10000000000000000000005 /* ElephantoActivityHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000005 /* ElephantoActivityHistory.swift */; };
 		F10000000000000000000006 /* ElephantoActivityHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000005 /* ElephantoActivityHistory.swift */; };
 		FC12D4E6AE02B3F218BDF849 /* ArchiveContentIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 046BD97DB4700E2E57D74D79 /* ArchiveContentIdentity.swift */; };
+		FB15200A0000000000000001 /* ElephantoMenuBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB15200A0000000000000002 /* ElephantoMenuBar.swift */; };
+		FB15200A0000000000000011 /* ElephantoCaffeinate.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB15200A0000000000000012 /* ElephantoCaffeinate.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -162,6 +165,7 @@
 /* Begin PBXFileReference section */
 		E11C0FF00000000000000001 /* SecureOffConfirmationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureOffConfirmationTests.swift; sourceTree = "<group>"; };
 		0036260885C18D9B0D035832 /* SyncHistoryRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHistoryRegressionTests.swift; sourceTree = "<group>"; };
+		B8431D9B6FA24D08B80C95FB /* NotificationBadgeRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationBadgeRegressionTests.swift; sourceTree = "<group>"; };
 		046BD97DB4700E2E57D74D79 /* ArchiveContentIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveContentIdentity.swift; sourceTree = "<group>"; };
 		25A86D11DDDD444EB6B31DB4 /* GlobalBackupControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalBackupControlTests.swift; sourceTree = "<group>"; };
 		4FF1D9978B4CFAA3DCC2C6CA /* SyncHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncHistory.swift; sourceTree = "<group>"; };
@@ -260,6 +264,8 @@
 		F20000000000000000000003 /* AppLaunch.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = AppLaunch.mp3; sourceTree = "<group>"; };
 		F20000000000000000000004 /* Sugarcane.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = Sugarcane.wav; sourceTree = "<group>"; };
 		F20000000000000000000005 /* ElephantoActivityHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoActivityHistory.swift; sourceTree = "<group>"; };
+		FB15200A0000000000000002 /* ElephantoMenuBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoMenuBar.swift; sourceTree = "<group>"; };
+		FB15200A0000000000000012 /* ElephantoCaffeinate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElephantoCaffeinate.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -354,6 +360,7 @@
 			children = (
 				25A86D11DDDD444EB6B31DB4 /* GlobalBackupControlTests.swift */,
 				0036260885C18D9B0D035832 /* SyncHistoryRegressionTests.swift */,
+				B8431D9B6FA24D08B80C95FB /* NotificationBadgeRegressionTests.swift */,
 				B92000000000000000000005 /* ProductQualityImprovementsTests.swift */,
 				687000000000000000000004 /* AuthenticatedUpdateTests.swift */,
 				696000000000000000000002 /* AudioInteractionTests.swift */,
@@ -398,6 +405,7 @@
 				D70000000000000000000005 /* History */,
 				D7000000000000000000000E /* Restore */,
 				D70000000000000000000006 /* Preferences */,
+				FB15200A0000000000000003 /* Menu Bar */,
 				E4A100000000000000000001 /* Explorer */,
 				D7000000000000000000000D /* Search */,
 			);
@@ -551,6 +559,16 @@
 				F20000000000000000000004 /* Sugarcane.wav */,
 			);
 			path = Sounds;
+			sourceTree = "<group>";
+		};
+		FB15200A0000000000000003 /* Menu Bar */ = {
+			isa = PBXGroup;
+			children = (
+				FB15200A0000000000000002 /* ElephantoMenuBar.swift */,
+				FB15200A0000000000000012 /* ElephantoCaffeinate.swift */,
+			);
+			name = "Menu Bar";
+			path = MenuBar;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -809,6 +827,8 @@
 				8D0000000000000000000001 /* PersonalCacheStore.swift in Sources */,
 				AC2510010000000000000002 /* ElephantoSavings.swift in Sources */,
 				8D0000000000000000000002 /* StorageReviewView.swift in Sources */,
+				FB15200A0000000000000001 /* ElephantoMenuBar.swift in Sources */,
+				FB15200A0000000000000011 /* ElephantoCaffeinate.swift in Sources */,
 				ABC198761238901234560001 /* StorageCachePage.swift in Sources */,
 				D10000000000000000000012 /* PlanScheduleControls.swift in Sources */,
 				D10000000000000000000013 /* StatusSection.swift in Sources */,
@@ -859,6 +879,7 @@
 			files = (
 				DF77B2C12ACF36E0F4452043 /* GlobalBackupControlTests.swift in Sources */,
 				B4199FA87057B673C4419C11 /* SyncHistoryRegressionTests.swift in Sources */,
+				C84F1D71590D4BBAB61842B1 /* NotificationBadgeRegressionTests.swift in Sources */,
 				B91000000000000000000005 /* ProductQualityImprovementsTests.swift in Sources */,
 				687000000000000000000003 /* AuthenticatedUpdateTests.swift in Sources */,
 				696000000000000000000001 /* AudioInteractionTests.swift in Sources */,
@@ -937,9 +958,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 169;
+				CURRENT_PROJECT_VERSION = 170;
 				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
-				ELEPHANTO_DEVELOPMENT_VERSION = "1.151.0-beta.1";
+				ELEPHANTO_DEVELOPMENT_VERSION = "1.152.0-beta.1";
 				ELEPHANTO_DISPLAY_NAME = "Dev Elephanto";
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -948,11 +969,11 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.151.0;
+				MARKETING_VERSION = 1.152.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ELEPHANTO_DUPLICATE_DIAGNOSTICS";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ELEPHANTO_DUPLICATE_DIAGNOSTICS ELEPHANTO_DEV_UPDATE_PREVIEW ELEPHANTO_DEV_LARGE_FILES_READY ELEPHANTO_DEV_EXPLORER_STALL_PREFETCH";
 				SWIFT_OBJC_BRIDGING_HEADER = macos/Shared/ArchiveKeychainBridge.h;
 				SWIFT_VERSION = 5.0;
 				WRAPPER_NAME = "Dev Elephanto.app";
@@ -968,7 +989,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 169;
+				CURRENT_PROJECT_VERSION = 170;
 				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
 				ELEPHANTO_DEVELOPMENT_VERSION = "";
 				ELEPHANTO_DISPLAY_NAME = Elephanto;
@@ -978,7 +999,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.151.0;
+				MARKETING_VERSION = 1.152.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -993,12 +1014,12 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 169;
+				CURRENT_PROJECT_VERSION = 170;
 				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
 				ELEPHANTO_DISPLAY_NAME = "Dev Elephanto Worker";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = macos/WorkerInfo.plist;
-				MARKETING_VERSION = 1.151.0;
+				MARKETING_VERSION = 1.152.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.worker.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1014,12 +1035,12 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 169;
+				CURRENT_PROJECT_VERSION = 170;
 				DEVELOPMENT_TEAM = KN6QJ4ZSY5;
 				ELEPHANTO_DISPLAY_NAME = ElephantoWorker;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = macos/WorkerInfo.plist;
-				MARKETING_VERSION = 1.151.0;
+				MARKETING_VERSION = 1.152.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.harishchandu.elephanto.worker;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";

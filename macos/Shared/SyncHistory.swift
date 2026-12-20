@@ -670,8 +670,18 @@ enum SyncHistoryPresentationStore {
     static func markSeen(records: [SyncHistoryRecord], home: URL) throws -> State {
         let previous = try load(home: home)
         let requested = Set(records.filter { !previous.isRead($0) }.map { key($0.id) })
-        // Repeated activation is a true no-op, including the persisted bytes.
-        guard !requested.isEmpty else { return previous }
+        // Unchanged, current markers need no write. Still run retention when
+        // an existing marker expires, even when no new entries were seen.
+        if requested.isEmpty {
+            guard !previous.seen.isEmpty || !previous.seenEntries.isEmpty ||
+                    !previous.dismissed.isEmpty || !previous.dismissedRuns.isEmpty else { return previous }
+            let cutoff = try ElephantoHistoryRetentionPolicy.loadValidated(home: home).historyCutoff(now: Date())
+            let needsPruning = previous.seen.values.contains { $0 < cutoff } ||
+                previous.seenEntries.values.contains { $0 < cutoff } ||
+                previous.dismissed.values.contains { $0 < cutoff } ||
+                previous.dismissedRuns.values.contains { $0.date < cutoff }
+            guard needsPruning else { return previous }
+        }
         return try update(home: home, retaining: records, requiredSeenKeys: requested) { state, now in
             for digest in requested where state.seenEntries[digest] == nil { state.seenEntries[digest] = now }
         }

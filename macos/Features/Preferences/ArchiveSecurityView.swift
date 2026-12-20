@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CryptoKit
 
 enum ElephantoSecureVisibilityError: LocalizedError {
     case settingsChanged
@@ -35,17 +36,24 @@ private struct SecureFieldHeading: View {
     let title: String
     var detail: String? = nil
     var brightInDarkAppearance = false
+    var warning: String? = nil
+    var warningIdentifier = "secure-password-input-error"
+    var confirmation: PasswordConfirmationFeedback? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: warning == nil && confirmation == nil ? .firstTextBaseline : .center) {
             if brightInDarkAppearance && colorScheme == .dark {
                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.white)
             } else {
                 Text(title).font(.system(size: 13, weight: .semibold))
             }
             Spacer(minLength: 8)
-            if let detail {
+            if let confirmation {
+                confirmation
+            } else if let warning {
+                SecureErrorRow(message: warning, identifier: warningIdentifier, compact: true)
+            } else if let detail {
                 Text(detail).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
             }
         }
@@ -600,6 +608,7 @@ struct ManualPasswordSaveHelper: View {
     let services: ManualPasswordSaveServices
     let onDone: () -> Void
     @State private var status: String?
+    @State private var readyCheck = ElephantoCheckmarkCue(expiresAfter: nil)
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ElephantoInlineAlertWindowControls(close: finish)
@@ -610,10 +619,8 @@ struct ManualPasswordSaveHelper: View {
                     .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                     .frame(width: 56, height: 56)
                     .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 24, weight: .semibold))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, Color(nsColor: ElephantoAlertBadge.success.color))
+                        ElephantoDrawnCheckmark(size: 24, ink: .white,
+                            fill: Color(nsColor: ElephantoAlertBadge.success.color), cue: readyCheck)
                     }
                     .accessibilityLabel("Elephanto Secure ready")
                 Text("Elephanto Secure is ready").font(.title2.weight(.semibold))
@@ -1202,7 +1209,7 @@ struct ArchiveProtectionSettings: View {
     }
     private var preferencesButton: some View {
         KeyboardButton(action: openPreferences) {
-            Label("Open Elephanto Secure", systemImage: "arrow.up.right")
+            Label("Open Elephanto Secure", systemImage: "chevron.right")
         }
         .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
         .keyboardControlLabel("Open Elephanto Secure")
@@ -1217,6 +1224,28 @@ private struct SecurePreferenceHeadingAlignment: AlignmentID {
 }
 private extension VerticalAlignment {
     static let securePreferenceHeading = VerticalAlignment(SecurePreferenceHeadingAlignment.self)
+}
+
+/// The ordinary Secure preparation action; changing a password keeps its separate style.
+struct ArchiveSecurityPreparationAction: View {
+    let needsSetup: Bool
+    let unavailable: Bool
+    let action: () -> Void
+    private var title: String { needsSetup ? "Set Up Password" : "Update Protection" }
+
+    var body: some View {
+        KeyboardButton(action: action) {
+            Label(title, systemImage: "key.fill").preferenceNeutralControlLabel()
+        }
+        .preferenceMatchedActionChrome()
+        .elephantoKeyboardFocusable()
+        .keyboardControlLabel(title)
+        .disabled(unavailable)
+        .quickHelp("One password protects archives and hidden Elephantos.")
+        .fixedSize()
+        .background(NativeLayoutMarker(needsSetup ? "preferences-matched-setup-password"
+            : "preferences-matched-update-protection").allowsHitTesting(false))
+    }
 }
 
 struct ArchiveSecurityPreferences: View {
@@ -1258,16 +1287,19 @@ struct ArchiveSecurityPreferences: View {
                 }
                 VStack(alignment: .trailing, spacing: 8) {
                     if !ready {
-                        KeyboardButton(model.currentEnvelope == nil ? "Set Up Password" : "Update Protection", systemImage: "key.fill") {
+                        ArchiveSecurityPreparationAction(needsSetup: model.currentEnvelope == nil,
+                            unavailable: model.isBusy || model.settingsUnreadable) {
                             if model.currentEnvelope == nil { showSetup = true } else { showMigration = true }
-                        }.buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
-                            .keyboardControlLabel(model.currentEnvelope == nil ? "Set Up Password" : "Update Protection")
-                            .disabled(model.isBusy || model.settingsUnreadable)
-                            .quickHelp("One password protects archives and hidden Elephantos.")
-                            .fixedSize()
+                        }
                     }
                     if model.currentEnvelope != nil {
-                        KeyboardButton("Change Password", systemImage: "key.fill") { showPasswordChange = true }
+                        KeyboardButton { showPasswordChange = true } label: {
+                            Label {
+                                Text("Change Password").preferenceBlueActionTitle()
+                            } icon: {
+                                Image(systemName: "key.fill")
+                            }
+                        }
                             .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
                             .keyboardControlLabel("Change Password")
                             .disabled(model.isBusy || model.settingsUnreadable)
@@ -1293,8 +1325,8 @@ struct ArchiveSecurityPreferences: View {
             }.modifier(ArchiveSecurityInset())
             ArchiveRecoveryNotice()
             if let failure = model.failure {
-                Label(failure, systemImage: "exclamationmark.triangle").elephantoIconHoverFeedback().font(.caption).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                ElephantoInlineNoticeMessage(message: failure, severity: .failure, font: .caption)
+                    .accessibilityIdentifier("secure-settings-notice")
                 if model.settingsUnreadable {
                     HStack {
                         KeyboardButton("Reload settings", systemImage: "arrow.clockwise") {
@@ -1328,7 +1360,6 @@ struct ArchiveRecoveryNotice: View {
     var body: some View {
         let lead = "Keep your password and recovery keys safe."
         let details = "Elephanto does not upload them or offer account recovery. If you lose your password and all recovery keys, encrypted archives cannot be recovered."
-        let shape = RoundedRectangle(cornerRadius: emphasized ? 10 : 11, style: .continuous)
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: emphasized ? "exclamationmark.triangle" : "exclamationmark.shield")
                 .elephantoIconHoverFeedback().padding(.top, 1)
@@ -1339,8 +1370,7 @@ struct ArchiveRecoveryNotice: View {
         .foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.78, blue: 0.43)
                          : Color(red: 0.48, green: 0.29, blue: 0.06))
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(scheme == .dark ? 0.13 : 0.10), in: shape)
-        .overlay { if emphasized { shape.strokeBorder(Color.orange.opacity(0.28), lineWidth: 1) } }
+        .elephantoInlineNoticeSurface(.caution, radius: emphasized ? 10 : 11)
     }
 }
 
@@ -1388,23 +1418,15 @@ private struct NewPasswordGuidance: View {
     private enum RuleState: String { case pending, met, unmet }
     private let length: RuleState
     private let special: RuleState
-    private let match: RuleState
     private let compactRules: Bool
 
-    init(password: String, confirmation: String, passwordRejected: Bool, confirmationRejected: Bool,
-         compactRules: Bool = false) {
+    init(password: String, passwordRejected: Bool, compactRules: Bool = false) {
         self.compactRules = compactRules
         let untouched = password.isEmpty && !passwordRejected
         let validLength = !passwordRejected && NewPasswordPolicy.hasValidLength(password)
         let hasSpecial = !passwordRejected && NewPasswordPolicy.hasSpecialCharacter(password)
         length = untouched ? .pending : validLength ? .met : .unmet
         special = untouched ? .pending : hasSpecial ? .met : .unmet
-        if confirmation.isEmpty && !confirmationRejected {
-            match = .pending
-        } else {
-            // Check equality independently, but never credit a stale value after a refused edit.
-            match = !passwordRejected && !confirmationRejected && password == confirmation ? .met : .unmet
-        }
         level = passwordRejected || password.isEmpty ? 0 : validLength ? Self.estimate(password) : 1
     }
 
@@ -1448,11 +1470,11 @@ private struct NewPasswordGuidance: View {
             .accessibilityLabel("Password strength")
             .accessibilityValue(level == 0 ? "Not assessed" : label)
             HStack(spacing: 12) {
-                rule(NewPasswordPolicy.lengthDescription, state: length, id: "length")
-                rule("Special character", state: special, id: "special")
+                rule(length == .unmet ? "Use " + NewPasswordPolicy.lengthDescription : NewPasswordPolicy.lengthDescription,
+                     state: length, id: "length")
+                rule(special == .unmet ? "Add a symbol, e.g. ! or @" : "Special character", state: special, id: "special")
                     .quickHelp(NewPasswordPolicy.specialCharacterGuidance)
                     .accessibilityHint(NewPasswordPolicy.specialCharacterGuidance)
-                rule("Passwords match", state: match, id: "match")
             }
         }
         .background(NativeLayoutMarker("secure-password-strength"))
@@ -1481,28 +1503,85 @@ private struct NewPasswordGuidance: View {
     }
 }
 
+/// Keep the match check next to the confirmation field. Store only presentation
+/// state, never either password or the length of a matching prefix.
+private struct PasswordConfirmationFeedback: View {
+    private enum RuleState: String { case pending, met, unmet }
+    private let state: RuleState
+    private let warning: String?
+    @Environment(\.colorScheme) private var scheme
+
+    init(password: String, confirmation: String, passwordRejected: Bool, confirmationFailure: String?) {
+        if let confirmationFailure {
+            state = .unmet
+            warning = confirmationFailure
+        } else if confirmation.isEmpty {
+            state = .pending
+            warning = nil
+        } else if passwordRejected || password.isEmpty {
+            state = .unmet
+            warning = nil
+        } else if password != confirmation {
+            state = .unmet
+            warning = "Passwords don’t match."
+        } else {
+            state = .met
+            warning = nil
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let warning {
+                SecureErrorRow(message: warning, identifier: "secure-password-confirmation-error", compact: true)
+            } else {
+                let matches = state == .met
+                HStack(spacing: 5) {
+                    Image(systemName: matches ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(matches ? (scheme == .dark ? Color.green : Color(red: 0.21, green: 0.54, blue: 0.30))
+                                                 : ElephantoSecondaryText.color(for: scheme))
+                    Text(matches ? "Passwords match" : state == .pending ? "Re-enter password" : "Check password above")
+                        .foregroundStyle(ElephantoSecondaryText())
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Passwords match")
+                .accessibilityValue(matches ? "Met" : state == .pending ? "Not entered" : "Not met")
+            }
+        }
+        .background(NativeLayoutMarker("secure-password-rule-match-\(state.rawValue)"))
+    }
+}
+
 private struct SecureErrorRow: View {
     let message: String
     let identifier: String
+    var compact = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let lightAmber = Color(red: 0.60, green: 0.36, blue: 0.04)
-        HStack(alignment: .top, spacing: 5) {
+        HStack(alignment: compact ? .center : .top, spacing: 5) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.76, blue: 0.28) : lightAmber)
                 .frame(width: 14, height: 15)
                 .background(NativeLayoutMarker("secure-error-icon").allowsHitTesting(false))
                 .accessibilityHidden(true)
-            Text(message).font(.callout).foregroundStyle(scheme == .dark ? Color.orange : lightAmber)
+            // Keep narrow setup headings on one line without shortening VoiceOver's explanation.
+            let caption = compact && message == ArchiveSecurityError.oversizedPasswordText.localizedDescription
+                ? "Password text is too large." : message
+            Text(caption).font(compact ? .system(size: 11, weight: .medium) : .callout)
+                .foregroundStyle(scheme == .dark ? Color.orange : lightAmber)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(NativeLayoutMarker("secure-error-text").allowsHitTesting(false))
-                .accessibilityLabel(message)
-                .accessibilityIdentifier(identifier)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
+        .elephantoInlineNoticeSurface(.caution, radius: 4, horizontalPaintOutset: 2)
         .background(NativeLayoutMarker("secure-error-row").allowsHitTesting(false))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(message)
+        .accessibilityIdentifier(identifier)
     }
 }
 
@@ -1568,6 +1647,14 @@ struct ArchivePasswordChange: View {
     @State private var manualSavePassword = ""
     @State private var showManualSave = false
     @State private var confirmationRejections = 0
+    @State private var wrongCredential = false
+
+    private var credentialWarning: String? {
+        if let message = inputLimit.message { return message }
+        if wrongCredential { return incorrectCredentialMessage(recovery: useRecovery) }
+        guard !credential.isEmpty, !inputLimit.canAttempt(credential, recovery: useRecovery) else { return nil }
+        return useRecovery ? "Enter \(RecoveryKeyInputPolicy.lengthDescription)." : "Use \(NewPasswordPolicy.lengthDescription)."
+    }
 
     private var submission: PasswordChangeSubmission {
         guard !busy, inputLimit.canAttempt(credential, recovery: useRecovery), passwordInputFailure == nil, confirmationInputFailure == nil else {
@@ -1600,13 +1687,18 @@ struct ArchivePasswordChange: View {
                 Text("Current password").tag(false)
                 Text("Recovery key").tag(true)
             }
-            .pickerStyle(.segmented).elephantoKeyboardFocusable().elephantoNativeControlGlass()
+            .pickerStyle(.segmented).elephantoKeyboardFocusable()
+            .elephantoNativeControlGlass()
             .keyboardControlLabel("Password verification method").disabled(busy)
-            .onChange(of: useRecovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }
+            .onChange(of: useRecovery) { _ in
+                credential = ""; wrongCredential = false; failure = nil; inputLimit = VerificationInputLimit()
+            }
             .background(NativeLayoutMarker("secure-change-mode-guidance"))
             VStack(alignment: .leading, spacing: 6) {
                 SecureFieldHeading(title: useRecovery ? "Recovery key" : "Current password",
-                    detail: useRecovery ? RecoveryKeyInputPolicy.lengthDescription : nil, brightInDarkAppearance: true)
+                    detail: useRecovery ? RecoveryKeyInputPolicy.lengthDescription : nil, brightInDarkAppearance: true,
+                    warning: credentialWarning,
+                    warningIdentifier: useRecovery ? "secure-recovery-key-error" : "secure-current-password-error")
                     .background(NativeLayoutMarker("secure-change-credential-label"))
                 ElephantoSecureInput(placeholder: useRecovery ? "Enter your saved recovery key" : "Enter your current password",
                     text: $credential, label: useRecovery ? "Recovery key for password change" : "Current archive password",
@@ -1616,18 +1708,18 @@ struct ArchivePasswordChange: View {
                     .disabled(busy)
             }
             VStack(alignment: .leading, spacing: 6) {
-                SecureFieldHeading(title: "New password", brightInDarkAppearance: true)
+                SecureFieldHeading(title: "New password", brightInDarkAppearance: true, warning: passwordInputFailure)
                     .background(NativeLayoutMarker("secure-change-password-label"))
                 ElephantoSecureInput(placeholder: "Create a new password", text: $password,
                     label: "New archive password", visibilityLabel: "new password", resetKey: useRecovery ? "recovery" : "password",
                     inputPolicy: .password, inputValidationChanged: { passwordInputFailure = $0?.localizedDescription }).disabled(busy)
-                NewPasswordGuidance(password: password, confirmation: confirmation,
-                    passwordRejected: passwordInputFailure != nil, confirmationRejected: confirmationInputFailure != nil,
-                    compactRules: true)
+                NewPasswordGuidance(password: password, passwordRejected: passwordInputFailure != nil, compactRules: true)
                     .padding(.bottom, 2)
             }
             VStack(alignment: .leading, spacing: 6) {
-                SecureFieldHeading(title: "Confirm new password", brightInDarkAppearance: true)
+                SecureFieldHeading(title: "Confirm new password", brightInDarkAppearance: true,
+                    confirmation: PasswordConfirmationFeedback(password: password, confirmation: confirmation,
+                        passwordRejected: passwordInputFailure != nil, confirmationFailure: confirmationInputFailure))
                     .background(NativeLayoutMarker("secure-change-confirmation-label"))
                 ElephantoSecureInput(placeholder: "Re-enter your new password", text: $confirmation,
                     label: "Confirm new archive password", visibilityLabel: "password confirmation", resetKey: useRecovery ? "recovery" : "password",
@@ -1636,8 +1728,7 @@ struct ArchivePasswordChange: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 ArchivePasswordHintField(hint: $hint, brightTitleInDarkAppearance: true).disabled(busy)
-                ArchivePasswordFormFeedback(message: inputLimit.message ?? passwordInputFailure ?? confirmationInputFailure ?? failure,
-                    reservedHeight: 18)
+                ArchivePasswordFormFeedback(message: failure, reservedHeight: 18)
             }
             PasswordChangeDetails()
             ArchiveRecoveryNotice(emphasized: true).background(NativeLayoutMarker("secure-change-warning"))
@@ -1654,7 +1745,7 @@ struct ArchivePasswordChange: View {
             }.background(NativeLayoutMarker("secure-change-footer"))
         }
         .padding(.horizontal, 24).padding(.vertical, 16).frame(width: 520)
-        .onChange(of: credential) { _ in failure = nil }
+        .onChange(of: credential) { _ in wrongCredential = false; failure = nil }
         .onChange(of: password) { _ in failure = nil }
         .onChange(of: confirmation) { _ in failure = nil }
         .interactiveDismissDisabled(busy)
@@ -1664,12 +1755,13 @@ struct ArchivePasswordChange: View {
         switch submission {
         case .incomplete: return
         case .mismatch:
-            failure = "The new passwords don’t match. Enter the same password in both fields."
+            // The live confirmation row already explains the mismatch.
+            failure = nil
             confirmationRejections += 1
             return
         case .ready: break
         }
-        busy = true; failure = nil
+        busy = true; wrongCredential = false; failure = nil
         let proof = credential, nextPassword = password, recoveryProof = useRecovery, nextHint = hint
         Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -1688,11 +1780,139 @@ struct ArchivePasswordChange: View {
             } catch {
                 busy = false
                 if case ArchiveSecurityError.wrongCredential = error {
-                    failure = incorrectCredentialMessage(recovery: recoveryProof)
+                    wrongCredential = true
                     credentialRejections += 1
                 } else { failure = error.localizedDescription }
             }
         }
+    }
+}
+
+/// A receipt for the exact private file saved by this setup, not a new copy of the keys.
+struct RecoveryKeyMailExport {
+    static let subject = "Elephanto recovery keys"
+    static let body = """
+    CONFIDENTIAL
+
+    The attached file contains my Elephanto recovery keys. Keep it private and separate from backup drives. Do not forward.
+    """
+    static let recipients: [String] = []
+
+    private let url: URL
+    private let device: dev_t
+    private let inode: ino_t
+    private let length: Int
+    private let digest: SHA256.Digest
+    private enum ValidationFailure: Error { case unverifiedFile }
+
+    static func capture(_ url: URL, expected: Data) throws -> Self {
+        guard !expected.isEmpty, expected.count <= 16_384 else { throw ValidationFailure.unverifiedFile }
+        let (file, bytes) = try readPrivateExport(url, length: expected.count)
+        guard bytes == expected else { throw ValidationFailure.unverifiedFile }
+        return Self(url: url, device: file.st_dev, inode: file.st_ino,
+                    length: expected.count, digest: SHA256.hash(data: bytes))
+    }
+
+    func attachmentURL() throws -> URL {
+        let (file, bytes) = try Self.readPrivateExport(url, length: length)
+        guard file.st_dev == device, file.st_ino == inode, SHA256.hash(data: bytes) == digest
+        else { throw ValidationFailure.unverifiedFile }
+        return url
+    }
+
+    private static func readPrivateExport(_ url: URL, length: Int) throws -> (stat, Data) {
+        guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost"
+        else { throw ValidationFailure.unverifiedFile }
+        let handle = try ArchiveCrypto.openRegularFile(url)
+        defer { try? handle.close() }
+        var before = stat()
+        guard fstat(handle.fileDescriptor, &before) == 0, before.st_uid == getuid(),
+              before.st_mode & 0o077 == 0, before.st_size == Int64(length),
+              let bytes = try handle.read(upToCount: length + 1), bytes.count == length
+        else { throw ValidationFailure.unverifiedFile }
+        var current = stat()
+        guard lstat(url.path, &current) == 0, (current.st_mode & S_IFMT) == S_IFREG,
+              current.st_uid == getuid(), current.st_mode & 0o077 == 0,
+              current.st_dev == before.st_dev, current.st_ino == before.st_ino, current.st_size == before.st_size
+        else { throw ValidationFailure.unverifiedFile }
+        return (before, bytes)
+    }
+}
+
+@MainActor
+final class RecoveryKeyMailComposer: NSObject, ObservableObject, NSSharingServiceDelegate {
+    static let warning = "Mail may sync unsent drafts and attachments to your email provider and other devices. Anyone with a recovery key may be able to unlock your archives or reset your password. Set High priority in Mail if needed. Cancel to keep your keys local."
+    static let unavailable = "Couldn’t open a Mail draft. Check Mail setup, or finish with your saved recovery keys."
+    @Published private(set) var failure: String?
+    @Published private(set) var opening = false
+    private var active: NSSharingService?
+
+    func clearFailure() { failure = nil }
+
+    func open(_ receipt: RecoveryKeyMailExport) {
+        guard !opening else { return }
+        failure = nil
+        guard let url = try? receipt.attachmentURL() else {
+            failure = "The saved recovery-key file changed or isn’t accessible. Save a new copy to create a Mail draft."
+            return
+        }
+        guard let service = NSSharingService(named: .composeEmail) else { failure = Self.unavailable; return }
+        let items: [Any] = [RecoveryKeyMailExport.body, url]
+        service.subject = RecoveryKeyMailExport.subject
+        service.recipients = RecoveryKeyMailExport.recipients
+        guard service.canPerform(withItems: items) else { failure = Self.unavailable; return }
+        service.delegate = self
+        active = service
+        opening = true
+        service.perform(withItems: items)
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        guard active === sharingService else { return }
+        active = nil; opening = false
+    }
+
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {
+        guard active === sharingService else { return }
+        active = nil; opening = false
+        let issue = error as NSError
+        if issue.domain != NSCocoaErrorDomain || issue.code != NSUserCancelledError {
+            // Never show underlying provider errors, paths or attachment contents.
+            failure = Self.unavailable
+        }
+    }
+}
+
+struct RecoveryKeySetupActions: View {
+    let busy: Bool
+    let mailEnabled: Bool
+    let save: () -> Void
+    let requestMail: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            KeyboardButton("Save Recovery Keys…", systemImage: "square.and.arrow.down", action: save)
+                .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
+                .disabled(busy)
+            KeyboardButton("Create Mail Draft…", systemImage: "envelope", action: requestMail)
+                .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
+                .accessibilityHint("Optional. Save your recovery keys locally first.")
+                .disabled(busy || !mailEnabled)
+            Text("(Optional)").font(.caption.weight(.semibold))
+                .foregroundStyle(ElephantoSecondaryText()).fixedSize()
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// An optional Mail failure cannot replace password validation or block setup.
+struct RecoveryKeyMailFailureNotice: View {
+    let message: String
+
+    var body: some View {
+        ElephantoInlineNoticeMessage(message: message, severity: .caution, usesSeverityInk: true)
+            .accessibilityIdentifier("secure-recovery-mail-failure")
+            .background(NativeLayoutMarker("secure-recovery-mail-failure-layout").allowsHitTesting(false))
     }
 }
 
@@ -1708,6 +1928,9 @@ struct ArchivePasswordSetup: View {
     @State private var key: Data?
     @State private var recoveries: [String] = []
     @State private var exported = false
+    @State private var savedRecoveryMailExport: RecoveryKeyMailExport?
+    @State private var showMailWarning = false
+    @StateObject private var mailComposer = RecoveryKeyMailComposer()
     @State private var acknowledged = false
     @State private var busy = false
     @State private var failure: String?
@@ -1726,9 +1949,17 @@ struct ArchivePasswordSetup: View {
             } else { form }
         }
         .interactiveDismissDisabled(busy || showManualSave)
+        .alert("Attach your recovery keys?", isPresented: $showMailWarning) {
+            Button("Cancel", role: .cancel) {}
+            Button("Open Mail Draft") {
+                guard !busy, !showManualSave, pending != nil, recoveries.count == 5,
+                      exported, let savedRecoveryMailExport else { return }
+                mailComposer.open(savedRecoveryMailExport)
+            }
+        } message: { Text(RecoveryKeyMailComposer.warning) }
         .onDisappear {
             pendingSecretExpiryTask?.cancel()
-            password = ""; confirmation = ""; recoveries = []; key = nil; manualSavePassword = ""
+            password = ""; confirmation = ""; recoveries = []; key = nil; manualSavePassword = ""; savedRecoveryMailExport = nil
         }
     }
     private var form: some View {
@@ -1745,17 +1976,18 @@ struct ArchivePasswordSetup: View {
             if pending == nil {
                 ArchiveRecoveryNotice()
                 VStack(alignment: .leading, spacing: 6) {
-                    SecureFieldHeading(title: "Elephanto Secure password", detail: NewPasswordPolicy.lengthDescription,
-                        brightInDarkAppearance: true)
+                    SecureFieldHeading(title: "Elephanto Secure password", brightInDarkAppearance: true,
+                        warning: passwordInputFailure)
                         .background(NativeLayoutMarker("secure-setup-password-heading"))
                     ElephantoSecureInput(placeholder: "Create a password", text: $password,
                         label: "Elephanto Secure password", visibilityLabel: "password", inputPolicy: .password,
                         inputValidationChanged: { passwordInputFailure = $0?.localizedDescription }).disabled(busy)
-                    NewPasswordGuidance(password: password, confirmation: confirmation,
-                        passwordRejected: passwordInputFailure != nil, confirmationRejected: confirmationInputFailure != nil)
+                    NewPasswordGuidance(password: password, passwordRejected: passwordInputFailure != nil)
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    SecureFieldHeading(title: "Confirm password", brightInDarkAppearance: true)
+                    SecureFieldHeading(title: "Confirm password", brightInDarkAppearance: true,
+                        confirmation: PasswordConfirmationFeedback(password: password, confirmation: confirmation,
+                            passwordRejected: passwordInputFailure != nil, confirmationFailure: confirmationInputFailure))
                         .background(NativeLayoutMarker("secure-setup-confirm-heading"))
                     ElephantoSecureInput(placeholder: "Re-enter your password", text: $confirmation,
                         label: "Confirm archive password", visibilityLabel: "password confirmation", inputPolicy: .password,
@@ -1780,14 +2012,20 @@ struct ArchivePasswordSetup: View {
                 .background(Color.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                 Text("Any one key can unlock your archives or reset your password. These keys can be reused and remain valid after password changes.")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
-                KeyboardButton("Save Recovery Keys…", systemImage: "square.and.arrow.down", action: exportRecovery)
-                    .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable().disabled(busy)
+                RecoveryKeySetupActions(busy: busy, mailEnabled: exported && savedRecoveryMailExport != nil &&
+                    recoveries.count == 5 && !mailComposer.opening, save: exportRecovery) {
+                    mailComposer.clearFailure()
+                    showMailWarning = true
+                }
+                if let mailFailure = mailComposer.failure {
+                    RecoveryKeyMailFailureNotice(message: mailFailure)
+                }
                 Text("Keep them separate from your backup drives. If the password, all recovery keys and saved Mac key are lost, those archives cannot be recovered.")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
                 KeyboardToggle("I saved all five recovery keys in a safe place.", isOn: $acknowledged).elephantoNativeControlGlass()
                     .disabled(!exported || busy)
             }
-            ArchivePasswordFormFeedback(message: passwordInputFailure ?? confirmationInputFailure ?? failure)
+            ArchivePasswordFormFeedback(message: failure)
             HStack {
                 Spacer()
                 ElephantoDialogAction(kind: .cancel) { dismiss() }.elephantoKeyboardFocusable().disabled(busy)
@@ -1812,7 +2050,7 @@ struct ArchivePasswordSetup: View {
                 do {
                     try await model.activate(pending, key: key)
                     completedEnvelope = pending
-                    self.key = nil; recoveries = []
+                    self.key = nil; recoveries = []; savedRecoveryMailExport = nil
                     pendingSecretExpiryTask?.cancel()
                     showManualSave = true; busy = false
                 } catch { manualSavePassword = ""; failure = error.localizedDescription; busy = false }
@@ -1864,8 +2102,13 @@ struct ArchivePasswordSetup: View {
             let listed = recoveries.enumerated().map { "Recovery key \($0.offset + 1): \($0.element)" }.joined(separator: "\n")
             let data = Data("Elephanto Archive Recovery Keys\nKey ID: \(pending.id)\n\(listed)\nAny one key unlocks archives or resets the password. All five remain valid after password changes.\nKeep this file safe and separate from your backups. Elephanto cannot recover lost credentials.\n".utf8)
             try ArchiveCrypto.exportRecovery(data, to: url)
+            savedRecoveryMailExport = try? RecoveryKeyMailExport.capture(url, expected: data)
+            mailComposer.clearFailure()
             exported = true; failure = nil
-        } catch { manualSavePassword = ""; failure = error.localizedDescription; exported = false }
+        } catch {
+            savedRecoveryMailExport = nil
+            manualSavePassword = ""; failure = error.localizedDescription; exported = false
+        }
     }
 }
 
@@ -1895,9 +2138,10 @@ struct ArchiveUnlockSheet: View {
             Label(scheduled ? "Update Archive Protection" : "Unlock Archive", systemImage: "lock").elephantoIconHoverFeedback().font(.title2.weight(.semibold))
             Picker("Unlock with", selection: $recovery.withControlSound(deferred: true)) {
                 Text("Password").tag(false); Text("Recovery key").tag(true)
-            }.pickerStyle(.segmented).elephantoNativeControlGlass().elephantoKeyboardFocusable().disabled(busy)
+            }.pickerStyle(.segmented).elephantoKeyboardFocusable()
+                .elephantoNativeControlGlass()
                 .elephantoClickableShape(cornerRadius: 6)
-                .keyboardControlLabel("Archive unlock method")
+                .keyboardControlLabel("Archive unlock method").disabled(busy)
                 .onChange(of: recovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }
             VStack(alignment: .leading, spacing: 6) {
                 SecureFieldHeading(title: recovery ? "Recovery key" : "Archive password",
@@ -1922,6 +2166,11 @@ struct ArchiveUnlockSheet: View {
                 guidance: scheduled
                 ? "Verify once to create protected archives automatically."
                 : "Browse this archive for this session. Unlocking does not restore files.")
+            if !scheduled {
+                Text("Older passwords must also be \(NewPasswordPolicy.lengthDescription). For a longer password, use a matching recovery key.")
+                    .font(.callout).foregroundStyle(ElephantoSecondaryText())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(scheduled ? "Enable Archive Protection in each plan you want to protect."
                  : "Previews and restores create readable files. The backup archive stays encrypted.")
                 .font(.callout).foregroundStyle(ElephantoSecondaryText())

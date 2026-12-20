@@ -538,7 +538,7 @@ private struct StorageIntroFeatureGlyph: View {
                 .elephantoArtworkHoverFeedback()
         } else {
             Image(systemName: icon)
-                .rotationEffect(.degrees(icon == "chart.pie.fill" && animates && hovered ? -4 : 0))
+                .rotationEffect(.degrees(icon == StorageReviewKind.duplicates.systemImage && animates && hovered ? -4 : 0))
                 .animation(motion.feedback, value: animates && hovered)
                 .elephantoArtworkHoverFeedback()
         }
@@ -565,22 +565,48 @@ private struct StorageIntroFeatureGlyph: View {
     }
 }
 
+enum StorageExplorerHomeShortcut {
+    case largestFiles, duplicates
+
+    var kind: StorageReviewKind { self == .largestFiles ? .files : .duplicates }
+    var minimumBytes: Int64 { self == .largestFiles ? ExplorerLargeFilePreferences.minimumBytes : 0 }
+    var controlLabel: String {
+        self == .largestFiles ? "Scan Home for largest files" : "Scan Home for duplicates"
+    }
+}
+
+private struct OpenLargeFilesExclusionSettingsKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openLargeFilesExclusionSettings: (@MainActor () -> Void)? {
+        get { self[OpenLargeFilesExclusionSettingsKey.self] }
+        set { self[OpenLargeFilesExclusionSettingsKey.self] = newValue }
+    }
+}
+
 /// Intro layout stays visible while its real overview loads; Scan opens details.
 struct StorageWorkspaceScanStart: View {
     let scanEnabled: Bool
     let onScan: () -> Void
+    var onHomeShortcut: ((StorageExplorerHomeShortcut) -> Void)? = nil
+    var onOpenApplications: (() -> Void)? = nil
+    var applicationsAvailable = true
     var cacheReview = false
     var locationName = ""
     var overview: StorageOverviewMeasurement? = nil
     var overviewLoading = false
     var overviewError: String? = nil
+    var largeFilesBlockingExclusion: String? = nil
+    @Environment(\.openLargeFilesExclusionSettings) private var openLargeFilesExclusionSettings
     @Environment(\.colorScheme) private var scheme
     @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
 
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width >= 700 && geometry.size.height < 500
-            ElephantoVerticalScrollView {
+            ElephantoPageScrollView {
                 VStack(spacing: compact ? 8 : 16) {
                     if cacheReview { cacheHero(wide: geometry.size.width >= 700, compact: compact) }
                     else { explorerHero(wide: geometry.size.width >= 700, compact: compact) }
@@ -591,10 +617,13 @@ struct StorageWorkspaceScanStart: View {
                     }
                 }
                 .padding(.bottom, compact ? 2 : 4)
-                .frame(maxWidth: .infinity, alignment: .top)
+                .frame(width: geometry.size.width, alignment: .topLeading)
+                .background(NativeLayoutMarker("storage-workspace-start-content").allowsHitTesting(false))
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            // These cards already occupy the page's content width. Unlike the
-            // measured workspace, their scroller must not consume its outer margin.
+            // Match the measured workspace: the native scrollbar uses the
+            // outer lane, while the intro cards keep the header's width.
+            .modifier(StorageWorkspacePageScrollViewport())
         }
         .background(NativeLayoutMarker(cacheReview ? "cache-review-welcome-layout" : "storage-explorer-welcome-layout"))
     }
@@ -698,16 +727,8 @@ struct StorageWorkspaceScanStart: View {
     }
 
     private var scanAction: some View {
-        KeyboardButton(action: onScan) {
-            Label(cacheReview ? "Scan cache" : "Scan folder", systemImage: "play.fill")
-                .frame(minWidth: 110, minHeight: 38)
-                .modifier(StorageWorkspaceControl(primary: true, gold: cacheReview))
-        }
-        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 9)
-        .modifier(StorageScanActionBorder())
-        .keyboardControlLabel(cacheReview ? "Scan cache folders" : "Scan large files and folders")
-        .quickHelp(cacheReview ? "Measure cache folders before choosing what to clear." : "Measure the selected folder and show its files, with a map when enabled.")
-        .disabled(!scanEnabled || !workspaceIsVisible)
+        StorageIntroScanButton(cacheReview: cacheReview, action: onScan)
+            .disabled(!scanEnabled || !workspaceIsVisible)
     }
 
     private var safetyNote: some View {
@@ -730,14 +751,147 @@ struct StorageWorkspaceScanStart: View {
             StorageScanFeatureCard(title: "Protected or Blocked", icon: "lock", tone: 6,
                 detail: "Cache that is kept, or could not be fully read, so it stays put.", status: overview != nil ? "Scan to review folders" : "Not scanned yet")
         } else {
-            StorageScanFeatureCard(title: "Largest files", icon: "doc", tone: 1,
-                detail: "A ranked list of the biggest files, so you can spot what takes up space.", status: overview != nil ? "Scan to explore files" : "Not scanned yet")
-            StorageScanFeatureCard(title: "Folder map", icon: "chart.pie.fill", tone: 0,
-                detail: "Open a folder to see what fills it, one level at a time.", status: overview != nil ? "Scan to explore folders" : "Not scanned yet")
-            StorageScanFeatureCard(title: "Breakdown by type", icon: "chart.bar", tone: 5,
-                detail: "Find photos, videos, applications, archives and other files.", status: overview != nil ? "Scan to see file types" : "Not scanned yet")
+            shortcutCard(.largestFiles, title: "Largest files", icon: "doc", tone: 1,
+                detail: "Find files over \(ByteCountFormatter.string(fromByteCount: StorageExplorerHomeShortcut.largestFiles.minimumBytes, countStyle: .decimal)) in your Home folder, largest first.",
+                blockingExclusion: largeFilesBlockingExclusion)
+            shortcutCard(.duplicates, title: "Duplicates", icon: StorageReviewKind.duplicates.systemImage, tone: 0,
+                detail: "Find identical files in Home. Skips your Library and Applications folders.")
+            let detail = "Find installed apps and review what you can uninstall."
+            let icon = StorageExplorerQuickLocation.applications.symbol
+            if let onOpenApplications {
+                StorageHomeShortcutCard(controlLabel: "Open App Uninstaller", title: "App Uninstaller",
+                    icon: icon, tone: 5, detail: detail, status: "Scan Applications", action: onOpenApplications)
+                    .disabled(!scanEnabled || !workspaceIsVisible || !applicationsAvailable)
+            } else {
+                StorageScanFeatureCard(title: "App Uninstaller", icon: icon, tone: 5,
+                    detail: detail, status: "Scan Applications")
+            }
         }
     }
+
+    @ViewBuilder private func shortcutCard(_ shortcut: StorageExplorerHomeShortcut, title: String,
+                                           icon: String, tone: Int, detail: String, blockingExclusion: String? = nil) -> some View {
+        if let blockingExclusion {
+            if let openLargeFilesExclusionSettings {
+                StorageHomeShortcutCard(controlLabel: "Open Large Files exclusion settings", title: title,
+                    icon: icon, tone: tone, detail: detail, status: "Scan Home folder",
+                    blockingExclusion: blockingExclusion, opensSettings: true, action: openLargeFilesExclusionSettings)
+                    .disabled(!workspaceIsVisible)
+            } else {
+                StorageScanFeatureCard(title: title, icon: icon, tone: tone,
+                    detail: detail, status: "Scan Home folder", blockingExclusion: blockingExclusion)
+            }
+        } else if let onHomeShortcut {
+            StorageHomeShortcutCard(controlLabel: shortcut.controlLabel, title: title, icon: icon,
+                tone: tone, detail: detail, status: "Scan Home folder") { onHomeShortcut(shortcut) }
+                .disabled(!scanEnabled || !workspaceIsVisible)
+        } else {
+            StorageScanFeatureCard(title: title, icon: icon, tone: tone, detail: detail, status: "Scan Home folder")
+        }
+    }
+}
+
+private struct StorageIntroScanButton: View {
+    let cacheReview: Bool
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @State private var hovered = false
+    private var motion = ElephantoMotion()
+    private var highlighted: Bool { hovered && enabled && visible }
+    private var grows: Bool { highlighted && motion.enabled }
+    private var suffix: String { cacheReview ? "cache" : "folder" }
+
+    var body: some View {
+        KeyboardButton(action: action) {
+            Label(cacheReview ? "Scan cache" : "Scan folder", systemImage: "play.fill")
+                .frame(minWidth: 110, minHeight: 38)
+                .modifier(StorageWorkspaceControl(primary: true, gold: cacheReview))
+                .overlay {
+                    if highlighted {
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill(.white.opacity(0.16))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .modifier(StorageScanActionBorder())
+                // As on the cards, the button owns the full zoom footprint at rest.
+                .scaleEffect(motion.enabled && !grows ? 1 / 1.08 : 1)
+                .animation(motion.enabled ? .easeInOut(duration: 0.18) : nil, value: highlighted)
+                .contentShape(Rectangle())
+        }
+        .customHoverHighlight()
+        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 9)
+        .keyboardControlLabel(cacheReview ? "Scan cache folders" : "Scan large files and folders")
+        .quickHelp(cacheReview ? "Measure cache folders before choosing what to clear." : "Measure the selected folder and show its files, with a map when enabled.")
+        .background(StorageIntroHoverRegion(identifier: "storage-intro-scan-hover-" + suffix,
+            enabled: enabled && visible) { hovered = $0 != nil })
+        .background {
+            if highlighted { NativeLayoutMarker("storage-intro-scan-highlight-" + suffix) }
+        }
+        .background(NativeLayoutMarker("storage-intro-scan-motion-" + suffix + (grows ? "-grown" : "-rest")))
+        .onChange(of: enabled) { if !$0 { hovered = false } }
+        .onChange(of: visible) { if !$0 { hovered = false } }
+        .onDisappear { hovered = false }
+    }
+}
+
+private struct StorageHomeShortcutCard: View {
+    let controlLabel: String
+    let title: String
+    let icon: String
+    let tone: Int
+    let detail: String
+    let status: String
+    var blockingExclusion: String? = nil
+    var opensSettings = false
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var accentTheme
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @State private var hovered = false
+    private var motion = ElephantoMotion()
+    private var highlighted: Bool { hovered && enabled && visible }
+    private var grows: Bool { highlighted && motion.enabled }
+    private var paintScale: CGFloat { motion.enabled && !grows ? 1 / 1.04 : 1 }
+
+    var body: some View {
+        KeyboardButton(action: action) {
+            StorageScanFeatureCard(title: title, icon: icon, tone: tone, detail: detail,
+                status: status, staticGlyph: true, blockingExclusion: blockingExclusion, opensSettings: opensSettings)
+                .overlay {
+                    if highlighted {
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(accentTheme == .lime ? accentTheme.subtleSurface(for: scheme)
+                                : Color.blue.opacity(scheme == .dark ? 0.24 : 0.14))
+                            .allowsHitTesting(false)
+                            .background(NativeLayoutMarker("storage-home-card-highlight-" + title))
+                    }
+                }
+                // Reserve the full zoom footprint in the card's existing slot so the scroll view never clips it.
+                .scaleEffect(paintScale)
+                .animation(motion.enabled ? .easeInOut(duration: 0.18) : nil, value: highlighted)
+                .contentShape(Rectangle())
+        }
+        .customHoverHighlight()
+        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 14)
+        .keyboardControlLabel(controlLabel)
+        .accessibilityHint(Text(blockingExclusion.map { "The Home folder is excluded by \($0)." } ?? detail))
+        .quickHelp(blockingExclusion.map { "Open Settings to review the rule for \($0)." } ?? detail)
+        .background(StorageIntroHoverRegion(identifier: "storage-home-card-hover-" + title,
+            enabled: enabled && visible) { hovered = $0 != nil })
+        .background(NativeLayoutMarker("storage-home-card-motion-" + title + (grows ? "-grown" : "-rest")))
+        .background(NativeLayoutMarker("storage-home-card-zoom-space-" + title + (paintScale < 1 ? "-reserved" : "-full")))
+        .onChange(of: enabled) { if !$0 { hovered = false } }
+        .onChange(of: visible) { if !$0 { hovered = false } }
+        .onDisappear { hovered = false }
+    }
+}
+
+enum StorageHomeExclusionCopy {
+    // Keep the action phrase intact even when the supporting sentence wraps.
+    static let guidance = "Remove this rule to scan\u{00A0}Home."
 }
 
 private struct StorageScanFeatureCard: View {
@@ -746,14 +900,86 @@ private struct StorageScanFeatureCard: View {
     let tone: Int
     let detail: String
     let status: String
+    var staticGlyph = false
+    var blockingExclusion: String? = nil
+    var opensSettings = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
     private var tint: Color { StorageWorkspacePalette.color(tone, cacheMode: true, scheme: scheme) }
 
+    private var cautionInk: Color {
+        scheme == .dark ? Color(red: 1, green: 0.79, blue: 0.39)
+            : Color(red: 0.46, green: 0.25, blue: 0.05)
+    }
+
+    private var cautionSurface: Color {
+        scheme == .dark ? Color(red: 0.21, green: 0.17, blue: 0.10)
+            : Color(red: 1, green: 0.94, blue: 0.83)
+    }
+
+    private var cautionBorder: Color {
+        scheme == .dark ? Color(red: 0.37, green: 0.28, blue: 0.14)
+            : Color(red: 0.91, green: 0.82, blue: 0.64)
+    }
+
+    private var settingsActionFill: Color {
+        scheme == .dark ? Color(red: 0.49, green: 0.61, blue: 1)
+            : Color(red: 0.16, green: 0.34, blue: 0.78)
+    }
+
+    private func exclusionNotice(_ path: String) -> some View {
+        let blockedTitle: Text = Text("\(path) is excluded.").fontWeight(.semibold)
+            .foregroundColor(scheme == .dark ? Color.white : Color(red: 0.10, green: 0.14, blue: 0.21))
+        let warningIcon = Text(Image(systemName: "exclamationmark.triangle"))
+            .foregroundColor(cautionInk)
+        let message = Text("\(warningIcon)\u{00A0}\(blockedTitle)\n\(Text(verbatim: StorageHomeExclusionCopy.guidance))")
+            .font(.system(size: 11))
+            .accessibilityLabel(Text(verbatim: "\(path) is excluded. \(StorageHomeExclusionCopy.guidance)"))
+            .foregroundStyle(scheme == .dark ? Color(red: 1, green: 0.87, blue: 0.61)
+                : Color(red: 0.34, green: 0.20, blue: 0.06))
+            .fixedSize(horizontal: false, vertical: true)
+            .background(NativeLayoutMarker("large-files-home-exclusion-message").allowsHitTesting(false))
+
+        return Group {
+            if opensSettings {
+                StorageHomeExclusionContentLayout {
+                    message
+                    exclusionSettingsAction
+                }
+            } else {
+                message.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cautionSurface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(cautionBorder).allowsHitTesting(false))
+        .accessibilityIdentifier("large-files-home-exclusion-guidance")
+        .background(NativeLayoutMarker("large-files-home-exclusion-guidance").allowsHitTesting(false))
+    }
+
+    // The enclosing card owns the Settings action, including keyboard focus;
+    // this label does not create a second nested button.
+    private var exclusionSettingsAction: some View {
+        Text("Open Settings")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(scheme == .dark ? Color(red: 0.06, green: 0.11, blue: 0.23) : .white)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .frame(minHeight: 28)
+            .background(settingsActionFill, in: RoundedRectangle(cornerRadius: 7))
+            .background(NativeLayoutMarker("large-files-home-exclusion-action").allowsHitTesting(false))
+            .accessibilityHidden(true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                StorageIntroFeatureGlyph(icon: icon, visible: workspaceIsVisible)
+                Group {
+                    if staticGlyph { Image(systemName: icon) }
+                    else { StorageIntroFeatureGlyph(icon: icon, visible: workspaceIsVisible) }
+                }
                     .font(.system(size: 17)).foregroundStyle(ElephantoReadableTint(tint))
                     .frame(width: 30, height: 30)
                     .elephantoBalancedGlass(tint: tint, radius: 8, surface: .icon)
@@ -768,12 +994,56 @@ private struct StorageScanFeatureCard: View {
             Text(detail).font(.system(size: 12))
                 .foregroundStyle(StorageWorkspacePalette.secondary(scheme))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(status).font(.system(size: 10))
-                .foregroundStyle(StorageWorkspacePalette.secondary(scheme))
+            if let blockingExclusion {
+                exclusionNotice(blockingExclusion)
+            } else {
+                Text(status).font(.system(size: 10))
+                    .foregroundStyle(StorageWorkspacePalette.secondary(scheme))
+            }
         }
         .padding(18).frame(maxWidth: .infinity, minHeight: 106, maxHeight: .infinity, alignment: .topLeading)
         .modifier(StorageWorkspacePanel(tint: tint, radius: 14))
         .overlay(NativeLayoutMarker("storage-scan-feature-" + title).allowsHitTesting(false))
+    }
+}
+
+/// Measure the warning text at the space left by the Settings action, not its
+/// one-line ideal width. Use the stacked arrangement only when that would
+/// leave too little room to read the message.
+private struct StorageHomeExclusionContentLayout: Layout {
+    private let gap: CGFloat = 7
+    private let minimumMessageWidth: CGFloat = 72
+
+    private func arrangement(width proposedWidth: CGFloat?, subviews: Subviews)
+        -> (width: CGFloat, message: CGSize, action: CGSize, horizontal: Bool) {
+        let action = subviews[1].sizeThatFits(.unspecified)
+        let intrinsic = subviews[0].sizeThatFits(.unspecified)
+        let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            ?? intrinsic.width + gap + action.width
+        let horizontal = width - action.width - gap >= minimumMessageWidth
+        let messageWidth = horizontal ? width - action.width - gap : width
+        let message = subviews[0].sizeThatFits(ProposedViewSize(width: messageWidth, height: nil))
+        return (width, message, action, horizontal)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let plan = arrangement(width: proposal.width, subviews: subviews)
+        let height = plan.horizontal ? max(plan.message.height, plan.action.height) : plan.message.height + gap + plan.action.height
+        return CGSize(width: plan.width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let plan = arrangement(width: bounds.width, subviews: subviews)
+        if plan.horizontal {
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: plan.width - plan.action.width - gap, height: nil))
+            subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+        } else {
+            subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                proposal: ProposedViewSize(width: plan.width, height: nil))
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + plan.message.height + gap),
+                anchor: .topLeading, proposal: .unspecified)
+        }
     }
 }
 
@@ -946,6 +1216,9 @@ struct StorageCachePage: View {
     var initialExplorerKind: StorageReviewKind = .defaultKind
     var cleanupSavingsURL: URL? = nil
     var onboardingEligible = true
+    var applicationDirectories = StorageExplorerApplicationRemoval.applicationDirectories
+    var modelScanner: AIModelInventory.Scanner? = nil
+    var folderChooser: ((URL) -> URL?)? = nil
     var onWorkspaceStarted: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
     @Environment(\.elephantoQuickHelpEnabled) private var parentHelpEnabled
@@ -958,6 +1231,10 @@ struct StorageCachePage: View {
     @State private var refreshID = UUID()
     @State private var operationBlocksNavigation = false
     @State private var enteredWorkspace = false
+    @State private var explorerHomeAvailable = false
+    @State private var explorerHomeRequest = 0
+    @State private var cacheHomeAvailable = false
+    @State private var cacheHomeRequest = 0
 
     private var showsOnboarding: Bool {
         onboardingEligible && !enteredWorkspace && session?.hasOpenedWorkspace != true && dashboardCacheReviewRequestID == 0
@@ -1003,13 +1280,24 @@ struct StorageCachePage: View {
                     .disabled(operationBlocksNavigation)
                 }
                 Spacer(minLength: 0)
+                if workspaceIsVisible {
+                    if tab == .explorer && explorerHomeAvailable {
+                        ExplorerHeaderBackButton { explorerHomeRequest &+= 1 }
+                    } else if tab == .cache && cacheHomeAvailable {
+                        ExplorerHeaderBackButton { cacheHomeRequest &+= 1 }
+                    }
+                }
             }
+            .zIndex(1)
+            .background(NativeLayoutMarker("explorer-workspace-tab-header").allowsHitTesting(false))
             ZStack(alignment: .topLeading) {
                 if visited.contains(.explorer) || tab == .explorer {
                     LargestStorageFoldersView(root: PersonalReviewLocation.home(relativeTo: cacheRoot),
                         refreshID: refreshID, refreshing: $refreshing, scanner: scanner, progressScanner: progressScanner ?? configuredProgressScanner,
-                        embedsReview: true, fullPage: true, loadOverviewOnEntry: true, initialKind: initialExplorerKind,
-                        cleanupReceipt: configuredCleanupReceipt, session: session)
+                        modelScanner: modelScanner, embedsReview: true, fullPage: true, loadOverviewOnEntry: true,
+                        initialKind: initialExplorerKind, cleanupReceipt: configuredCleanupReceipt, folderChooser: folderChooser,
+                        session: session, explorerHomeRequest: explorerHomeRequest,
+                        applicationDirectories: applicationDirectories)
                         .environment(\.storageWorkspaceIsVisible, workspaceIsVisible && tab == .explorer)
                         .environment(\.elephantoQuickHelpEnabled, parentHelpEnabled && workspaceIsVisible && tab == .explorer)
                         .opacity(tab == .explorer ? 1 : 0)
@@ -1021,7 +1309,8 @@ struct StorageCachePage: View {
                         reviewOnly: true, fullPage: true, reviewInitiallyExpanded: false,
                         projectRoots: projectRoots, cacheRefreshMemory: cacheMemory ?? configuredCacheMemory,
                         loadOverviewOnEntry: true,
-                        cleanupReceipt: configuredCleanupReceipt, cleanupSavingsURL: cleanupSavingsURL)
+                        cleanupReceipt: configuredCleanupReceipt, cleanupSavingsURL: cleanupSavingsURL,
+                        cacheHomeRequest: cacheHomeRequest)
                         .environment(\.storageWorkspaceIsVisible, workspaceIsVisible && tab == .cache)
                         .environment(\.elephantoQuickHelpEnabled, parentHelpEnabled && workspaceIsVisible && tab == .cache)
                         .opacity(tab == .cache ? 1 : 0)
@@ -1031,11 +1320,55 @@ struct StorageCachePage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onPreferenceChange(StorageWorkspaceOperationKey.self) { operationBlocksNavigation = $0 }
+            .onPreferenceChange(ExplorerHeaderHomeKey.self) { explorerHomeAvailable = $0 }
+            .onPreferenceChange(CacheHeaderHomeKey.self) { cacheHomeAvailable = $0 }
         }
         .foregroundStyle(StorageWorkspacePalette.ink(scheme))
         .onAppear { visited.insert(tab) }
         .onChange(of: tab) { visited.insert($0) }
         .accessibilityIdentifier("storage-cache-workspace")
+    }
+}
+
+struct ExplorerHeaderHomeKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+struct CacheHeaderHomeKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+private struct ExplorerHeaderBackButton: View {
+    private static let expandedWidth: CGFloat = 120
+    private static let collapsedWidth: CGFloat = 34
+    private let label = "Back to Home"
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        let expanded = hovered && enabled
+        KeyboardButton(action: action) {
+            ExplorerIconSlideLabel(symbol: "house", caption: label,
+                captionWidth: expanded ? Self.expandedWidth - Self.collapsedWidth : 0,
+                height: 31, iconWidth: 22, iconSize: 14,
+                glyphMarker: "explorer-header-home-glyph", captionMarker: "explorer-header-back-caption")
+                .overlay(NativeLayoutMarker("explorer-header-back-icon").allowsHitTesting(false))
+        }
+        .customHoverHighlight()
+        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 8)
+        .keyboardControlLabel(label)
+        .background(StorageIntroHoverRegion(identifier: "explorer-header-back-hover", enabled: enabled) {
+            hovered = $0 != nil
+        })
+        // The right edge stays put. The house leads the label inside the same clickable surface.
+        .frame(width: Self.expandedWidth, alignment: .trailing)
+        .animation(motion.feedback, value: expanded)
+        .onChange(of: enabled) { if !$0 { hovered = false } }
+        .onDisappear { hovered = false }
     }
 }
 
@@ -1137,6 +1470,7 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
     var mapPalette = StorageMapPalette.default
     var mapHueOffset: Double = 0
     var mapColor: StorageMapColor?
+    var modelColorKey: String?
     var mapStart: Double?
     var mapEnd: Double?
     var mapDepth = -1
@@ -1218,14 +1552,17 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
             var children = grouped.keys.sorted().map { store in
                 var leaves = grouped[store, default: []].map { model in
                     StorageMapNode(id: model.id, name: model.name,
-                        bytes: models.exclusiveStoreBytes == nil ? (model.exclusiveBytes ?? model.bytes) : models.exclusiveModelBytes[model.id, default: 0], target: model.id)
+                        bytes: models.exclusiveStoreBytes == nil ? (model.exclusiveBytes ?? model.bytes) : models.exclusiveModelBytes[model.id, default: 0],
+                        target: model.id, modelColorKey: model.id)
                 }
                 if models.sharedModelBytesByStore[store, default: 0] > 0 {
                     leaves.append(StorageMapNode(id: path + "/.ai-shared-models/" + store,
                         name: "Shared by models in " + store, bytes: models.sharedModelBytesByStore[store, default: 0]))
                 }
-                return StorageMapNode(id: path + "/.ai-store/" + store, name: store,
-                    bytes: (models.exclusiveStoreBytes ?? models.storeBytes)[store, default: 0], children: leaves)
+                let storeID = path + "/.ai-store/" + store
+                return StorageMapNode(id: storeID, name: store,
+                    bytes: (models.exclusiveStoreBytes ?? models.storeBytes)[store, default: 0], children: leaves,
+                    modelColorKey: storeID)
             }
             if models.sharedStoreBytes > 0 {
                 children.append(StorageMapNode(id: path + "/.ai-shared-stores", name: "Shared across model stores",
@@ -1494,6 +1831,15 @@ struct StorageMapColor: Sendable, Equatable {
         }
         return Self(red: rgb.0 + m, green: rgb.1 + m, blue: rgb.2 + m)
     }
+    /// Model colors identify the file, not its angle or rank in the current scan.
+    static func model(_ id: String, palette: StorageMapPalette) -> Self {
+        let hash = id.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        let first = (hash ^ (hash >> 30)) &* 0xbf58476d1ce4e5b9
+        let second = (first ^ (first >> 27)) &* 0x94d049bb133111eb
+        let hue = Double((second ^ (second >> 31)) % 10_000) / 10_000
+        return hsv(hue: hue, saturation: palette == .pastels ? 0.40 : 0.87, brightness: 0.95)
+    }
+
     static func assigning(_ root: StorageMapNode, start: Double = -.pi / 2, end: Double = 1.5 * .pi,
                           depth: Int = -1, hidden: Bool = false, palette: StorageMapPalette = .default,
                           hueOffset: Double? = nil) -> StorageMapNode {
@@ -1520,7 +1866,8 @@ struct StorageMapColor: Sendable, Equatable {
         copy.mapStart = start; copy.mapEnd = end; copy.mapDepth = depth
         copy.mapPalette = palette; copy.mapHueOffset = offset
         copy.revision = UUID()
-        if root.target == nil && root.children.isEmpty { copy.mapColor = .remainder }
+        if let key = root.modelColorKey { copy.mapColor = model(key, palette: palette) }
+        else if root.target == nil && root.children.isEmpty { copy.mapColor = .remainder }
         else if palette == .default { copy.mapColor = sector(start: start, end: end, depth: max(0, depth), hidden: copy.hidden) }
         else {
             let hue = 0.91 + ((start + end) / 2 + .pi / 2) / (2 * .pi) + offset
@@ -1586,7 +1933,7 @@ struct StorageMapDrawing {
 enum StorageMapFileAction: String, CaseIterable {
     case open = "Open File", quickLook = "Quick Look", copy = "Copy File", reveal = "Show in Finder"
     var symbol: String {
-        switch self { case .open: "arrow.up.forward.square"; case .quickLook: "eye"; case .copy: "doc.on.doc"; case .reveal: "folder" }
+        switch self { case .open: "arrow.right.square"; case .quickLook: "eye"; case .copy: "doc.on.doc"; case .reveal: "folder" }
     }
 }
 
@@ -1621,18 +1968,28 @@ struct StorageWorkspacePageScrollViewport: ViewModifier {
 /// Reserve the native scrollbar lane so overlay and legacy scrollers cannot
 /// cover cards or row actions. The containing panel keeps its complete border.
 struct StorageWorkspaceScrollGutter: ViewModifier {
+    static let overlayLane: CGFloat = 14
     private let duplicates: Bool
+    private let balancesThumbnailInsets: Bool
     @State private var style = NSScroller.preferredScrollerStyle
 
-    init(duplicates: Bool = false) { self.duplicates = duplicates }
+    init(duplicates: Bool = false, balancesThumbnailInsets: Bool = false) {
+        self.duplicates = duplicates
+        self.balancesThumbnailInsets = balancesThumbnailInsets
+    }
 
-    static func trailingInset(duplicates: Bool, style: NSScroller.Style) -> CGFloat {
-        // Legacy scrollbars already occupy a separate lane outside the content.
-        duplicates && style == .legacy ? 6 : 14
+    static func trailingInset(duplicates: Bool, style: NSScroller.Style,
+                              balancesThumbnailInsets: Bool = false) -> CGFloat {
+        // A legacy scroller already reduces the available clip-view width.
+        if balancesThumbnailInsets, style == .legacy {
+            return max(0, overlayLane - NSScroller.scrollerWidth(for: .small, scrollerStyle: .legacy))
+        }
+        return duplicates && style == .legacy ? 6 : overlayLane
     }
 
     func body(content: Content) -> some View {
-        let inset = Self.trailingInset(duplicates: duplicates, style: style)
+        let inset = Self.trailingInset(duplicates: duplicates, style: style,
+                                       balancesThumbnailInsets: balancesThumbnailInsets)
         Group {
             if #available(macOS 14.0, *) {
                 content.contentMargins(.trailing, inset, for: .scrollContent)
@@ -2041,34 +2398,37 @@ struct ExplorerSlideCaption: View {
     }
 }
 
-/// The pie goes to Explorer Home. The house keeps the current scan.
-struct ExplorerMapButtonLabel: View {
-    let home: Bool
-    var expanded = false
-    static let resetWidth: CGFloat = 94
+/// A single trailing-anchored surface: the leading glyph moves as the caption opens behind it.
+private struct ExplorerIconSlideLabel: View {
+    let symbol: String
+    let caption: String
+    let captionWidth: CGFloat
+    let height: CGFloat
+    let iconWidth: CGFloat
+    let iconSize: CGFloat
+    let glyphMarker: String
+    let captionMarker: String
     @Environment(\.colorScheme) private var scheme
     @Environment(\.elephantoAccentTheme) private var theme
 
     var body: some View {
         let accent = StorageWorkspacePalette.explorerAccent(theme, scheme)
-        let shape = RoundedRectangle(cornerRadius: home ? 5 : 8)
+        let shape = RoundedRectangle(cornerRadius: 8)
         HStack(spacing: 0) {
-            Image(systemName: home ? "chart.pie.fill" : "house")
-                .font(.system(size: home ? 15 : 12, weight: .medium))
-                .frame(width: home ? 22 : 14)
-            if !home {
-                ExplorerSlideCaption(text: "Reset map", width: expanded ? Self.resetWidth - 26 : 0,
-                                     height: 26, marker: "storage-map-reset-label")
-            }
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .medium))
+                .frame(width: iconWidth)
+                .overlay(NativeLayoutMarker(glyphMarker).allowsHitTesting(false))
+            ExplorerSlideCaption(text: caption, width: captionWidth, height: height, marker: captionMarker)
         }
-        .padding(.horizontal, home ? 0 : 6)
+        .padding(.horizontal, 6)
         .foregroundStyle(accent)
-        .frame(height: home ? 22 : 26)
+        .frame(height: height)
         .fixedSize(horizontal: true, vertical: false)
         .clipped()
-        .elephantoBalancedGlass(tint: accent, radius: home ? 5 : 8, surface: .control)
-        .background(accent.opacity(home ? 0.12 : 0.07), in: shape)
-        .overlay(shape.strokeBorder(home ? accent.opacity(0.7) : StorageWorkspacePalette.explorerEdge(scheme)))
+        .elephantoBalancedGlass(tint: accent, radius: 8, surface: .control)
+        .background(accent.opacity(0.07), in: shape)
+        .overlay(shape.strokeBorder(StorageWorkspacePalette.explorerEdge(scheme)))
         .contentShape(shape)
     }
 }
@@ -2083,7 +2443,9 @@ struct ExplorerMapResetButton: View {
     var body: some View {
         let expanded = hovered && enabled && visible
         KeyboardButton(action: action) {
-            ExplorerMapButtonLabel(home: false, expanded: expanded)
+            ExplorerIconSlideLabel(symbol: "scope", caption: "Reset map", captionWidth: expanded ? 68 : 0,
+                height: 26, iconWidth: 14, iconSize: 12,
+                glyphMarker: "storage-map-reset-glyph-scope", captionMarker: "storage-map-reset-label")
                 .overlay(NativeLayoutMarker("storage-map-home-icon").allowsHitTesting(false))
         }
         .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 8)
@@ -2093,8 +2455,8 @@ struct ExplorerMapResetButton: View {
             hovered = $0 != nil
         })
         // Reserve the label space outside the button. Only visible content accepts
-        // clicks as the house moves left and the label opens under the pointer.
-        .frame(width: ExplorerMapButtonLabel.resetWidth, alignment: .trailing)
+        // clicks as the recenter icon moves left and the label opens under the pointer.
+        .frame(width: 94, alignment: .trailing)
         .animation(motion.feedback, value: expanded)
         .onChange(of: enabled && visible) { if !$0 { hovered = false } }
         .onDisappear { hovered = false }
@@ -2116,14 +2478,15 @@ struct StorageSunburstView: View {
     var onCancelScan: (() -> Void)? = nil
     var selectedPaths: Set<String> = []
     var searchResults: StorageMapSearchResults? = nil
+    var searchPending = false
+    var closeSearchHint: String? = nil
     var focusedPath: String? = nil
     var followsFocusedPath = true
     var focusFeedbackTrigger: UInt64 = 0
     var resetToken: UUID? = nil
     var resetEnabled = true
     var onReset: (() -> Void)? = nil
-    var onExplorerHome: (() -> Void)? = nil
-    var explorerHomeEnabled = false
+    var usesExplorerNavigationControls = false
     var onBack: ((String) -> Void)? = nil
     var focusBinding: Binding<String?>? = nil
     var onAddToSearch: ((URL) -> Void)? = nil
@@ -2256,27 +2619,18 @@ struct StorageSunburstView: View {
     private var navigationTint: Color { StorageWorkspacePalette.explorerAccent(navigationTheme, scheme) }
 
     private var heading: some View {
-        HStack(spacing: onExplorerHome == nil ? 8 : 4) {
+        HStack(spacing: usesExplorerNavigationControls ? 4 : 8) {
             if trail.isEmpty {
                 HStack(spacing: 6) {
-                    if let onExplorerHome {
-                        KeyboardButton(action: onExplorerHome) {
-                            ExplorerMapButtonLabel(home: true)
-                                .overlay(NativeLayoutMarker("storage-map-title-icon").allowsHitTesting(false))
-                        }
-                        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 5)
-                        .environment(\.keyboardOutlineTint, navigationTint)
-                        .keyboardControlLabel("Return to Storage Explorer Home")
-                        .quickHelp("Storage Explorer Home")
-                        .disabled(!explorerHomeEnabled)
-                    } else {
-                        Image(systemName: "chart.pie.fill").font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Color.blue).frame(width: 22, height: 22)
-                            .background(Color.blue.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(NativeLayoutMarker("storage-map-title-icon").allowsHitTesting(false))
-                            .accessibilityHidden(true)
-                    }
+                    Image(systemName: "chart.pie.fill").font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(usesExplorerNavigationControls ? navigationTint : Color.blue)
+                        .frame(width: 22, height: 22)
+                        .background((usesExplorerNavigationControls ? navigationTint : Color.blue).opacity(0.13),
+                            in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(NativeLayoutMarker("storage-map-title-icon").allowsHitTesting(false))
+                        .accessibilityHidden(true)
                     Text("Elephanto View").font(ElephantoTypography.sectionTitle).fixedSize()
+                        .overlay(NativeLayoutMarker("storage-map-heading-title").allowsHitTesting(false))
                 }
             } else if let branchID = trail.last?.id {
                 KeyboardButton { showParent(from: branchID) } label: {
@@ -2287,7 +2641,7 @@ struct StorageSunburstView: View {
             }
             Spacer(minLength: 0)
             Group {
-                if onExplorerHome != nil {
+                if usesExplorerNavigationControls {
                     ExplorerMapResetButton { showInitialMap() }
                         .environment(\.keyboardOutlineTint, navigationTint)
                 } else {
@@ -2323,7 +2677,7 @@ struct StorageSunburstView: View {
             .overlay(NativeLayoutMarker("storage-map-location-icon").allowsHitTesting(false))
             .padding(.trailing, 6)
         return HStack(spacing: 0) {
-            if onExplorerHome != nil {
+            if usesExplorerNavigationControls {
                 // Spend scarce header space on the folder name before its decorative icon.
                 ViewThatFits(in: .horizontal) {
                     folder.fixedSize()
@@ -2333,7 +2687,7 @@ struct StorageSunburstView: View {
                 folder
             }
             Text(current.id == "/" ? StorageExplorerLocationLabel.computerName : current.name)
-                .layoutPriority(onExplorerHome == nil ? 0 : 1)
+                .layoutPriority(usesExplorerNavigationControls ? 1 : 0)
                 .overlay(NativeLayoutMarker("storage-map-location-name-text").allowsHitTesting(false))
         }.lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, 4).padding(.vertical, 3).quickHelp(current.id)
@@ -2629,7 +2983,20 @@ struct StorageSunburstView: View {
     private var details: some View {
         let node = hovered ?? highlightedPath.flatMap { $0 == current.id ? current : drawing.nodes[$0] }
         return VStack(alignment: .leading, spacing: 4) {
-            if let searchResults {
+            if searchPending {
+                Text("Full map")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(StorageWorkspacePalette.ink(scheme))
+                Text("Matching files are highlighted when ready.")
+                    .font(.system(size: 11)).foregroundStyle(StorageWorkspacePalette.secondary(scheme))
+                    .lineLimit(1)
+            } else if let closeSearchHint {
+                Text("Close matches")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(StorageWorkspacePalette.ink(scheme))
+                    .background(NativeLayoutMarker(closeSearchHint).allowsHitTesting(false))
+                Text("Choose a suggestion in the results to search for it.")
+                    .font(.system(size: 11)).foregroundStyle(StorageWorkspacePalette.secondary(scheme))
+                    .lineLimit(2)
+            } else if let searchResults {
                 let total = searchResults.matchCount(for: root, in: root)
                 let count = node.map { searchResults.matchCount(for: $0, in: root) } ?? total
                 let scope = node.map { $0.isDirectory ? "folder" : ($0.target != nil && $0.children.isEmpty ? "file" : "sector") } ?? "map"
@@ -2719,7 +3086,7 @@ struct StorageSunburstView: View {
     }
     var body: some View {
         VStack(spacing: 4) {
-            if !cacheMode { heading.padding(.horizontal, labelInset) }
+            if !cacheMode { heading.padding(.horizontal, labelInset).zIndex(1) }
             if cacheMode { chart.aspectRatio(1, contentMode: .fit) }
             else { chart.frame(minHeight: 140, maxHeight: .infinity) }
             details.padding(.horizontal, labelInset)

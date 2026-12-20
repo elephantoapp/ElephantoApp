@@ -51,6 +51,8 @@ struct FolderAccessNotice: View {
                 .controlSize(.small)
                 .quickHelp("Open macOS Files and Folders permissions.")
         }
+        .padding(8)
+        .elephantoInlineNoticeSurface(.caution)
     }
 }
 

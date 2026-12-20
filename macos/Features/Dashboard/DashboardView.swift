@@ -89,8 +89,7 @@ extension RemindersContentView {
             }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.075), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.25), lineWidth: 1))
+        .elephantoInlineNoticeSurface(.caution, radius: 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("DashboardBackgroundServiceNotice")
     }
@@ -282,6 +281,7 @@ struct DashboardHiddenPlansRecoveryRow: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(count.formatted()) hidden \(count == 1 ? "Elephanto" : "Elephantos")")
+                        .elephantoOdometer(Double(count))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(DashboardPalette(colorScheme: colorScheme).primaryText)
                     Text(count == 1 ? "Your plan is still saved. Show it here to unhide it."
@@ -1649,6 +1649,7 @@ extension RemindersContentView {
                     .foregroundStyle(ElephantoReadableTint(selected ? selectedText : normalText))
                     .background(NativeLayoutMarker("dashboard-filter-title-" + title))
                 Text(String(count)).font(.system(size: 11, weight: .semibold))
+                    .elephantoOdometer(Double(count))
                     .foregroundStyle(ElephantoReadableTint(selected ? selectedText : dashboardSecondaryText))
                     .background(NativeLayoutMarker("dashboard-filter-count-" + title))
                     .padding(.horizontal, 5).padding(.vertical, 2)

@@ -302,6 +302,18 @@ private final class SyncModeButton: NSButton {
         } else { super.cursorUpdate(with: event) }
     }
 
+    // AppKit's default cell mask follows its title geometry, not the option
+    // row this custom cell draws. Keep native focus but align its ring with
+    // the visible choice, excluding the description in both layouts.
+    override var focusRingMaskBounds: NSRect { pointerRow.insetBy(dx: 3, dy: 3) }
+
+    override func drawFocusRingMask() {
+        let row = focusRingMaskBounds
+        guard row.width > 0, row.height > 0 else { return }
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: row, xRadius: 6, yRadius: 6).fill()
+    }
+
     override var acceptsFirstResponder: Bool { keyboardNavigationActive && isEnabled }
 
     override func keyDown(with event: NSEvent) {

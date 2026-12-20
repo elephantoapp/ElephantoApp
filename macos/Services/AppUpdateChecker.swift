@@ -1041,7 +1041,7 @@ final class AppUpdateChecker: ObservableObject {
         iconView.frame = .init(x: 0, y: 0, width: iconSize, height: iconSize)
         body.addSubview(iconView)
         do {
-            let badgeView = ElephantoAlertBadgeView(badge)
+            let badgeView = ElephantoAlertBadgeView(badge, drawsSuccess: details?.drawsSuccessBadge != false)
             let origin: CGFloat = badge.isStatus ? 40 : 42
             badgeView.frame = .init(x: origin, y: origin, width: 24, height: 24)
             body.addSubview(badgeView)
@@ -1188,7 +1188,8 @@ final class AppUpdateChecker: ObservableObject {
         appIcon.identifier = .init("alert-app-icon")
         appIcon.imageScaling = .scaleProportionallyUpOrDown
         appIcon.frame = .init(x: 0, y: 0, width: 40, height: 40); body.addSubview(appIcon)
-        let outcomeBadge = ElephantoAlertBadgeView(badge ?? (outcome.busy ? .run : outcome.completedCount > 0 ? .warning : .failure))
+        let outcomeBadge = ElephantoAlertBadgeView(badge ?? (outcome.busy ? .run : outcome.completedCount > 0 ? .warning : .failure),
+            drawsSuccess: false)
         outcomeBadge.frame = .init(x: 27, y: 27, width: 20, height: 20); body.addSubview(outcomeBadge)
         let heading = text(outcome.heading, x: 56, y: 1, width: bodyWidth - 56,
             font: .systemFont(ofSize: 15, weight: .semibold), id: "manual-outcome-heading")
@@ -1305,11 +1306,14 @@ struct ElephantoAlertDetails {
     var manualBackupOutcome: ManualBackupOutcomePresentation? = nil
     /// Explicit action metadata; action icons are never inferred from dialog/button titles.
     var buttonSymbols: [String: String] = [:]
+    var drawsSuccessBadge = true
     static var success: Self { .init(badge: .success) }
     static func completion(for alert: ElephantoAlert) -> Self? {
         .init(badge: alert.attentionRequired ? .warning : alert.badge
             ?? (alert.hasSuccessfulOutcome ? .success : alert.tone == .failure ? .failure : .information),
-            manualBackupOutcome: alert.manualBackupOutcome)
+            manualBackupOutcome: alert.manualBackupOutcome,
+            drawsSuccessBadge: alert.hasSuccessfulOutcome && !alert.attentionRequired &&
+                alert.drawsNativeSuccessBadge && alert.manualBackupOutcome == nil)
     }
     static func nativeAlert(_ alert: NSAlert) -> Self {
         var details: Self
@@ -1370,10 +1374,30 @@ enum ElephantoAlertBadge: String, CaseIterable {
     }
 }
 
+extension AppUpdateChecker {
+    /// Actual presentation only. Rendering a preview or relayout is not a new result.
+    static func drawConfirmedSuccessBadge(in view: NSView?, reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                                          allowInTests: Bool = false) {
+        guard !reduceMotion,
+              allowInTests || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              let view else { return }
+        if let badge = view as? ElephantoAlertBadgeView {
+            badge.beginSuccessDraw(allowInTests: allowInTests)
+            return
+        }
+        for subview in view.subviews {
+            drawConfirmedSuccessBadge(in: subview, reduceMotion: false, allowInTests: allowInTests)
+        }
+    }
+}
+
 private final class ElephantoAlertBadgeView: NSView {
     let badge: ElephantoAlertBadge
-    init(_ badge: ElephantoAlertBadge) {
+    private let drawsSuccess: Bool
+    private var drawing = false
+    init(_ badge: ElephantoAlertBadge, drawsSuccess: Bool = true) {
         self.badge = badge
+        self.drawsSuccess = drawsSuccess
         super.init(frame: .init(x: 0, y: 0, width: 24, height: 24))
         identifier = .init("alert-action-badge-" + badge.rawValue)
         let image = NSImage(systemSymbolName: badge.symbol, accessibilityDescription: badge.rawValue) ?? NSImage()
@@ -1387,7 +1411,25 @@ private final class ElephantoAlertBadgeView: NSView {
     required init?(coder: NSCoder) { return nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
+        guard !drawing else { return }
         badge.color.setFill(); NSBezierPath(ovalIn: bounds).fill()
+    }
+
+    func beginSuccessDraw(allowInTests: Bool) {
+        guard badge == .success, drawsSuccess, !drawing, window?.isVisible == true else { return }
+        drawing = true
+        for child in subviews { child.isHidden = true }
+        let glyph = ElephantoDrawnCheckmark(size: min(bounds.width, bounds.height), ink: .white,
+            fill: Color(nsColor: badge.color), cue: ElephantoCheckmarkCue(expiresAfter: nil))
+            .environment(\.scenePhase, .active)
+            .environment(\.elephantoMotionOverride, allowInTests ? true : nil)
+        let host = NSHostingView(rootView: glyph)
+        host.identifier = .init("alert-success-draw")
+        host.frame = bounds
+        host.autoresizingMask = [.width, .height]
+        host.setAccessibilityElement(false)
+        addSubview(host)
+        needsDisplay = true
     }
 }
 
@@ -1683,6 +1725,7 @@ private final class CurrentVersionDialog: NSObject, NSWindowDelegate {
             dialog.panel.center()
         }
         dialog.panel.makeKeyAndOrderFront(nil)
+        AppUpdateChecker.drawConfirmedSuccessBadge(in: dialog.panel.contentView)
         NSApp.runModal(for: dialog.panel)
     }
 
@@ -1927,6 +1970,7 @@ final class UpdateActionDialog: NSObject, NSWindowDelegate {
         }
         dialog.panel.makeKeyAndOrderFront(nil)
         dialog.panel.makeFirstResponder(dialog.panel.initialFirstResponder)
+        AppUpdateChecker.drawConfirmedSuccessBadge(in: dialog.panel.contentView)
         onPresentation?(dialog.panel)
         let response = NSApp.runModal(for: dialog.panel)
         dialog.dismissPanel()

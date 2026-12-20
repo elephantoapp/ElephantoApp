@@ -84,20 +84,36 @@ struct SupportDiagnosticsCopyButton: View {
         SupportSummaryClipboard.copy(text, to: .general)
     }
     var report: (@MainActor () async -> String)? = nil
+    var clipboardChangeCount: @MainActor () -> Int = { NSPasteboard.general.changeCount }
     @State private var busy = false
     @State private var copyFailed = false
     @State private var copied = false
+    @State private var pendingCopy: Task<Void, Never>?
+    @State private var copyRequest: UUID?
     var body: some View {
         KeyboardButton {
             guard !busy else { return }
+            let request = UUID()
+            let originalClipboard = clipboardChangeCount()
+            copyRequest = request
             busy = true
             copyFailed = false
-            Task { @MainActor in
+            copied = false
+            pendingCopy = Task { @MainActor in
                 let text: String
                 if let report { text = await report() } else { text = summary() }
+                guard !Task.isCancelled, copyRequest == request else { return }
+                defer {
+                    pendingCopy = nil
+                    copyRequest = nil
+                    busy = false
+                }
+                guard clipboardChangeCount() == originalClipboard else {
+                    copyFailed = true
+                    return
+                }
                 copied = copy(text)
                 copyFailed = !copied
-                busy = false
             }
         } label: {
             HelpActionLabel(title: busy ? "Preparing…" : copied ? "Copied" : copyFailed ? "Try Again" : "Copy Summary", symbol: copied ? "checkmark" : "doc.on.doc")
@@ -110,10 +126,19 @@ struct SupportDiagnosticsCopyButton: View {
         .accessibilityValue(busy ? "Preparing" : copied ? "Copied" : copyFailed ? "Copy failed" : "Ready")
         .controlSize(ElephantoControlMetrics.standardControlSize)
         .consistentControlBorder()
+        .elephantoRetryControlGlass(when: copyFailed)
         .quickHelp("Copy settings and recent technical outcomes without scanning, repairing or uploading. Private names, paths, raw messages and credentials are excluded.")
+        .onDisappear {
+            copyRequest = nil
+            pendingCopy?.cancel()
+            pendingCopy = nil
+            busy = false
+            copied = false
+            copyFailed = false
+        }
         .task(id: copied) {
             guard copied else { return }
-            try? await Task.sleep(for: .seconds(3))
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
             copied = false
         }
     }

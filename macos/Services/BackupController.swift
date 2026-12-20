@@ -913,12 +913,46 @@ final class BackupController: ObservableObject {
     @Published var retention = 1 { didSet { if retention != oldValue { invalidateNewPlanArchiveSettingsConfirmation() } } }
     @Published var notificationsEnabled = true
     @Published var requiresACPower = false { didSet { if requiresACPower != oldValue { invalidateNewPlanArchiveSettingsConfirmation() } } }
-    @Published var excludedFolderPaths: [String] = []
-    @Published var excludedFileExtensions: [String] = []
-    @Published var excludeHiddenFiles = false
-    @Published var excludeCacheFolders = false
-    @Published var excludeFilesLargerThan = false
-    @Published var maximumExcludedFileSizeMB = 500
+    private struct BackupExclusionValues: Equatable {
+        var settings: BackupExclusionSettings
+        var excludeFilesLargerThan: Bool
+        var maximumFileSizeMB: Int
+
+        init(_ settings: BackupExclusionSettings = .disabled) {
+            self.settings = settings
+            let maximum = settings.maximumFileSizeBytes ?? 0
+            excludeFilesLargerThan = maximum > 0
+            maximumFileSizeMB = maximum > 0 ? max(1, Int(maximum / 1_000_000)) : 500
+        }
+    }
+    @Published private var backupExclusionValues = BackupExclusionValues()
+    private var savedBackupExclusionValues = BackupExclusionValues()
+    @Published private(set) var backupExclusionSaveFailure = 0
+
+    var excludedFolderPaths: [String] {
+        get { backupExclusionValues.settings.selectedFolderPaths }
+        set { backupExclusionValues.settings.selectedFolderPaths = newValue }
+    }
+    var excludedFileExtensions: [String] {
+        get { backupExclusionValues.settings.fileExtensions }
+        set { backupExclusionValues.settings.fileExtensions = newValue }
+    }
+    var excludeHiddenFiles: Bool {
+        get { backupExclusionValues.settings.excludeHiddenFiles }
+        set { backupExclusionValues.settings.excludeHiddenFiles = newValue }
+    }
+    var excludeCacheFolders: Bool {
+        get { backupExclusionValues.settings.excludeCacheFolders }
+        set { backupExclusionValues.settings.excludeCacheFolders = newValue }
+    }
+    var excludeFilesLargerThan: Bool {
+        get { backupExclusionValues.excludeFilesLargerThan }
+        set { backupExclusionValues.excludeFilesLargerThan = newValue }
+    }
+    var maximumExcludedFileSizeMB: Int {
+        get { backupExclusionValues.maximumFileSizeMB }
+        set { backupExclusionValues.maximumFileSizeMB = newValue }
+    }
     @Published private(set) var folderAccessMessage: String?
     @Published private(set) var folderAccessTitle = "Folder Access Required"
     @Published private(set) var protectedFolderAccessHolds: [ProtectedFolderAccessStore.Block] = []
@@ -944,6 +978,8 @@ final class BackupController: ObservableObject {
         didSet {
             invalidateDestinationHistoryCache()
             if oldValue != selectedScheduleID {
+                scheduleSaveCheckAfterAlert = nil
+                scheduleSavedCheck = nil
                 folderCheckTask?.cancel()
                 folderCheckTask = nil
                 folderCheckFeedback = nil
@@ -1494,7 +1530,19 @@ final class BackupController: ObservableObject {
     @Published private(set) var fullDiskAccessLastManualRefreshChanged = false
     private var fullDiskAccessStatusMeasured = false
     private var fullDiskAccessManualRefreshRequested = false
-    @Published var alertMessage: ElephantoAlert?
+    private var scheduleSaveCheckAfterAlert: (planID: String, alertID: UUID)?
+    private(set) var scheduleSavedCheck: ElephantoCheckmarkCue?
+    @Published var alertMessage: ElephantoAlert? {
+        didSet {
+            if let pending = scheduleSaveCheckAfterAlert, oldValue?.id == pending.alertID {
+                scheduleSaveCheckAfterAlert = nil
+                if alertMessage == nil, selectedScheduleID == pending.planID,
+                   !selectedScheduleIsPaused, !selectedScheduleIsStopped, !backupAutomationIsBlocked {
+                    scheduleSavedCheck = ElephantoCheckmarkCue()
+                }
+            }
+        }
+    }
     @Published var syncState: BackupSyncState = .notScheduled
     @Published var lastBackupArchiveSize = "No archive recorded"
     @Published var totalBackupArchiveSize = "0 bytes"
@@ -1523,6 +1571,7 @@ final class BackupController: ObservableObject {
     private let refreshAgentURLProvider: (InstalledSchedule) -> URL
     private let notificationPoster: (String) -> Void
     private let initialBackupStarter: ((BackupController) -> Void)?
+    private let manualBackupTemporaryConfig: @Sendable () -> URL
     private let manualBackupExecutor: (@Sendable (String, [String]) -> Int32)?
     private let folderAvailabilityProbe: @Sendable ([String]) -> [String: Bool]
     private let folderAccessProbe: (String, FolderAccess.Endpoint) -> FolderAccess.Denial?
@@ -1561,6 +1610,7 @@ final class BackupController: ObservableObject {
         refreshAgentURLProvider suppliedRefreshAgentURLProvider: ((InstalledSchedule) -> URL)? = nil,
         notificationPoster: @escaping (String) -> Void = NotificationBridge.postSilently,
         initialBackupStarter: ((BackupController) -> Void)? = nil,
+        manualBackupTemporaryConfig: @escaping @Sendable () -> URL = { BackupPaths.temporaryManualConfig() },
         manualBackupExecutor: (@Sendable (String, [String]) -> Int32)? = nil,
         backgroundServiceRunningOverride: (() -> Bool)? = nil,
         backgroundServicePreparer: (() throws -> Void)? = nil,
@@ -1623,6 +1673,7 @@ final class BackupController: ObservableObject {
         }
         self.notificationPoster = notificationPoster
         self.initialBackupStarter = initialBackupStarter
+        self.manualBackupTemporaryConfig = manualBackupTemporaryConfig
         self.manualBackupExecutor = manualBackupExecutor
         self.folderAvailabilityProbe = folderAvailabilityProbe
         self.folderAccessProbe = folderAccessProbe
@@ -1630,15 +1681,9 @@ final class BackupController: ObservableObject {
         self.archiveSizeSummaryLoader = archiveSizeSummaryLoader
         self.backgroundServiceRunningOverride = backgroundServiceRunningOverride
         self.backgroundServicePreparer = backgroundServicePreparer
-        let storedExclusions = Self.loadBackupExclusions(from: backupExclusionsURL)
-        excludedFolderPaths = storedExclusions.selectedFolderPaths
-        excludedFileExtensions = storedExclusions.fileExtensions
-        excludeHiddenFiles = storedExclusions.excludeHiddenFiles
-        excludeCacheFolders = storedExclusions.excludeCacheFolders
-        if let maximumBytes = storedExclusions.maximumFileSizeBytes, maximumBytes > 0 {
-            excludeFilesLargerThan = true
-            maximumExcludedFileSizeMB = max(1, Int(maximumBytes / 1_000_000))
-        }
+        let storedExclusions = BackupExclusionValues(Self.loadBackupExclusions(from: backupExclusionsURL))
+        backupExclusionValues = storedExclusions
+        savedBackupExclusionValues = storedExclusions
         // Step 1: Build safe defaults for a first launch.
         let home = homeDirectory
         let fallback = BackupConfig(
@@ -3940,64 +3985,107 @@ final class BackupController: ObservableObject {
     }
 
     /// Adds one or more globally excluded folders using the native directory picker.
-    func chooseExcludedFolders() {
+    @discardableResult
+    func chooseExcludedFolders() -> Bool {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = true
         panel.message = "Choose folders Elephanto should skip in every backup plan."
-        guard panel.runModal() == .OK else { return }
-
-        let additions = panel.urls.map { $0.standardizedFileURL.path }
-        excludedFolderPaths = Array(Set(excludedFolderPaths + additions))
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        saveBackupExclusions()
+        guard panel.runModal() == .OK else { return false }
+        return addExcludedFolders(panel.urls)
     }
 
-    func removeExcludedFolder(_ path: String) {
-        excludedFolderPaths.removeAll { $0 == path }
-        saveBackupExclusions()
+    @discardableResult
+    func addExcludedFolders(_ folders: [URL]) -> Bool {
+        let additions = folders.filter(\.isFileURL).map { $0.standardizedFileURL.path }
+        guard !additions.isEmpty else { return false }
+        return updateBackupExclusions {
+            $0.settings.selectedFolderPaths = Array(Set($0.settings.selectedFolderPaths + additions))
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        }
+    }
+
+    @discardableResult
+    func removeExcludedFolder(_ path: String) -> Bool {
+        updateBackupExclusions { $0.settings.selectedFolderPaths.removeAll { $0 == path } }
+    }
+
+    @discardableResult
+    func clearExcludedFolders() -> Bool {
+        updateBackupExclusions { $0.settings.selectedFolderPaths.removeAll() }
     }
 
     @discardableResult
     func addExcludedFileExtension(_ value: String) -> Bool {
         guard let normalized = BackupExclusionSettings.normalizedFileExtension(value) else { return false }
         guard !excludedFileExtensions.contains(normalized) else { return true }
-        excludedFileExtensions.append(normalized)
-        excludedFileExtensions.sort()
-        saveBackupExclusions()
-        return true
+        return updateBackupExclusions {
+            $0.settings.fileExtensions.append(normalized)
+            $0.settings.fileExtensions.sort()
+        }
     }
 
-    func removeExcludedFileExtension(_ value: String) {
-        excludedFileExtensions.removeAll { $0 == value }
-        saveBackupExclusions()
+    @discardableResult
+    func removeExcludedFileExtension(_ value: String) -> Bool {
+        updateBackupExclusions { $0.settings.fileExtensions.removeAll { $0 == value } }
+    }
+
+    @discardableResult
+    func setBackupExcludeHiddenFiles(_ value: Bool) -> Bool {
+        updateBackupExclusions { $0.settings.excludeHiddenFiles = value }
+    }
+
+    @discardableResult
+    func setBackupExcludeCacheFolders(_ value: Bool) -> Bool {
+        updateBackupExclusions { $0.settings.excludeCacheFolders = value }
+    }
+
+    @discardableResult
+    func setBackupExcludeFilesLargerThan(_ value: Bool) -> Bool {
+        updateBackupExclusions { $0.excludeFilesLargerThan = value }
+    }
+
+    @discardableResult
+    func setMaximumBackupExcludedFileSizeMB(_ value: Int) -> Bool {
+        updateBackupExclusions { $0.maximumFileSizeMB = value }
     }
 
     /// Persists Advanced Settings independently so every installed plan uses them immediately.
-    func saveBackupExclusions() {
-        maximumExcludedFileSizeMB = min(max(1, maximumExcludedFileSizeMB), 1_000_000)
-        let settings = BackupExclusionSettings(
-            selectedFolderPaths: excludedFolderPaths,
-            fileExtensions: excludedFileExtensions,
-            excludeHiddenFiles: excludeHiddenFiles,
-            excludeCacheFolders: excludeCacheFolders,
-            maximumFileSizeBytes: excludeFilesLargerThan
-                ? Int64(maximumExcludedFileSizeMB) * 1_000_000
-                : nil
-        )
+    @discardableResult
+    func saveBackupExclusions() -> Bool {
+        updateBackupExclusions { _ in }
+    }
+
+    private func updateBackupExclusions(_ edit: (inout BackupExclusionValues) -> Void) -> Bool {
+        var proposed = backupExclusionValues
+        edit(&proposed)
+        proposed.maximumFileSizeMB = min(max(1, proposed.maximumFileSizeMB), 1_000_000)
+        proposed.settings.maximumFileSizeBytes = proposed.excludeFilesLargerThan
+            ? Int64(proposed.maximumFileSizeMB) * 1_000_000 : nil
         do {
             try FileManager.default.createDirectory(
                 at: backupExclusionsURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try JSONEncoder().encode(settings).write(to: backupExclusionsURL, options: .atomic)
+            try JSONEncoder().encode(proposed.settings).write(to: backupExclusionsURL, options: .atomic)
+            savedBackupExclusionValues = proposed
+            if backupExclusionValues != proposed { backupExclusionValues = proposed }
+            return true
         } catch {
+            // UI setters only publish after a successful write. Restore the last
+            // saved snapshot too if a caller edited values before saving them.
+            if backupExclusionValues != savedBackupExclusionValues {
+                backupExclusionValues = savedBackupExclusionValues
+            }
+            backupExclusionSaveFailure &+= 1
             alertMessage = ElephantoAlert(
                 title: "Could Not Save Backup Exclusions",
-                message: error.localizedDescription, badge: .failure
+                message: "The change wasn’t saved. Settings shows your previous values. " + error.localizedDescription,
+                badge: .failure
             )
+            return false
         }
     }
 
@@ -4299,7 +4387,8 @@ final class BackupController: ObservableObject {
                 syncMode: primaryMode,
                 destinationChanged: existing.map {
                     Self.destinationFoldersChanged(previous: $0.config, proposed: proposed)
-                } ?? false
+                } ?? false,
+                checkmarkPlanID: historyWarning == nil && activityKindOverride == nil ? id : nil
             )
             if let historyWarning {
                 alertMessage = ElephantoAlert(title: "Schedule Saved; History Needs Attention",
@@ -4484,7 +4573,8 @@ final class BackupController: ObservableObject {
         wasModification: Bool,
         notificationsEnabled: Bool,
         syncMode: BackupSyncMode = .snapshot,
-        destinationChanged: Bool = false
+        destinationChanged: Bool = false,
+        checkmarkPlanID: String? = nil
     ) {
         refreshGlobalBackupControl()
         if backupAutomationIsBlocked {
@@ -4497,6 +4587,9 @@ final class BackupController: ObservableObject {
             if notificationsEnabled { notificationPoster(message) }
             return
         }
+        let badgePlanID = checkmarkPlanID.flatMap { id in
+            selectedScheduleID == id && !selectedScheduleIsPaused && !selectedScheduleIsStopped ? id : nil
+        }
         let archiveMessage = "Archive Only was \(wasModification ? "updated" : "installed"). Source archives will run on the archival schedule. Use Elephanto Now to create an archive now."
         alertMessage = ElephantoAlert(
             title: wasModification ? "Schedule Modified" : "Schedule Installed",
@@ -4507,8 +4600,12 @@ final class BackupController: ObservableObject {
                 : (syncMode == .live
                     ? "Elephanto Live was installed and is now watching for changes."
                     : "A new backup schedule was installed successfully. The first backup is now running."),
-            tone: .success, badge: .success
+            tone: .success, badge: .success, drawsNativeSuccessBadge: badgePlanID == nil
         )
+        if let badgePlanID, let alert = alertMessage {
+            // This save has one animation: the inline badge after its own popup closes.
+            scheduleSaveCheckAfterAlert = (badgePlanID, alert.id)
+        }
         if notificationsEnabled {
             notificationPoster(syncMode == .archiveOnly ? archiveMessage : wasModification
                 ? "Backup schedule modified successfully."
@@ -5680,7 +5777,8 @@ final class BackupController: ObservableObject {
         let globalControlURL = globalBackupControlURL
         let probe = folderAccessProbe
         let requestedAt = currentDateProvider()
-        let cancellationURL = BackupPaths.temporaryManualConfig().appendingPathExtension("cancel")
+        let temporaryConfig = manualBackupTemporaryConfig
+        let cancellationURL = temporaryConfig().appendingPathExtension("cancel")
         isWorking = true
         manualBackupScheduleID = historySchedule?.id
         manualBackupSource = requestedConfig.source
@@ -5744,7 +5842,7 @@ final class BackupController: ObservableObject {
                             withIntermediateDirectories: true)
                     }
                     let destinationConfig = requestedConfig.configured(forDestination: destination)
-                    let configURL = BackupPaths.temporaryManualConfig()
+                    let configURL = temporaryConfig()
                     preparedManualConfigs.append(configURL)
                     try JSONEncoder().encode(destinationConfig).write(to: configURL, options: .atomic)
                     let logs = historyBase.map {

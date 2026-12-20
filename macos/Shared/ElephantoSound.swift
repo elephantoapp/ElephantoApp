@@ -87,6 +87,7 @@ enum ElephantoSoundPlayer {
     private static var activeSounds: [ElephantoSoundCue: NSSound] = [:]
     private static let controlAudio = ElephantoControlAudio()
     private static var fadeTasks: [ElephantoSoundCue: Task<Void, Never>] = [:]
+    private static var didHandleWelcomeOpeningCue = false
 
     /// Lets interaction tests verify sound requests without depending on audio hardware.
     static var debugInteractionHook: (() -> Void)?
@@ -135,38 +136,50 @@ enum ElephantoSoundPlayer {
         sound.play()
     }
 
-    /// Starts the opening cue immediately, then applies a short volume ramp at both ends.
-    static func playLaunch(bundle: Bundle = .main) {
-        guard let url = resourceURL(for: .appLaunch, bundle: bundle),
-              let sound = NSSound(contentsOf: url, byReference: false) else {
-            NSSound.beep()
-            return
-        }
+    /// The first-use cue is separate from the recurring launch default.
+    /// Preserve an existing explicit Off and never replay on remount.
+    static func playWelcomeOpeningCue(defaults: UserDefaults = .standard) {
+        guard !didHandleWelcomeOpeningCue else { return }
+        didHandleWelcomeOpeningCue = true
+        guard AppLaunchSound.isPermitted(.welcome, defaults: defaults) else { return }
+        playLaunch()
+    }
 
-        fadeTasks[.appLaunch]?.cancel()
-        activeSounds[.appLaunch]?.stop()
+    static func stopLaunch() {
+        fadeTasks.removeValue(forKey: .appLaunch)?.cancel()
+        activeSounds.removeValue(forKey: .appLaunch)?.stop()
+    }
+
+    /// Starts the bundled opening cue with a short volume ramp.
+    static func playLaunch(bundle: Bundle = .main) {
+        let sound = resourceURL(for: .appLaunch, bundle: bundle)
+            .flatMap { NSSound(contentsOf: $0, byReference: false) }
+        stopLaunch()
+        guard let sound, sound.duration > 0 else { return }
+
         activeSounds[.appLaunch] = sound
         sound.volume = 0
         let duration = min(sound.duration, launchPlaybackDuration)
-        let startedAt = Date()
+        let startedAt = ProcessInfo.processInfo.systemUptime
         sound.play()
 
         fadeTasks[.appLaunch] = Task { @MainActor in
             while !Task.isCancelled, sound.isPlaying {
-                let elapsed = Date().timeIntervalSince(startedAt)
+                let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
                 guard elapsed < duration else {
                     sound.volume = 0
                     sound.stop()
                     break
                 }
                 sound.volume = launchMaximumVolume * fadeVolume(
-                    elapsed: elapsed,
-                    duration: duration,
-                    fadeIn: launchFadeInDuration,
-                    fadeOut: launchFadeOutDuration
+                    elapsed: elapsed, duration: duration,
+                    fadeIn: launchFadeInDuration, fadeOut: launchFadeOutDuration
                 )
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
+            guard !Task.isCancelled else { return }
+            activeSounds.removeValue(forKey: .appLaunch)
+            fadeTasks.removeValue(forKey: .appLaunch)
         }
     }
 
@@ -201,6 +214,17 @@ enum ElephantoSoundPlayer {
             || defaults.bool(forKey: "controlSoundsEnabled")
     }
 
+    private static let finderMoveToTrashSound: URL? = {
+        let url = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder/move to trash.aif")
+        return FileManager.default.isReadableFile(atPath: url.path) ? url : nil
+    }()
+
+    /// Move completion uses Finder's move cue, not the distinct Empty Trash cue.
+    static func playTrashMoved(didMove: Bool, defaults: UserDefaults = .standard, audio: ElephantoControlAudio? = nil) {
+        guard didMove, soundsAreEnabled(in: defaults) else { return }
+        (audio ?? controlAudio).enqueue(finderMoveToTrashSound)
+    }
+
     private static let finderTrashSound: URL? = {
         let url = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder/empty trash.aif")
         return FileManager.default.isReadableFile(atPath: url.path) ? url : nil
@@ -227,25 +251,32 @@ enum ElephantoSoundPlayer {
 
 enum AppLaunchSound {
     static let enabledKey = "launchSoundEnabled"
+    static let defaultEnabled = false
+
+    enum Context { case welcome, regular }
 
     static func agreementIsAccepted(
         defaults: UserDefaults,
         appURL: URL = Bundle.main.bundleURL
     ) -> Bool {
         ElephantoEULAAcceptance.isAccepted(defaults.data(forKey: ElephantoEULAAcceptance.receiptKey))
-
     }
 
-    static func shouldPlay(appURL: URL, defaults: UserDefaults,
-                           runningTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil) -> Bool {
-        let soundsEnabled = defaults.object(forKey: "controlSoundsEnabled") == nil
-            || defaults.bool(forKey: "controlSoundsEnabled")
-        let launchSoundEnabled = defaults.object(forKey: enabledKey) == nil
-            || defaults.bool(forKey: enabledKey)
-        return !runningTests
-            && !ElephantoLaunchLocation.isOnMountedVolume(appURL)
-            && soundsEnabled
-            && launchSoundEnabled
+    static func isPermitted(_ context: Context,
+        appURL: URL = Bundle.main.bundleURL, defaults: UserDefaults,
+        runningTests: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil,
+        backgroundQA: Bool = ProcessInfo.processInfo.environment["ELEPHANTO_BACKGROUND_QA"] == "1"
+            || ProcessInfo.processInfo.environment["ELEPHANTO_UI_TEST_HOME"] != nil) -> Bool {
+        guard !runningTests, !backgroundQA, !ElephantoLaunchLocation.isOnMountedVolume(appURL),
+              defaults.object(forKey: "controlSoundsEnabled") == nil
+                || defaults.bool(forKey: "controlSoundsEnabled") else { return false }
+        switch context {
+        case .welcome:
+            // Fresh profiles get a Welcome cue; respect a stored Off.
+            return defaults.object(forKey: enabledKey) == nil || defaults.bool(forKey: enabledKey)
+        case .regular:
+            return defaults.bool(forKey: enabledKey)
+        }
     }
 }
 

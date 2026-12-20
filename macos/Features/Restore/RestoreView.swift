@@ -187,7 +187,8 @@ extension RemindersContentView {
                     detail: "Create an Elephanto plan to start backing up your files."
                 )
                 if let error = restoreBrowserModel.error {
-                    Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    ElephantoInlineNoticeMessage(message: error, severity: .failure)
+                        .accessibilityIdentifier("restore-discovery-failure")
                 }
             }
         }
@@ -205,7 +206,8 @@ struct RestoreArchivePathLink: View {
         HStack(spacing: 5) {
             Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
             FinderFolderLink(path: url.path, title: "archive", tint: tint, displayText: url.lastPathComponent,
-                accessibilityLabelOverride: "Show archive in Finder: " + url.path, font: .system(size: 11), open: { reveal(url) })
+                accessibilityLabelOverride: "Show archive in Finder: " + url.path, font: .system(size: 11),
+                revealsParentOnChevronHover: true, open: { reveal(url) })
         }
         .accessibilityIdentifier("restore-archive-path-" + url.path)
     }
@@ -213,6 +215,189 @@ struct RestoreArchivePathLink: View {
 
 /// A selected Elephanto keeps a centered illustration, slightly smaller than Build 112.
 /// The first-use Restore screen retains the shared illustration card above.
+private struct RestoreFilesEmptyState: View {
+    let searching: Bool
+    let tint: Color
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: searching ? "doc.text.magnifyingglass" : "doc")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 48, height: 48)
+                .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(0.23)) }
+                .accessibilityHidden(true)
+            Text("No files found")
+                .font(.system(size: 14, weight: .semibold))
+        }
+        .multilineTextAlignment(.center)
+        .background(NativeLayoutMarker("restore-files-empty-content").allowsHitTesting(false))
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(NativeLayoutMarker("restore-files-empty-bounds").allowsHitTesting(false))
+        .allowsHitTesting(false)
+    }
+}
+
+/// Neutral recovery surface that follows the selected Liquid Glass appearance.
+struct ElephantoRecoveryGlass: View {
+    var radius: CGFloat = 14
+    var surface: ElephantoBalancedGlass.Surface = .panel
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let dark = scheme == .dark
+        let solid = reduceTransparency || contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        ZStack {
+            shape.fill(dark ? Color(red: 0.12, green: 0.15, blue: 0.20).opacity(solid ? 1 : 0.76)
+                : Color(red: 0.95, green: 0.97, blue: 1).opacity(solid ? 1 : 0.81))
+            ElephantoBalancedGlass(tint: .accentColor, radius: radius, surface: surface, drawsOutline: false)
+            shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.58 : dark ? 0.16 : 0.14))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct RecoveryBadge: View {
+    let symbol: String
+    var side: CGFloat = 40
+    var warning = true
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: side * 0.45, weight: .semibold))
+            .foregroundStyle(warning ? ElephantoInlineNoticeSeverity.caution.ink(for: scheme)
+                             : ElephantoReadableTint.color(.accentColor, for: scheme))
+            .frame(width: side, height: side)
+            .background((warning ? Color.orange : Color.accentColor).opacity(scheme == .dark ? 0.14 : 0.11),
+                        in: RoundedRectangle(cornerRadius: side * 0.27))
+            .elephantoBalancedGlass(tint: warning ? .orange : .accentColor, radius: side * 0.27, surface: .icon)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A recovery state, not an empty result or a new operation.
+struct ElephantoResultsRecoveryNotice: View {
+    let title: String
+    let detail: String
+    let marker: String
+    var centered = true
+    var symbol = "exclamationmark.circle"
+    var actionTitle: String? = nil
+    var actionSymbol = "arrow.clockwise"
+    var actionEnabled = true
+    var action: (() -> Void)? = nil
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let layout = centered ? AnyLayout(VStackLayout(spacing: 8))
+                              : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        layout {
+            RecoveryBadge(symbol: symbol, side: centered ? 42 : 29)
+            VStack(alignment: centered ? .center : .leading, spacing: 3) {
+                Text(title).font(.system(size: centered ? 15 : 13, weight: .semibold))
+                Text(detail).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
+            }
+            .multilineTextAlignment(centered ? .center : .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+            if let actionTitle, let action {
+                KeyboardButton(actionTitle, systemImage: actionSymbol, action: action)
+                    .elephantoRetryControlGlass()
+                    .elephantoKeyboardFocusable()
+                    .controlSize(.small)
+                    .disabled(!actionEnabled)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, centered ? 18 : 10)
+        .padding(.vertical, centered ? 16 : 8)
+        .frame(maxWidth: centered ? 380 : .infinity)
+        .background(ElephantoRecoveryGlass())
+        .background(NativeLayoutMarker(marker).allowsHitTesting(false))
+        .padding(.horizontal, centered ? 6 : 0)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct RestoreRecoveryBannerLayout: Layout {
+    private let gap: CGFloat = 12
+    private let indent: CGFloat = 42
+
+    private func metrics(_ width: CGFloat, _ views: Subviews) -> (stacked: Bool, copy: CGSize, action: CGSize) {
+        let action = views[1].sizeThatFits(.unspecified)
+        let stacked = width - action.width - gap < 280
+        let copyWidth = stacked ? width : max(0, width - action.width - gap)
+        return (stacked, views[0].sizeThatFits(.init(width: copyWidth, height: nil)), action)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let width = proposal.width ?? 510
+        let (stacked, copy, action) = metrics(width, subviews)
+        return CGSize(width: width,
+            height: stacked ? copy.height + 8 + action.height : max(copy.height, action.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let (stacked, copy, action) = metrics(bounds.width, subviews)
+        let copyWidth = stacked ? bounds.width : max(0, bounds.width - action.width - gap)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: stacked ? bounds.minY : bounds.midY - copy.height / 2),
+                          proposal: .init(width: copyWidth, height: copy.height))
+        let actionX = stacked ? bounds.minX + max(0, min(indent, bounds.width - action.width))
+                              : bounds.maxX - action.width
+        subviews[1].place(at: CGPoint(x: actionX,
+                                    y: stacked ? bounds.minY + copy.height + 8 : bounds.midY - action.height / 2),
+                          proposal: .init(width: action.width, height: action.height))
+    }
+}
+
+struct RestoreContentsRecoveryBanner<Action: View>: View {
+    let title: String
+    let message: String
+    let help: String
+    @ViewBuilder var action: () -> Action
+
+    private var bodyCopy: some View {
+        HStack(alignment: .top, spacing: 9) {
+            RecoveryBadge(symbol: "archivebox", side: 33)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ElephantoSecondaryText())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(help)
+                    .background(NativeLayoutMarker("restore-contents-warning-text-layout").allowsHitTesting(false))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var retry: some View {
+        action().fixedSize()
+            .background(NativeLayoutMarker("restore-contents-warning-retry-layout").allowsHitTesting(false))
+    }
+
+    var body: some View {
+        RestoreRecoveryBannerLayout {
+            bodyCopy
+            retry
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ElephantoRecoveryGlass())
+        .background(NativeLayoutMarker("restore-contents-warning-row-layout").allowsHitTesting(false))
+    }
+}
+
 struct RestoreEmptyNotice: View {
     let title: String
     let detail: String?
@@ -384,14 +569,13 @@ struct RestoreArchiveRetentionSummary {
             return "Archives with unreadable or failed verification evidence stay protected and available to restore. They do not count toward verified retention."
         }
         if unverifiedEncryptedCount > 0 {
-            return "Unverified encrypted archives are kept outside the limit. Unlock an older archive with its original password to verify it."
+            return "Unverified encrypted archives stay outside the limit. Unlock each with its original password or a matching recovery key."
         }
         return "Archives from former locations remain available to restore. They do not count toward this destination’s retention limit."
     }
 }
 
 private struct RestoreArchiveRetentionCard<Action: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     let summary: RestoreArchiveRetentionSummary
     @ViewBuilder let action: () -> Action
     private let iconWidth: CGFloat = 30
@@ -433,13 +617,7 @@ private struct RestoreArchiveRetentionCard<Action: View>: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(colorScheme == .dark ? 0.09 : 0.06),
-                    in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.orange.opacity(colorScheme == .dark ? 0.26 : 0.22))
-                .allowsHitTesting(false)
-        }
+        .elephantoInlineNoticeSurface(.caution, radius: 10)
         .background(NativeLayoutMarker("restore-archive-retention-card"))
     }
 }
@@ -464,6 +642,10 @@ private struct RestoreBrowseContent: View {
     let commonStatus: ([BackupController.DestinationBackupState], Binding<Int>) -> AnyView
     private let pointRowInset: CGFloat = 3
     @State private var fileSearch = ""
+    @State private var fileSearchDraft = ""
+    @State private var fileSearchFocused = false
+    @State private var fileSearchSubmission: ElephantoLocalSearchSubmission?
+    @State private var fileSearchLimitFeedback: UUID?
     @State private var folderHeadingWidth: CGFloat = 0
     @AppStorage("restoreFolderColumnFraction") private var folderColumnFraction = 0.45
     private struct UnlockRequest: Identifiable {
@@ -563,7 +745,8 @@ private struct RestoreBrowseContent: View {
             get: { model.restoredFolder != nil },
             set: { if !$0 { model.restoredFolder = nil } }
         ), detail: "\(model.restoredFileCount) file\(model.restoredFileCount == 1 ? "" : "s") and \(model.restoredDirectoryCount) folder\(model.restoredDirectoryCount == 1 ? "" : "s") copied to \(model.restoredFolder?.path ?? "a new folder"). Existing files were left untouched.",
-            primaryButtonTitle: "Open in Finder", secondaryButtonTitle: "Done", success: true, onPrimary: {
+            primaryButtonTitle: "Open in Finder", secondaryButtonTitle: "Done",
+            success: model.restoredFileCount > 0 || model.restoredDirectoryCount > 0, onPrimary: {
                 playSound()
                 if let folder = model.restoredFolder { NSWorkspace.shared.open(folder) }
             }, onSecondary: { playSound() })
@@ -601,6 +784,9 @@ private struct RestoreBrowseContent: View {
             if !model.destinationStates.isEmpty {
                 restoreDestinationStatus
                     .background(NativeLayoutMarker("restore-destination-status-layout"))
+            }
+            if let error = model.error, !points.isEmpty, !model.showsProtectedArchivePanel {
+                restoreContentsWarning(error)
             }
             if model.isDiscovering && !model.isRefreshingContents {
                 HStack(spacing: 10) {
@@ -652,23 +838,27 @@ private struct RestoreBrowseContent: View {
                         .disabled(!model.canUseContents)
                 }
             }
-            if let error = model.error, !points.isEmpty, !model.showsProtectedArchivePanel {
-                Label(error, systemImage: "exclamationmark.triangle").elephantoIconHoverFeedback()
-                    .foregroundStyle(.orange)
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-                retryContentsButton
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func restoreContentsWarning(_ error: String) -> some View {
+        let revisionWarning = error == RestoreArchiveReadError.revisionChanged.localizedDescription
+        let message = revisionWarning ? "Archive unavailable or changed. Reload and review before restoring." : error
+        return RestoreContentsRecoveryBanner(
+            title: model.currentPoint?.kind == .archive ? "Archive contents unavailable" : "Restore contents unavailable",
+            message: message, help: error
+        ) { retryContentsButton }
     }
 
     private var retryContentsButton: some View {
         KeyboardButton("Retry loading", systemImage: "arrow.clockwise") {
             playSound(); model.retryLoading()
-        }.elephantoKeyboardFocusable().controlSize(.small)
-            .disabled(model.isLoading || model.isDiscovering || model.isRestoring)
-            .keyboardControlLabel("Retry loading restore contents")
+        }
+        .elephantoRetryControlGlass()
+        .elephantoKeyboardFocusable().controlSize(.small)
+        .disabled(model.isLoading || model.isDiscovering || model.isRestoring)
+        .keyboardControlLabel("Retry loading restore contents")
     }
 
     private var browsePanelHeight: CGFloat { compact ? 360 : 440 }
@@ -960,7 +1150,10 @@ private struct RestoreBrowseContent: View {
                 }
                     .font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .elephantoInlineNoticeSurface(.caution)
+                    .padding(.horizontal, 4)
             }
             if let notice = model.previousArchiveLocationNotice {
                 Label { Text(notice).foregroundStyle(ElephantoSecondaryText()) } icon: {
@@ -968,7 +1161,10 @@ private struct RestoreBrowseContent: View {
                 }
                     .font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .elephantoInlineNoticeSurface(.caution)
+                    .padding(.horizontal, 4)
             }
             if let notice = model.retentionNotice {
                 switch notice {
@@ -980,7 +1176,10 @@ private struct RestoreBrowseContent: View {
                             .fixedSize(horizontal: false, vertical: true)
                         retentionArchiveAction
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .elephantoInlineNoticeSurface(.caution)
+                    .padding(.horizontal, 4)
                 case .overLimit(let summary):
                     RestoreArchiveRetentionCard(summary: summary) {
                         retentionArchiveAction
@@ -1065,7 +1264,8 @@ private struct RestoreBrowseContent: View {
             }
         } content: {
             if let warning = model.treeReadWarning {
-                Text(warning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                ElephantoInlineNoticeMessage(message: warning, severity: .caution, font: .caption)
+                    .accessibilityIdentifier("restore-folder-read-notice")
             }
             ElephantoVerticalScrollView {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1106,7 +1306,7 @@ private struct RestoreBrowseContent: View {
             KeyboardButton {
                 playSound()
                 model.toggleFolderAndBrowse(path)
-                fileSearch = ""
+                clearRestoreFileSearch()
             } label: {
                 selectionSymbol(model.isFullySelected(path) ? "checkmark.square.fill" : "square",
                                 selected: model.isFullySelected(path), tint: blue)
@@ -1116,10 +1316,10 @@ private struct RestoreBrowseContent: View {
             .elephantoKeyboardFocusable()
             .keyboardControlLabel("Select \(name) for restore")
             .quickHelp("Select all backed-up files in \(name) for restore.")
-            KeyboardButton {
+            let browse = KeyboardButton {
                 playSound()
                 model.browseFolder(path)
-                fileSearch = ""
+                clearRestoreFileSearch()
             } label: {
                 HStack(spacing: 5) {
                     // Render the folder glyph without querying an external
@@ -1130,32 +1330,23 @@ private struct RestoreBrowseContent: View {
                         .font(.system(size: compact ? 12 : 14))
                         .foregroundStyle(model.folderPath == path ? AnyShapeStyle(ElephantoReadableTint(folderColor)) : AnyShapeStyle(Color.primary))
                         .lineLimit(2)
-                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
             }
             .buttonStyle(.plain)
             .elephantoKeyboardFocusable()
             .keyboardControlLabel("Browse \(name)")
             .quickHelp("Browse files in \(name). Use the checkbox to select it for restore.")
-            KeyboardButton {
+            RestoreFolderFinderLane(
+                spacing: compact ? 3 : 7, archive: model.currentPoint?.kind == .archive,
+                compact: compact, name: name, tint: controlPalette.ink, isOpening: model.isOpeningFolder, browse: browse
+            ) {
                 playSound()
                 model.openFolderInFinder(path)
-            } label: {
-                Image(systemName: "binoculars.fill")
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                    .frame(width: 22, height: 22)
             }
-            .elephantoPlainGlassButton()
-            .elephantoKeyboardFocusable()
-            .foregroundStyle(ElephantoReadableTint(controlPalette.ink))
-            .disabled(model.isOpeningFolder)
-            .keyboardControlLabel(model.currentPoint?.kind == .archive
-                ? "Show selected archive in Finder" : "Open \(name) in Finder")
-            .quickHelp(model.currentPoint?.kind == .archive
-                ? "Reveal the selected archive file in Finder. Browse its contents here without unpacking it."
-                : "Open \(name) in Finder without changing the restore selection.")
         }
+        .overlay(NativeLayoutMarker("restore-folder-row-content").allowsHitTesting(false))
         .padding(.leading, CGFloat(depth) * (compact ? 7 : 14))
         .padding(.vertical, compact ? 5 : 7)
         .padding(.horizontal, compact ? 4 : 8)
@@ -1163,8 +1354,83 @@ private struct RestoreBrowseContent: View {
                     in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private func showFileSearchLimitFeedback() { fileSearchLimitFeedback = UUID() }
+
+    private func publishRestoreFileSearch(_ text: String, explicit: Bool = false) {
+        guard let id = model.currentPoint?.id, model.canUseContents else { return }
+        fileSearch = text
+        fileSearchSubmission = ElephantoLocalSearchSubmission.updated(fileSearchSubmission,
+            text: text, scope: String(describing: id), explicit: explicit)
+        model.searchLiveBackup(text, delay: .zero)
+    }
+
+    private func clearRestoreFileSearch() {
+        fileSearchDraft = ""
+        fileSearch = ""
+        fileSearchSubmission = nil
+        model.searchLiveBackup("", delay: .zero)
+    }
+
+    private var restoreFileSearchFeedback: UUID? {
+        guard fileSearchDraft == fileSearch, let submission = fileSearchSubmission,
+              let id = model.currentPoint?.id, model.canUseContents else { return nil }
+        let applied = model.usesPagedCurrent ? model.completedLiveSearchQuery ?? "" : fileSearch
+        return submission.feedbackToken(draft: fileSearch, applied: applied, scope: String(describing: id),
+                                        settledEmpty: !model.liveSearching && model.files(matching: fileSearch).isEmpty)
+    }
+
     private var isSearchingFiles: Bool {
         !fileSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var restoreFileSearchPending: Bool {
+        guard model.usesPagedCurrent, model.canUseContents else { return false }
+        let draft = fileSearchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let applied = fileSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.liveSearching || (draft != applied && (!draft.isEmpty || !applied.isEmpty))
+    }
+
+    private var restoreFilesAreSettledEmpty: Bool {
+        guard model.currentPoint != nil, model.canUseContents, !model.livePageLoading,
+              fileSearchDraft == fileSearch, !restoreFileSearchPending else { return false }
+        if isSearchingFiles && model.usesPagedCurrent {
+            // A bounded or failed lookup is not proof that no file matches.
+            guard model.liveSearchCompletion == .complete else { return false }
+        } else if !isSearchingFiles && model.liveHasMore {
+            return false
+        }
+        return model.files(matching: fileSearch).isEmpty
+    }
+
+    private var restoreSearchNeedsNotice: Bool {
+        model.usesPagedCurrent && model.canUseContents && isSearchingFiles
+            && fileSearchDraft == fileSearch && !restoreFileSearchPending
+            && model.liveSearchCompletion != .complete
+    }
+
+    private var restoreSearchHasPartialRows: Bool {
+        restoreSearchNeedsNotice && !model.files(matching: fileSearch).isEmpty
+    }
+
+    @ViewBuilder private func restoreSearchRecovery(centered: Bool) -> some View {
+        let interrupted = model.liveSearchCompletion == .interrupted
+        let title = interrupted ? "Search didn’t finish" : "Search reached its limit"
+        let detail = interrupted
+            ? (restoreSearchHasPartialRows ? "Showing files found so far. Retry to check the rest."
+                : "Some files couldn’t be checked. Retry to search this backup again.")
+            : "Try a more specific name or path to narrow your search."
+        ElephantoResultsRecoveryNotice(title: title, detail: detail,
+            marker: "restore-search-recovery-notice", centered: centered, symbol: "doc.text.magnifyingglass",
+            actionTitle: interrupted ? "Retry Search" : "Edit Search",
+            actionSymbol: interrupted ? "arrow.clockwise" : "magnifyingglass") {
+                if interrupted {
+                    guard restoreSearchNeedsNotice else { return }
+                    playSound()
+                    model.searchLiveBackup(fileSearch, delay: .zero)
+                } else {
+                    fileSearchFocused = true
+                }
+            }
     }
 
     private var fileSizeColumnWidth: CGFloat { compact ? 63 : 76 }
@@ -1178,6 +1444,7 @@ private struct RestoreBrowseContent: View {
         return HStack(spacing: 4) {
             Text(count.formatted())
                 .font(.caption.weight(.semibold)).monospacedDigit()
+                .elephantoOdometer(Double(count))
                 .foregroundStyle(ElephantoReadableTint(blue))
                 .padding(.horizontal, 5).frame(minHeight: 18)
                 .background(blue.opacity(0.10), in: Capsule())
@@ -1223,6 +1490,8 @@ private struct RestoreBrowseContent: View {
                 fileCountLabel
                     .fixedSize()
                     .overlay(NativeLayoutMarker("restore-file-count-layout").allowsHitTesting(false))
+                    .opacity(restoreFileSearchPending || restoreSearchNeedsNotice ? 0 : 1)
+                    .accessibilityHidden(restoreFileSearchPending || restoreSearchNeedsNotice)
             }
             HStack(spacing: 6) {
                 HStack(spacing: 7) {
@@ -1230,12 +1499,31 @@ private struct RestoreBrowseContent: View {
                         .foregroundStyle(ElephantoSecondaryText()).frame(width: 14, height: 14)
                         .accessibilityHidden(true)
                         .overlay(NativeLayoutMarker("restore-file-search-icon-layout").allowsHitTesting(false))
-                    TextField("Search this restore point…", text: $fileSearch)
-                        .literalTextInput().textFieldStyle(.plain)
-                        .font(.system(size: 12))
+                    ElephantoNativeSearchInput(text: $fileSearchDraft, isFocused: $fileSearchFocused,
+                        compact: true, dark: colorScheme == .dark, onLimitRejected: showFileSearchLimitFeedback,
+                        placeholder: "Search backed-up files or paths", accessibilityName: "Search backed-up files or paths",
+                        pointSize: 12,
+                        onEscape: {
+                            if !fileSearchDraft.isEmpty || !fileSearch.isEmpty { clearRestoreFileSearch() }
+                            else { fileSearchFocused = false }
+                        }, onSubmit: { publishRestoreFileSearch(fileSearchDraft, explicit: true) })
+                        .literalTextInput().frame(height: 20)
                         .accessibilityIdentifier("restore-file-search")
-                        .onChange(of: fileSearch) { model.searchLiveBackup($0) }
+                        .onChange(of: fileSearchDraft) { _ in model.cancelLiveSearch() }
+                        .onChange(of: model.currentPoint?.id) { _ in clearRestoreFileSearch() }
+                        .onChange(of: model.canUseContents) { if !$0 { fileSearchSubmission = nil } }
+                        .task(id: fileSearchDraft) {
+                            let draft = fileSearchDraft
+                            let point = model.currentPoint?.id
+                            guard draft != fileSearch else { return }
+                            do { try await Task.sleep(for: .milliseconds(ElephantoSearchTyping.milliseconds)) } catch { return }
+                            guard !Task.isCancelled, draft == fileSearchDraft, point == model.currentPoint?.id else { return }
+                            publishRestoreFileSearch(draft)
+                        }
                         .quickHelp("Search every file in this backup or archive, including nested folders.")
+                    ElephantoLocalSearchActions(hasQuery: !fileSearchDraft.isEmpty,
+                        focus: { fileSearchFocused = true },
+                        clear: { clearRestoreFileSearch(); fileSearchFocused = true })
                 }
                 .padding(.horizontal, 9).frame(minHeight: 30)
                 .elephantoBalancedGlass(tint: blue, radius: 7, surface: .control)
@@ -1243,6 +1531,8 @@ private struct RestoreBrowseContent: View {
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(borderColor))
                 .frame(maxWidth: .infinity)
                 .overlay(NativeLayoutMarker("restore-file-search-toolbar-layout").allowsHitTesting(false))
+                .modifier(ElephantoSearchNoResultsFeedback(token: restoreFileSearchFeedback, dwellMilliseconds: 350,
+                    limitToken: model.canUseContents ? fileSearchLimitFeedback : nil, feedbackQuery: fileSearchDraft))
                 if !isSearchingFiles && model.usesPagedCurrent && (model.livePageOffset > 0 || model.liveHasMore) {
                     KeyboardButton { model.previousLivePage() } label: {
                         Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)).frame(width: 24, height: 24)
@@ -1260,9 +1550,8 @@ private struct RestoreBrowseContent: View {
                     .quickHelp("Next page")
                 }
             }
-            if model.usesPagedCurrent {
-                if model.liveSearching { Text("Searching…").font(.caption) }
-                if model.liveSearchLimited { Text("Showing up to 2,000 matches from a bounded search. Narrow your search to find more.").font(.caption).foregroundStyle(.secondary) }
+            if restoreSearchHasPartialRows {
+                restoreSearchRecovery(centered: false)
             }
             HStack(spacing: 0) {
                 sortHeading(.name)
@@ -1295,13 +1584,13 @@ private struct RestoreBrowseContent: View {
                                 HStack(spacing: 5) {
                                     FileSystemIcon(name: file.name, size: compact ? 16 : 19)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(file.name)
+                                        ElephantoSearchTyping.highlighted(file.name, query: fileSearch)
                                             .font(.system(size: compact ? 12 : 14))
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                         if !fileSearch.isEmpty && !file.parent.isEmpty {
-                                            FolderPathBreadcrumbLabel(path: file.parent, title: "Restore file parent", tint: restoreTypeTint)
+                                            FolderPathBreadcrumbLabel(path: file.parent, title: "Restore file parent", tint: restoreTypeTint, searchQuery: fileSearch)
                                                 .font(supportingFont)
                                                 .foregroundStyle(ElephantoSecondaryText())
                                                 .lineLimit(1)
@@ -1317,21 +1606,17 @@ private struct RestoreBrowseContent: View {
                             .elephantoKeyboardFocusable()
                             .quickHelp("Select \(file.name) for restore and show its details.")
                             HStack(spacing: 2) {
-                                KeyboardButton {
+                                RestoreRowSlideButton(
+                                    symbol: "eye", font: .system(size: 13, weight: .medium),
+                                    caption: "Quick Look", revealWidth: 74, marker: "restore-quick-look",
+                                    tint: controlPalette.ink, label: "Preview \(file.name)",
+                                    help: "Open a Quick Look preview of \(file.name) without changing its restore selection."
+                                ) {
                                     playSound()
                                     model.showPreview(file)
-                                } label: {
-                                    Image(systemName: "binoculars.fill")
-                                        .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                                        .frame(width: 22, height: 22)
                                 }
-                                .elephantoClickableShape(cornerRadius: 5)
-                                .elephantoPlainGlassButton()
-                                .elephantoKeyboardFocusable()
-                                .foregroundStyle(ElephantoReadableTint(controlPalette.ink))
                                 .disabled(model.isPreparingPreview)
-                                .keyboardControlLabel("Preview \(file.name)")
-                                .quickHelp("Open a Quick Look preview of \(file.name) without changing its restore selection.")
+                                .zIndex(1)
                                 Text(file.sizeLabel)
                                     .font(supportingFont).foregroundStyle(ElephantoSecondaryText())
                                     .lineLimit(1)
@@ -1346,7 +1631,27 @@ private struct RestoreBrowseContent: View {
                 }
             }
             .accessibilityIdentifier("restore-files-scroll")
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(restoreFileSearchPending ? 0 : 1)
+            .disabled(restoreFileSearchPending)
+            .allowsHitTesting(!restoreFileSearchPending)
+            .accessibilityHidden(restoreFileSearchPending)
+            .overlay {
+                if restoreFileSearchPending {
+                    ElephantoSearchProgress(tint: ElephantoReadableTint.color(blue, for: colorScheme),
+                        titleColor: .primary, title: "Searching backed-up files…",
+                        marker: "restore-search-pending", compact: true)
+                        .allowsHitTesting(false)
+                        .transition(.identity)
+                } else if restoreSearchNeedsNotice && !restoreSearchHasPartialRows {
+                    restoreSearchRecovery(centered: true)
+                        .transition(.identity)
+                } else if restoreFilesAreSettledEmpty {
+                    RestoreFilesEmptyState(searching: isSearchingFiles,
+                        tint: ElephantoReadableTint.color(blue, for: colorScheme))
+                        .transition(.identity)
+                }
+            }
         }
     }
 
@@ -1838,6 +2143,11 @@ private struct RestoreBrowseContent: View {
                     retryContentsButton
                 }
                 .padding(20)
+                .frame(maxWidth: .infinity)
+                .background {
+                    Color.clear.elephantoInlineNoticeSurface(.caution, radius: 8).padding(8)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -1945,6 +2255,128 @@ struct RestorePointGroupHeader: View {
     }
 }
 
+/// A folder name and its Finder action share the width remaining after selection/disclosure.
+private struct RestoreFolderFinderLane<Browse: View>: View {
+    let spacing: CGFloat
+    let archive: Bool
+    let compact: Bool
+    let name: String
+    let tint: Color
+    let isOpening: Bool
+    let browse: Browse
+    let action: () -> Void
+    @State private var laneWidth: CGFloat = 0
+
+    var body: some View {
+        let roomy = laneWidth >= 218
+        RestoreFolderBrowseLayout(spacing: spacing) {
+            browse
+            RestoreRowSlideButton(
+                symbol: "binoculars.fill", font: .system(size: compact ? 11 : 12, weight: .semibold),
+                caption: roomy ? (archive ? "Show in Finder" : "Open in Finder") : "Finder",
+                revealWidth: roomy ? 96 : (laneWidth >= 70 ? 48 : 0),
+                marker: "restore-finder", tint: tint,
+                label: archive ? "Show selected archive in Finder" : "Open \(name) in Finder",
+                help: archive
+                    ? "Reveal the selected archive file in Finder. Browse its contents here without unpacking it."
+                    : "Open \(name) in Finder without changing the restore selection.",
+                action: action
+            )
+            .disabled(isOpening)
+        }
+        .frame(minWidth: 22, maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { laneWidth = $0 }
+    }
+}
+
+/// The animated action borrows from the name, not the row height, checkbox, or adjoining column.
+private struct RestoreFolderBrowseLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let offeredWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let width = max(22, offeredWidth ?? (subviews[0].sizeThatFits(.unspecified).width + spacing + 22))
+        let text = subviews[0].sizeThatFits(.init(width: max(0, width - spacing - 22), height: proposal.height))
+        return CGSize(width: width, height: max(22, text.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let action = subviews[1].sizeThatFits(.unspecified)
+        let availableNameWidth = max(0, bounds.width - spacing - action.width)
+        let nameWidth = min(availableNameWidth, subviews[0].sizeThatFits(.unspecified).width)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                          proposal: .init(width: nameWidth, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                          proposal: .init(width: action.width, height: action.height))
+    }
+}
+
+/// The file eye previews; the folder binoculars open Finder. Only the slide is shared.
+private struct RestoreRowSlideButton: View {
+    let symbol: String
+    let font: Font
+    let caption: String
+    let revealWidth: CGFloat
+    let marker: String
+    let tint: Color
+    let label: String
+    let help: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var theme
+    @State private var expanded = false
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        RestoreRowSlide(animatableData: enabled && expanded ? revealWidth : 0) { reveal in
+            let accent = StorageWorkspacePalette.explorerAccent(theme, scheme)
+            let emphasis = revealWidth > 0 ? min(reveal / 16, 1) : (enabled && expanded ? 1.0 : 0.0)
+            return KeyboardButton(action: action) {
+                HStack(spacing: 0) {
+                    Image(systemName: symbol)
+                        .font(font)
+                        .frame(width: 22, height: 22)
+                    ExplorerSlideCaption(text: caption, width: min(reveal, revealWidth), height: 22,
+                                         marker: marker + "-label")
+                }
+                .foregroundStyle(emphasis > 0 ? AnyShapeStyle(accent) : AnyShapeStyle(ElephantoReadableTint(tint)))
+                .background(accent.opacity(0.12 * emphasis), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(accent.opacity(0.55 * emphasis), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .background(StorageIntroHoverRegion(identifier: marker + "-hover", enabled: enabled) {
+                    expanded = $0 != nil
+                })
+                .contentShape(Capsule())
+                .accessibilityHidden(true)
+            }
+            .customHoverHighlight()
+            .buttonStyle(.plain)
+            .elephantoClickableShape(cornerRadius: 5)
+            .elephantoKeyboardFocusable()
+            .keyboardControlLabel(label)
+            .quickHelp(expanded && revealWidth > 0 ? "" : help)
+            .environment(\.elephantoMotionOverride, false) // The slide replaces the button's symbol bounce.
+        }
+        .animation(enabled ? motion.feedback : nil, value: expanded)
+        .onChange(of: enabled) { if !$0 { expanded = false } }
+        .onDisappear { expanded = false }
+    }
+}
+
+private struct RestoreRowSlide<Content: View>: View, Animatable {
+    var animatableData: CGFloat
+    let content: (CGFloat) -> Content
+
+    var body: some View {
+        content(max(0, animatableData)).transaction { $0.animation = nil }
+    }
+}
+
 private struct RestorePointHeaderActions: View {
     let count: Int
     let tint: Color
@@ -1958,6 +2390,7 @@ private struct RestorePointHeaderActions: View {
             HStack(spacing: 5) {
                 Text(count.formatted())
                     .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    .elephantoOdometer(Double(count))
                     .padding(.horizontal, 6).frame(minWidth: 22, minHeight: 20)
                     .foregroundStyle(ElephantoReadableTint(tint))
                     .background((fill ?? tint).opacity(0.10), in: Capsule())
@@ -2000,7 +2433,6 @@ struct RestorePointCountBadge: View {
     var symbol = "checkmark.circle"
     let tint: Color
     @Environment(\.colorScheme) private var scheme
-    private var motion = ElephantoMotion()
 
     init(count: Int, suffix: String = "available", symbol: String = "checkmark.circle", tint: Color) {
         self.count = count; self.suffix = suffix; self.symbol = symbol; self.tint = tint
@@ -2010,7 +2442,8 @@ struct RestorePointCountBadge: View {
         HStack(spacing: 5) {
             Image(systemName: symbol).font(.system(size: 11, weight: .medium))
                 .frame(width: 12, height: 12).accessibilityHidden(true)
-            countLabel.font(.system(size: 11, weight: .semibold)).monospacedDigit()
+            Text(count.formatted()).elephantoOdometer(Double(count))
+                .font(.system(size: 11, weight: .semibold))
             Text(suffix).font(.system(size: 11, weight: .medium))
         }
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -2021,12 +2454,6 @@ struct RestorePointCountBadge: View {
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.22), lineWidth: 1).allowsHitTesting(false))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(count.formatted()) \(suffix)")
-    }
-
-    @ViewBuilder private var countLabel: some View {
-        if #available(macOS 14, *), motion.enabled {
-            Text(count.formatted()).contentTransition(.numericText(value: Double(count)))
-        } else { Text(count.formatted()) }
     }
 }
 
@@ -2125,6 +2552,62 @@ struct RestoreEntry: Identifiable, Sendable {
     }
 }
 
+private enum RestoreArchiveReadError: LocalizedError {
+    case revisionChanged
+
+    var errorDescription: String? {
+        "The archive is unavailable or has changed since it was opened. Reload it and review its contents before restoring."
+    }
+}
+
+/// One accepted listing keeps the source inode alive until the browsing state
+/// changes. Extraction opens its own matching reader so Quick Look and Restore
+/// can never contend for a shared seek offset.
+final class RestoreArchiveRevision: Sendable {
+    private let url: URL
+    fileprivate let listingInput: FileHandle
+    private let stamp: ArchiveIntegrity.Stamp
+
+    init(at url: URL) throws {
+        self.url = url
+        listingInput = try ArchiveCrypto.openRegularFile(url)
+        guard let stamp = Self.descriptorStamp(listingInput), Self.pathStamp(url) == stamp else {
+            throw RestoreArchiveReadError.revisionChanged
+        }
+        self.stamp = stamp
+    }
+
+    func matches(_ other: RestoreArchiveRevision) -> Bool {
+        url == other.url && stamp == other.stamp
+    }
+
+    func openReader(at url: URL) throws -> FileHandle {
+        guard url == self.url, let input = try? ArchiveCrypto.openRegularFile(url) else {
+            throw RestoreArchiveReadError.revisionChanged
+        }
+        try validate(input)
+        return input
+    }
+
+    func validate(_ input: FileHandle) throws {
+        guard Self.descriptorStamp(input) == stamp, Self.pathStamp(url) == stamp else {
+            throw RestoreArchiveReadError.revisionChanged
+        }
+    }
+
+    private static func descriptorStamp(_ input: FileHandle) -> ArchiveIntegrity.Stamp? {
+        var info = stat()
+        guard fstat(input.fileDescriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return ArchiveIntegrity.Stamp(info)
+    }
+
+    private static func pathStamp(_ url: URL) -> ArchiveIntegrity.Stamp? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return ArchiveIntegrity.Stamp(info)
+    }
+}
+
 struct RestoreDiscovery {
     let points: [RestorePoint]
     let targets: [String]
@@ -2173,12 +2656,18 @@ final class RestoreBrowserModel: ObservableObject {
     @Published var restoredFileCount = 0
     @Published var restoredDirectoryCount = 0
     @Published var restoredEntirePlan = false
-    enum RestoreFailureAction { case retryRestore, chooseFolder }
+    enum RestoreFailureAction { case retryRestore, chooseFolder, reloadArchive }
     struct RestoreFailure: Identifiable {
         let id = UUID()
         let message: String
         let action: RestoreFailureAction
-        var actionTitle: String { action == .chooseFolder ? "Choose Folder Again" : "Retry restore" }
+        var actionTitle: String {
+            switch action {
+            case .retryRestore: "Retry restore"
+            case .chooseFolder: "Choose Folder Again"
+            case .reloadArchive: "Reload Archive"
+            }
+        }
     }
     @Published private(set) var restoreFailure: RestoreFailure?
     var restoreFailureMessage: String? { restoreFailure?.message }
@@ -2221,6 +2710,7 @@ final class RestoreBrowserModel: ObservableObject {
     private var legacyVerificationID = UUID()
     private var entryTask: Task<Void, Never>?
     private var cachedArchiveListings: [CachedArchiveListing] = []
+    private var displayedArchiveRevision: RestoreArchiveRevision?
     private var currentSizeReads: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var attemptedCurrentSizes: Set<String> = []
     private var statusTask: Task<Void, Never>?
@@ -2332,7 +2822,9 @@ final class RestoreBrowserModel: ObservableObject {
     @Published private(set) var liveHasMore = false
     @Published private(set) var livePageOffset = 0
     @Published private(set) var liveSearching = false
-    @Published private(set) var liveSearchLimited = false
+    enum LiveSearchCompletion: Equatable, Sendable { case complete, bounded, interrupted }
+    @Published private(set) var liveSearchCompletion: LiveSearchCompletion = .complete
+    @Published private(set) var completedLiveSearchQuery: String?
     @Published private(set) var liveExcludedPaths: Set<String> = [] {
         didSet { folderSelectionDirty = true; measureSelectedFolders() }
     }
@@ -2561,7 +3053,7 @@ final class RestoreBrowserModel: ObservableObject {
     }
 
     func files(matching query: String) -> [RestoreEntry] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = ElephantoSearchInputPolicy.bounded(query).trimmingCharacters(in: .whitespacesAndNewlines)
         let cached = trimmed.isEmpty ? fileBrowseCache : fileSearchCache
         if let cache = cached, cache.folder == folderPath, cache.query == trimmed { return cache.entries }
         let files: [RestoreEntry]
@@ -3138,6 +3630,7 @@ final class RestoreBrowserModel: ObservableObject {
         pageBoundaries = [:]; pageFilePaths = nil
 
         readableEncryptedPointID = nil
+        displayedArchiveRevision = nil
         isArchiveLocked = false
         entries = []
         selectedPointID = nil
@@ -3379,8 +3872,9 @@ final class RestoreBrowserModel: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self, self.legacyVerificationID == request else { return }
                 self.isVerifyingLegacyArchives = false
+                let kept = failureCount == 1 ? "1 older archive was kept" : "\(failureCount) older archives were kept"
                 self.legacyVerificationFailure = failureCount == 0 ? nil
-                    : "\(failureCount) older archive(s) could not be verified and were kept. Unlock archives with their original password, or check the backup drive."
+                    : "\(kept) because verification failed. Check the backup drive or unlock each archive with its original password or a matching recovery key."
                 if shouldRefreshRetention { self.refreshBackupContents(showProgress: false) }
             }
         }
@@ -3419,6 +3913,7 @@ final class RestoreBrowserModel: ObservableObject {
         var sizeLabel: String?
         var encryptedListing: EncryptedArchiveListing?
         var reusedUntil: TimeInterval?
+        var archiveRevision: RestoreArchiveRevision?
     }
 
     // These limits apply to the whole in-memory cache, including older selections.
@@ -3427,13 +3922,14 @@ final class RestoreBrowserModel: ObservableObject {
     private nonisolated static let archiveCacheMaxPathBytes = 2 * 1024 * 1024
     private nonisolated static let archiveCacheLifetime: TimeInterval = 15 * 60
 
-    nonisolated private static func encryptedArchiveContents(_ point: RestorePoint, cached: CachedArchiveListing?,
+    nonisolated private static func encryptedArchiveContents(_ point: RestorePoint, revision: RestoreArchiveRevision, cached: CachedArchiveListing?,
         list: (RestorePoint, FileHandle) throws -> [RestoreEntry]) throws -> LoadedPoint {
-        try ArchiveCrypto.withSessionArchive(point.url, namespace: point.archiveKeyNamespace) { identity, decrypt in
+        let loaded = try ArchiveCrypto.withSessionArchive(point.url, namespace: point.archiveKeyNamespace,
+            input: revision.listingInput) { identity, decrypt in
             if identity.canCacheListing, let cached, cached.listing.identity == identity {
                 let listing = cached.listing
                 return LoadedPoint(entries: listing.entries, index: listing.index,
-                    encryptedListing: listing, reusedUntil: cached.expiresAt)
+                    encryptedListing: listing, reusedUntil: cached.expiresAt, archiveRevision: revision)
             }
 
             let input = try decrypt()
@@ -3446,8 +3942,11 @@ final class RestoreBrowserModel: ObservableObject {
                 if pathBytes <= Self.archiveCacheMaxPathBytes { cost = pathBytes }
             }
             return LoadedPoint(entries: entries, index: index,
-                encryptedListing: EncryptedArchiveListing(identity: identity, entries: entries, index: index, pathBytes: cost))
+                encryptedListing: EncryptedArchiveListing(identity: identity, entries: entries, index: index, pathBytes: cost),
+                archiveRevision: revision)
         }
+        try revision.validate(revision.listingInput)
+        return loaded
     }
 
     private func pruneArchiveListings() {
@@ -3552,12 +4051,21 @@ final class RestoreBrowserModel: ObservableObject {
         pruneArchiveListings()
         let sort = fileSort, reader = entryReader, archiveReader = listDecryptedArchive
         let paged = usesDefaultEntryReader && point.kind == .current
-        let encrypted = usesDefaultEntryReader && point.isEncrypted
+        let realArchive = usesDefaultEntryReader && point.kind == .archive
+        let encrypted = realArchive && point.isEncrypted
         let cachedArchive = encrypted ? cachedArchiveListings.first { $0.matches(point) } : nil
         entryTask = Task.detached(priority: .userInitiated) {
             let result = Result<LoadedPoint, Error> {
                 try Task.checkCancellation()
-                if encrypted { return try Self.encryptedArchiveContents(point, cached: cachedArchive, list: archiveReader) }
+                if realArchive {
+                    let revision = try RestoreArchiveRevision(at: point.url)
+                    if encrypted {
+                        return try Self.encryptedArchiveContents(point, revision: revision, cached: cachedArchive, list: archiveReader)
+                    }
+                    let loaded = try Self.readArchiveEntries(from: point, input: revision.listingInput)
+                    try revision.validate(revision.listingInput)
+                    return LoadedPoint(entries: loaded, index: Self.indexContents(loaded), archiveRevision: revision)
+                }
                 let live = paged ? try Self.readPagedContents(point, state: savedState, autoBrowse: autoBrowse, sort: sort) : nil
                 let loaded = try live?.entries ?? reader(point)
                 let sizeLabel = point.kind == .current ? (live?.sizeLabel ?? (paged ? nil : Self.completeSizeLabel(for: loaded))) : nil
@@ -3580,9 +4088,13 @@ final class RestoreBrowserModel: ObservableObject {
                     if let listing = loaded.encryptedListing {
                         self.rememberArchiveListing(listing, for: point, reusedUntil: loaded.reusedUntil)
                     }
+                    let inheritsSelection = !realArchive || (loaded.archiveRevision.map {
+                        self.displayedArchiveRevision?.matches($0) == true
+                    } ?? false)
                     let index = loaded.index, live = loaded.live
                     if let discovery { self.applyDiscovery(discovery, destination: destination) }
                     self.clearDisplayedContents(); self.selectedPointID = id
+                    self.displayedArchiveRevision = loaded.archiveRevision
                     self.readableEncryptedPointID = point.isEncrypted ? id : nil
                     self.entries = loaded.entries; self.contentsIndex = index
                     if point.kind == .current { self.currentPointSizeLabels[id] = loaded.sizeLabel }
@@ -3601,8 +4113,10 @@ final class RestoreBrowserModel: ObservableObject {
                             self.previewPath = state.preview; self.expandedPaths = state.expanded
                         } else {
                             let files = Set(index.files.map(\.path)), directories = index.directories.union([""])
-                            self.selectedPaths = state.files.intersection(files)
-                            self.selectedDirectoryPaths = state.directories.intersection(directories)
+                            if inheritsSelection {
+                                self.selectedPaths = state.files.intersection(files)
+                                self.selectedDirectoryPaths = state.directories.intersection(directories)
+                            }
                             self.folderPath = directories.contains(state.folder) ? state.folder : ""
                             self.previewPath = state.preview.flatMap { files.contains($0) ? $0 : nil }
                             self.expandedPaths = state.expanded.intersection(directories).union([""])
@@ -3617,6 +4131,7 @@ final class RestoreBrowserModel: ObservableObject {
                     self.restoreExpandedTreeChildren()
                     if point.isEncrypted { self.verifyUnlockedLegacyArchives() }
                 case .failure(let failure):
+                    self.displayedArchiveRevision = nil
                     if encrypted { self.cachedArchiveListings.removeAll { $0.matches(point) } }
                     let needsUnlock = (failure as? ArchiveSecurityError)?.needsUnlock ?? false
                     // Discovery reads public archive metadata independently of
@@ -3898,30 +4413,43 @@ final class RestoreBrowserModel: ObservableObject {
 
     func cancelLiveSearch() {
         liveSearchTask?.cancel(); liveSearchTask = nil; liveSearchID = UUID(); liveSearching = false
+        liveSearchCompletion = .complete
+        completedLiveSearchQuery = nil
     }
-    func searchLiveBackup(_ query: String) {
+    func searchLiveBackup(_ query: String, delay: Duration = .milliseconds(ElephantoSearchTyping.milliseconds)) {
         guard usesPagedCurrent, let point = currentPoint else { return }
-        liveSearchTask?.cancel(); liveSearchID = UUID(); liveSearchEntries = []; liveSearchLimited = false
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines), generation = liveSearchID
+        liveSearchTask?.cancel(); liveSearchID = UUID(); liveSearchEntries = []
+        liveSearchCompletion = .complete
+        fileSearchCache = nil
+        completedLiveSearchQuery = nil
+        let text = ElephantoSearchInputPolicy.bounded(query).trimmingCharacters(in: .whitespacesAndNewlines), generation = liveSearchID
         guard !text.isEmpty else { liveSearching = false; return }
         liveSearching = true
         liveSearchTask = Task.detached(priority: .utility) {
+            let result: LiveSearchResult
             do {
-                try await Task.sleep(nanoseconds: 200_000_000)
-                let result = try Self.searchCurrentBackup(point, query: text)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard self.liveSearchID == generation, self.currentPoint?.id == point.id else { return }
-                    self.liveSearching = false; self.liveSearchEntries = result.entries; self.liveSearchLimited = result.hasMore
-                    // Search remains bounded and adds only its visible result page to the lookup index.
-                    self.entries = Array(Dictionary((self.entries.filter { $0.isDirectory || $0.parent == self.folderPath || self.selectedPaths.contains($0.path) } + result.entries).map { ($0.path, $0) }, uniquingKeysWith: { _, last in last }).values)
-                }
+                try await Task.sleep(for: delay)
+                result = try Self.searchCurrentBackup(point, query: text)
             } catch {
                 guard !Task.isCancelled else { return }
-                await MainActor.run { if self.liveSearchID == generation { self.liveSearching = false; self.liveSearchLimited = true } }
+                result = .init(entries: [], completion: .interrupted)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.liveSearchID == generation, self.currentPoint?.id == point.id else { return }
+                self.liveSearchEntries = result.entries
+                self.fileSearchCache = nil
+                self.liveSearchCompletion = result.completion
+                self.completedLiveSearchQuery = result.completion == .complete ? text : nil
+                if !result.entries.isEmpty {
+                    // Only matches checked within this restore point enter the browse index.
+                    self.entries = Array(Dictionary((self.entries.filter { $0.isDirectory || $0.parent == self.folderPath || self.selectedPaths.contains($0.path) } + result.entries).map { ($0.path, $0) }, uniquingKeysWith: { _, last in last }).values)
+                }
+                self.liveSearching = false
             }
         }
     }
+
     struct CurrentPage: Sendable {
         let entries: [RestoreEntry]
         let nextOffset: Int
@@ -3981,7 +4509,14 @@ final class RestoreBrowserModel: ObservableObject {
         }
         return CurrentPage(entries: result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }, nextOffset: visited, hasMore: false)
     }
-    nonisolated static func searchCurrentBackup(_ point: RestorePoint, query: String) throws -> CurrentPage {
+    struct LiveSearchResult: Sendable {
+        let entries: [RestoreEntry]
+        let completion: LiveSearchCompletion
+    }
+
+    nonisolated static func searchCurrentBackup(_ point: RestorePoint, query: String) throws -> LiveSearchResult {
+        let query = ElephantoSearchInputPolicy.bounded(query).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return LiveSearchResult(entries: [], completion: .complete) }
         _ = try readCurrentPage(from: point, folder: "", limit: 1)
         var failure: Error?, result: [RestoreEntry] = [], visited = 0
         let deadline = ProcessInfo.processInfo.systemUptime + 5, root = point.url.resolvingSymlinksInPath().path
@@ -3990,8 +4525,11 @@ final class RestoreBrowserModel: ObservableObject {
             errorHandler: { _, error in failure = error; return false }) else { throw CocoaError(.fileReadUnknown) }
         for case let url as URL in iterator {
             try Task.checkCancellation(); visited += 1
-            if result.count >= 2_000 || visited >= 200_000 || ProcessInfo.processInfo.systemUptime >= deadline { return CurrentPage(entries: result, nextOffset: visited, hasMore: true) }
-            let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            if result.count >= 2_000 || visited >= 200_000 || ProcessInfo.processInfo.systemUptime >= deadline { return LiveSearchResult(entries: result, completion: .bounded) }
+            guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]) else {
+                // Report an interrupted search, but keep only hits already validated above.
+                return LiveSearchResult(entries: result, completion: .interrupted)
+            }
             if info.isSymbolicLink == true { continue }
             guard info.isRegularFile == true else { continue }
             let canonical = url.resolvingSymlinksInPath().path
@@ -3999,8 +4537,7 @@ final class RestoreBrowserModel: ObservableObject {
             let path = String(canonical.dropFirst(root.count + 1))
             if path.localizedStandardContains(query) { result.append(RestoreEntry(path: path, rawArchivePath: nil, isDirectory: false, byteCount: info.fileSize.map(Int64.init))) }
         }
-        if let failure { throw failure }
-        return CurrentPage(entries: result, nextOffset: visited, hasMore: false)
+        return LiveSearchResult(entries: result, completion: failure == nil ? .complete : .interrupted)
     }
 
     func toggleFolderAndBrowse(_ path: String) {
@@ -4135,7 +4672,14 @@ final class RestoreBrowserModel: ObservableObject {
 
     func showPreview(_ entry: RestoreEntry) {
         guard canUseContents, !isPreparingPreview, !entry.isDirectory, let point = currentPoint,
-              entries.contains(where: { $0.path == entry.path && !$0.isDirectory }) else { return }
+              let entry = entries.first(where: { $0.path == entry.path && !$0.isDirectory }) else { return }
+        let revision = displayedArchiveRevision
+        guard point.kind != .archive || revision != nil else {
+            let failure = RestoreArchiveReadError.revisionChanged
+            invalidateArchiveContents(failure)
+            previewFailureMessage = failure.localizedDescription
+            return
+        }
         dismissPreview()
         previewPath = entry.path
         folderPath = entry.parent
@@ -4144,7 +4688,7 @@ final class RestoreBrowserModel: ObservableObject {
         previewFailureMessage = nil
         let currentPreviewLoadID = previewLoadID
         Task.detached(priority: .userInitiated) {
-            let result = Result { try Self.previewFile(entry, from: point) }
+            let result = Result { try Self.previewFile(entry, from: point, expectedArchive: revision) }
             await MainActor.run {
                 guard self.previewLoadID == currentPreviewLoadID,
                       self.selectedPointID == point.id else {
@@ -4160,6 +4704,9 @@ final class RestoreBrowserModel: ObservableObject {
                     self.previewTemporaryDirectory = prepared.temporaryDirectory
                     self.quickLookURL = prepared.url
                 case .failure(let failure):
+                    if let changed = failure as? RestoreArchiveReadError {
+                        self.invalidateArchiveContents(changed)
+                    }
                     self.previewFailureMessage = failure.localizedDescription
                 }
             }
@@ -4176,7 +4723,8 @@ final class RestoreBrowserModel: ObservableObject {
         }
     }
 
-    nonisolated static func previewFile(_ entry: RestoreEntry, from point: RestorePoint)
+    nonisolated static func previewFile(_ entry: RestoreEntry, from point: RestorePoint,
+                                        expectedArchive: RestoreArchiveRevision? = nil)
         throws -> (url: URL, temporaryDirectory: URL?) {
         guard !entry.isDirectory, safeRelativePath(entry.path) else {
             throw NSError(domain: "ElephantoRestore", code: 19,
@@ -4197,7 +4745,7 @@ final class RestoreBrowserModel: ObservableObject {
             let temporary = FileManager.default.temporaryDirectory
                 .appendingPathComponent("Elephanto Preview " + UUID().uuidString, isDirectory: true)
             do {
-                let folder = try copy(files: [entry], from: point, into: temporary)
+                let folder = try copy(files: [entry], from: point, into: temporary, expectedArchive: expectedArchive)
                 return (folder.appendingPathComponent(entry.path), temporary)
             } catch {
                 try? FileManager.default.removeItem(at: temporary)
@@ -4212,9 +4760,22 @@ final class RestoreBrowserModel: ObservableObject {
                 .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
-    /// Only the known changed/unsafe parent errors request a new folder.
-    /// Other archive/read/permission failures keep the real restore retry.
+    private func invalidateArchiveContents(_ failure: RestoreArchiveReadError) {
+        displayedArchiveRevision = nil
+        selectedPaths = []
+        selectedDirectoryPaths = []
+        error = failure.localizedDescription
+    }
+
+    /// A changed archive always requires a fresh listing and an explicit new
+    /// selection. Changed/unsafe parents keep the existing folder recovery.
     func recordRestoreFailure(_ failure: Error) {
+        if let changed = failure as? RestoreArchiveReadError {
+            invalidateArchiveContents(changed)
+            restoreFailure = RestoreFailure(message: "No current files were replaced. \(changed.localizedDescription)",
+                action: .reloadArchive)
+            return
+        }
         let error = failure as NSError
         let needsNewFolder = error.domain == "ElephantoRestore" && [25, 27].contains(error.code)
         restoreFailure = RestoreFailure(message: "No current files were replaced. \(failure.localizedDescription)",
@@ -4234,6 +4795,8 @@ final class RestoreBrowserModel: ObservableObject {
             if let chooseFolder { chooseFolder() } else { chooseRestoreParent() }
         case .retryRestore:
             if let retryRestore { retryRestore() } else { restoreSelected() }
+        case .reloadArchive:
+            retryLoading()
         }
     }
 
@@ -4255,6 +4818,11 @@ final class RestoreBrowserModel: ObservableObject {
         guard canUseContents, let point = currentPoint else { return }
         let files = selectedFiles
         guard hasSelection else { return }
+        let revision = displayedArchiveRevision
+        guard point.kind != .archive || revision != nil else {
+            recordRestoreFailure(RestoreArchiveReadError.revisionChanged)
+            return
+        }
         let selectedCount = files.count
         let streamingFolders = usesPagedCurrent ? Array(selectedDirectoryPaths) : []
         let excluded = usesPagedCurrent ? liveExcludedPaths : []
@@ -4277,7 +4845,7 @@ final class RestoreBrowserModel: ObservableObject {
             let result = Result { () -> (URL, Int, Int) in
                 var actualCount = selectedCount, actualDirectoryCount = directories.count
                 let folder = try Self.copy(files: files, directories: directories, from: point, into: parent,
-                    expectedParentIdentity: parentIdentity, streamingFolders: streamingFolders,
+                    expectedParentIdentity: parentIdentity, expectedArchive: revision, streamingFolders: streamingFolders,
                     excludedPaths: excluded, copiedFileCount: { actualCount = $0 },
                     copiedDirectoryCount: { actualDirectoryCount = $0 })
                 return (folder, actualCount, actualDirectoryCount)
@@ -4342,17 +4910,20 @@ final class RestoreBrowserModel: ObservableObject {
             if let enumerationFailure { throw enumerationFailure }
             return result
         case .archive:
-            let readable = try ArchiveCrypto.readableArchive(point.url, namespace: point.archiveKeyNamespace)
+            let revision = try RestoreArchiveRevision(at: point.url)
+            let readable = try ArchiveCrypto.readableArchive(point.url, namespace: point.archiveKeyNamespace,
+                input: revision.listingInput)
             defer { try? readable?.close() }
-            return try Self.readArchiveEntries(from: point, input: readable)
+            let entries = try Self.readArchiveEntries(from: point, input: readable ?? revision.listingInput)
+            try revision.validate(revision.listingInput)
+            return entries
         }
     }
 
-    nonisolated static func readArchiveEntries(from point: RestorePoint, input: FileHandle?) throws -> [RestoreEntry] {
-        let archivePath = input == nil ? point.url.path : "-"
-        let names = try tarOutput(["-tzf", archivePath], archiveInput: input)
+    nonisolated static func readArchiveEntries(from point: RestorePoint, input: FileHandle) throws -> [RestoreEntry] {
+        let names = try tarOutput(["-tzf", "-"], archiveInput: input)
             .split(whereSeparator: \.isNewline).map(String.init)
-        let details = try tarOutput(["-tvzf", archivePath], archiveInput: input)
+        let details = try tarOutput(["-tvzf", "-"], archiveInput: input)
             .split(whereSeparator: \.isNewline).map(String.init)
         guard names.count == details.count else {
             throw NSError(domain: "ElephantoRestore", code: 11,
@@ -4413,8 +4984,10 @@ final class RestoreBrowserModel: ObservableObject {
             let relative = components.joined(separator: "/")
             for index in 1..<components.count {
                 let parent = components.prefix(index).joined(separator: "/")
-                if let existing = result[parent], !existing.isDirectory {
-                    throw CocoaError(.fileReadCorruptFile)
+                if let existing = result[parent] {
+                    guard existing.isDirectory else { throw CocoaError(.fileReadCorruptFile) }
+                    // An explicit parent may already have its archived mode.
+                    continue
                 }
                 try reservePath(parent)
                 result[parent] = RestoreEntry(path: parent, rawArchivePath: nil,
@@ -4611,6 +5184,7 @@ final class RestoreBrowserModel: ObservableObject {
 
     nonisolated static func copy(files: [RestoreEntry], directories: [RestoreEntry] = [], from point: RestorePoint,
                                  into parent: URL, expectedParentIdentity: BackupFolderIdentity? = nil,
+                                 expectedArchive: RestoreArchiveRevision? = nil,
                                  streamingFolders: [String] = [], excludedPaths: Set<String> = [],
                                  copiedFileCount: ((Int) -> Void)? = nil,
                                  copiedDirectoryCount: ((Int) -> Void)? = nil,
@@ -4637,9 +5211,24 @@ final class RestoreBrowserModel: ObservableObject {
         if !streamingFolders.isEmpty {
             guard point.kind == .current else { throw CocoaError(.fileWriteInvalidFileName) }
         }
-        let readable = point.kind == .archive
-            ? try ArchiveCrypto.readableArchive(point.url, namespace: point.archiveKeyNamespace) : nil
-        defer { try? readable?.close() }
+        let archiveRevision = point.kind == .archive
+            ? try expectedArchive ?? RestoreArchiveRevision(at: point.url) : nil
+        let input = try archiveRevision?.openReader(at: point.url)
+        defer { try? input?.close() }
+        func validateArchiveSource() throws {
+            if let archiveRevision, let input { try archiveRevision.validate(input) }
+        }
+        let decrypted: FileHandle?
+        do {
+            decrypted = try input.flatMap { try ArchiveCrypto.readableArchive(point.url,
+                namespace: point.archiveKeyNamespace, input: $0) }
+        } catch {
+            try validateArchiveSource()
+            throw error
+        }
+        defer { try? decrypted?.close() }
+        let readable = decrypted ?? input
+        try validateArchiveSource()
         if expectedParentIdentity == nil {
             try fm.createDirectory(at: parent, withIntermediateDirectories: true)
         }
@@ -4750,6 +5339,8 @@ final class RestoreBrowserModel: ObservableObject {
                     }
                     try fm.copyItem(at: source, to: destination)
                 case .archive:
+                    try validateArchiveSource()
+                    guard let readable else { throw RestoreArchiveReadError.revisionChanged }
                     guard let raw = file.rawArchivePath else { continue }
                     guard !fm.fileExists(atPath: destination.path),
                           fm.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600]),
@@ -4760,18 +5351,17 @@ final class RestoreBrowserModel: ObservableObject {
                     defer { try? handle.close() }
                     let process = Process()
                     process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-                    process.arguments = ["-xOf", readable == nil ? point.url.path : "-", "--", Self.literalArchiveMemberPattern(raw)]
+                    process.arguments = ["-xOf", "-", "--", Self.literalArchiveMemberPattern(raw)]
                     var environment = ProcessInfo.processInfo.environment
                     environment["LC_ALL"] = "en_US.UTF-8"
                     process.environment = environment
-                    if let readable {
-                        try readable.seek(toOffset: 0)
-                        process.standardInput = readable
-                    }
+                    try readable.seek(toOffset: 0)
+                    process.standardInput = readable
                     process.standardOutput = handle
                     process.standardError = FileHandle.nullDevice
                     try AppInstanceLifetime.runOwnedProcess(process)
                     process.waitUntilExit()
+                    try validateArchiveSource()
                     guard process.terminationStatus == 0 else {
                         throw NSError(domain: "ElephantoRestore", code: 15,
                                       userInfo: [NSLocalizedDescriptionKey: "An archive file could not be extracted."])
@@ -4790,10 +5380,14 @@ final class RestoreBrowserModel: ObservableObject {
             try validateParent()
             if point.kind == .archive {
                 // Delay directory restrictions until every child has been written.
+                let canonicalOutput = output.resolvingSymlinksInPath().path
+                guard let outputIdentity, BackupFolderIdentity.read(canonicalOutput) == outputIdentity else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
                 for directory in directories.sorted(by: { $0.depth > $1.depth }) {
                     guard let permissions = directory.archivePermissions else { continue }
                     let url = output.appendingPathComponent(directory.path)
-                    guard url.resolvingSymlinksInPath().path.hasPrefix(output.path + "/") else { throw CocoaError(.fileWriteNoPermission) }
+                    guard url.resolvingSymlinksInPath().path.hasPrefix(canonicalOutput + "/") else { throw CocoaError(.fileWriteNoPermission) }
                     let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     guard descriptor >= 0 else { throw POSIXError(.EACCES) }
                     let changed = fchmod(descriptor, mode_t(permissions & 0o777))
@@ -4801,6 +5395,7 @@ final class RestoreBrowserModel: ObservableObject {
                     guard changed == 0 else { throw POSIXError(.EACCES) }
                 }
             }
+            try validateArchiveSource()
             copiedFileCount?(streamingFolders.isEmpty ? files.count : copiedCount + files.filter { !included($0.path) && !excludedPaths.contains($0.path) }.count)
             copiedDirectoryCount?(streamingFolders.isEmpty ? directories.count : copiedDirectories)
             return output

@@ -119,6 +119,7 @@ struct AIModelInventory {
     }
 
     static func scan(home: URL, environment: [String: String] = ProcessInfo.processInfo.environment,
+                     onFolderProgress: (@Sendable (Int) -> Void)? = nil,
                      progress: @Sendable (Snapshot) -> Void = { _ in }) throws -> Snapshot {
         try Task.checkCancellation()
         var result = Snapshot()
@@ -131,6 +132,16 @@ struct AIModelInventory {
         var physicalModels: [FileIdentity: Set<String>] = [:]
         result.exclusiveStoreBytes = [:]
         let locations = Locations(home: home, environment: environment)
+        var checkedDirectories = 0
+        var nextDirectoryUpdate: TimeInterval = 0
+        func recordDirectoryCheck() {
+            guard let onFolderProgress else { return }
+            checkedDirectories += 1
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now >= nextDirectoryUpdate else { return }
+            nextDirectoryUpdate = now + 0.30
+            onFolderProgress(checkedDirectories)
+        }
         func issue(_ url: URL, _ detail: String) {
             let message = url.path.replacingOccurrences(of: home.path, with: "~") + ": " + detail
             if !result.issues.contains(message) { result.issues.append(message) }
@@ -156,7 +167,11 @@ struct AIModelInventory {
         }
         func children(_ url: URL) throws -> [URL] {
             try Task.checkCancellation()
-            do { return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).sorted { $0.path < $1.path } }
+            do {
+                let entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+                recordDirectoryCheck()
+                return entries.sorted { $0.path < $1.path }
+            }
             catch { issue(url, "Could not list all contents."); return [] }
         }
         func files(_ root: URL) throws -> [(URL, stat)] {
@@ -259,10 +274,20 @@ struct AIModelInventory {
         if safeRoot(ollama) {
             claimed.insert(ollama.path)
             var parsed: [(URL, Set<String>)] = [], owners: [String: Int] = [:]
-            let blobsReadable = safeRoot(ollama.appendingPathComponent("blobs"))
-            var allReadable = blobsReadable
+            let blobs = ollama.appendingPathComponent("blobs")
+            func availableOllamaDirectory(_ location: URL) -> Bool {
+                let before = result.issues.count
+                let available = safeRoot(location)
+                if !available, result.issues.count == before {
+                    issue(location, "Ollama inventory directory is missing or not a directory.")
+                }
+                return available
+            }
+            let blobsReadable = availableOllamaDirectory(blobs)
+            let manifestsReadable = availableOllamaDirectory(manifests)
+            var allReadable = blobsReadable && manifestsReadable
             let before = result.issues.count
-            for (manifest, info) in try files(manifests) {
+            for (manifest, info) in try manifestsReadable ? files(manifests) : [] {
                 guard info.st_size <= 2_000_000 else { allReadable = false; issue(manifest, "Manifest is too large to inspect."); continue }
                 do {
                     let descriptor = open(manifest.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -308,7 +333,7 @@ struct AIModelInventory {
                 var entries: [(URL, stat)] = [], exclusive: [(URL, stat)] = []
                 var complete = allReadable
                 for ref in refs where blobsReadable {
-                    let blob = ollama.appendingPathComponent("blobs/" + ref)
+                    let blob = blobs.appendingPathComponent(ref)
                     guard let info = metadata(blob), info.st_mode & S_IFMT == S_IFREG else {
                         complete = false; issue(blob, "Model blob is missing or linked."); continue
                     }
@@ -349,6 +374,10 @@ struct AIModelInventory {
         }
         result.phase = "Looking for other model files…"; progress(result)
         var inspectedDirectories = 0
+        // During this phase only appending a model or an issue changes the
+        // measurement. Folder-only progress has its own throttled callback.
+        var publishedModelCount = result.models.count
+        var publishedIssueCount = result.issues.count
         // Prefetch entry types/sizes instead of issuing an lstat for every cache file.
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         // Unknown stores: identify weight files, never classify an entire app as disposable.
@@ -375,8 +404,14 @@ struct AIModelInventory {
                     }
                 }
                 inspectedDirectories += 1
-                if inspectedDirectories.isMultiple(of: 256) {
-                    result.phase = "Checked \(inspectedDirectories.formatted()) folders for other model files…"; progress(result)
+                recordDirectoryCheck()
+                // The phase is descriptive. The separately throttled count
+                // covers the entire inventory and owns the only folder total.
+                if inspectedDirectories.isMultiple(of: 256),
+                   result.models.count != publishedModelCount || result.issues.count != publishedIssueCount {
+                    publishedModelCount = result.models.count
+                    publishedIssueCount = result.issues.count
+                    progress(result)
                 }
             }
             for (folder, weights) in groups {

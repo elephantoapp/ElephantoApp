@@ -97,10 +97,47 @@ enum PendingUpdatePresentationPolicy {
     }
 }
 
+/// Never create a global status item for ordinary XCTest, including a host
+/// launched without flags. The foreground review uses only the owned profile.
+enum ElephantoStatusPresentation: Equatable {
+    case hidden, standard, fixture
+
+    static let current = resolve(environment: ProcessInfo.processInfo.environment, qa: QAProfiles.enabled)
+
+    static let identifier = "ElephantoMenuStatusItem"
+    var insertsMenuBarExtra: Bool { self != .hidden }
+
+    static func resolve(environment: [String: String], qa: Bool) -> Self {
+        guard environment["ELEPHANTO_BACKGROUND_QA"] != "1" else { return .hidden }
+        guard environment["XCTestConfigurationFilePath"] != nil else { return .standard }
+        guard qa, environment["ELEPHANTO_FOREGROUND_QA_AUTHORIZED"] == "1",
+              environment["ELEPHANTO_BACKGROUND_QA"] == "0",
+              let home = environment["ELEPHANTO_UI_TEST_HOME"],
+              home.hasPrefix("/private/tmp/ElephantoFocused-"), home.hasSuffix("/home"),
+              home.split(separator: "/").count == 4 else { return .hidden }
+        let root = String(home.dropLast("/home".count))
+        guard environment["ELEPHANTO_CONFIG_PATH"] == root + "/config.json",
+              environment["ELEPHANTO_LOCK_DIRECTORY"] == root + "/locks",
+              environment["ELEPHANTO_QA_CURRENT_FIXTURE"] == root,
+              let selector = environment["ELEPHANTO_QA_CURRENT_SELECTOR"] else { return .hidden }
+        switch selector {
+        case "NextReleasePresentationTests/testOwnedStatusColdLaunch",
+             "NextReleasePresentationTests/testOwnedStatusForegroundInteractions",
+             "NextReleasePresentationTests/testOwnedExplorerPhysicalPointer":
+            return .fixture
+        default: return .hidden
+        }
+    }
+}
+
 @main
 struct ElephantoApp: App {
     @NSApplicationDelegateAdaptor(ElephantoAppDelegate.self) private var appDelegate
     @ObservedObject private var updates = AppUpdateChecker.shared
+    @StateObject private var menuCache = ElephantoMenuCache(isDemo: ElephantoStatusPresentation.current == .fixture)
+    @StateObject private var caffeinate = ElephantoStatusPresentation.current == .fixture
+        ? ElephantoCaffeinate(onAC: { true }, acquire: { _ in { } }, automaticTicks: false)
+        : ElephantoCaffeinate()
     @AppStorage("appearanceMode") private var appearanceMode = AppAppearance.defaultAppearance.rawValue
     @AppStorage(ElephantoEULAAcceptance.receiptKey) private var acceptedEULAReceipt = Data()
 
@@ -191,6 +228,8 @@ struct ElephantoApp: App {
                     .disabled(!appCommandsAreEnabled)
                 }
 
+                ElephantoNavigationCommands(allowed: appCommandsAreEnabled)
+
                 CommandMenu("Appearance") {
                     ForEach(AppAppearance.allCases) { appearance in
                         Button {
@@ -255,11 +294,151 @@ struct ElephantoApp: App {
 
                 }
             }
+        // Pass a dedicated, menu-sized template to the native status label.
+        // The sidebar's large filled image remains unchanged.
+        MenuBarExtra(isInserted: .constant(ElephantoStatusPresentation.current.insertsMenuBarExtra)) {
+            ElephantoMenuPanel(cache: menuCache, caffeinate: caffeinate, dismissFromMenuBar: true, allowed: appCommandsAreEnabled)
+                .modifier(ElephantoStatusWindowSurface())
+        } label: {
+            ElephantoCaffeinateStatusLabel(awake: caffeinate)
+                .accessibilityIdentifier(ElephantoStatusPresentation.identifier)
+        }
+        .menuBarExtraStyle(.window)
     }
 
     private func openWebPage(_ address: String) {
         guard let url = URL(string: address) else { return }
         NSWorkspace.shared.open(url)
+    }
+}
+
+/// Keep MenuBarExtra responsible for the status item, layout, dismissal and
+/// shadow. The background is not a second hosting view or a second panel.
+private struct ElephantoStatusWindowSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        let panel = content
+            .clipShape(RoundedRectangle(cornerRadius: ElephantoStatusMenuSurface.panelCornerRadius, style: .circular))
+            .background {
+                ElephantoStatusBackdrop()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        if #available(macOS 15.0, *) {
+            panel.containerBackground(.clear, for: .window)
+        } else {
+            panel
+        }
+    }
+}
+
+private struct ElephantoStatusBackdrop: NSViewRepresentable {
+    final class Backdrop: NSView {
+        private var surface: NSView?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            surface?.removeFromSuperview()
+            surface = nil
+            guard let window, window.identifier?.rawValue != "main" else { return }
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            let radius = ElephantoStatusMenuSurface.panelCornerRadius
+            // Clip the content backing too. The material's mask alone does
+            // not clip opaque child layers at the lower corners beside Quit.
+            if let root = window.contentView {
+                root.wantsLayer = true
+                root.layer?.cornerRadius = radius
+                root.layer?.masksToBounds = true
+            }
+            // Reuse an enclosing native surface when AppKit supplied one.
+            // On older systems this is also the window-container fallback.
+            var parent = superview
+            while let view = parent {
+                if #available(macOS 26.0, *), let glass = view as? NSGlassEffectView {
+                    glass.style = .regular
+                    glass.tintColor = nil
+                    glass.cornerRadius = radius
+                    return
+                }
+                if let material = view as? NSVisualEffectView {
+                    if #available(macOS 26.0, *) {
+                        // Mask only the older backdrop, never the controls.
+                        material.maskImage = NSImage(size: NSSize(width: 1, height: 1), flipped: false) { rect in
+                            NSColor.clear.setFill()
+                            rect.fill(using: .copy)
+                            return true
+                        }
+                    } else {
+                        ElephantoStatusMenuSurface.configurePopoverMaterial(material)
+                        return
+                    }
+                }
+                parent = view.superview
+            }
+            let backdrop = ElephantoStatusMenuSurface.makePanelSurface(containing: NSView(), size: bounds.size)
+            backdrop.autoresizingMask = [.width, .height]
+            addSubview(backdrop)
+            surface = backdrop
+        }
+    }
+
+    func makeNSView(context: Context) -> Backdrop {
+        let view = Backdrop()
+        view.identifier = NSUserInterfaceItemIdentifier("elephanto-menu-native-surface")
+        return view
+    }
+    func updateNSView(_ view: Backdrop, context: Context) {}
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Backdrop, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+}
+
+/// Shared material and clipping for the system menu and its visual checks.
+@MainActor
+enum ElephantoStatusMenuSurface {
+    static let panelCornerRadius: CGFloat = 14
+
+    /// The behind-window material is composited separately from the subview layer.
+    static func makePanelMaterialMask() -> NSImage {
+        let radius = panelCornerRadius
+        let size = CGSize(width: 2 * radius + 2, height: 2 * radius + 2)
+        let mask = NSImage(size: size, flipped: false) { rect in
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        mask.resizingMode = .stretch
+        return mask
+    }
+    static func makePanelSurface(containing content: NSView, size: CGSize,
+                                 preferSystemGlass: Bool = true) -> NSView {
+        let frame = NSRect(origin: .zero, size: size)
+        content.frame = frame
+        content.autoresizingMask = [.width, .height]
+        if #available(macOS 26.0, *), preferSystemGlass {
+            let glass = NSGlassEffectView(frame: frame)
+            glass.cornerRadius = panelCornerRadius
+            glass.style = .regular
+            glass.tintColor = nil
+            glass.contentView = content
+            return glass
+        }
+        let material = NSVisualEffectView(frame: frame)
+        configurePopoverMaterial(material)
+        material.addSubview(content)
+        return material
+    }
+
+    static func configurePopoverMaterial(_ material: NSVisualEffectView) {
+        material.material = .popover
+        material.blendingMode = .behindWindow
+        material.state = .active
+        material.wantsLayer = true
+        material.maskImage = makePanelMaterialMask()
+        material.layer?.cornerRadius = panelCornerRadius
+        material.layer?.masksToBounds = true
     }
 }
 
@@ -392,7 +571,8 @@ final class ElephantoAppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        ScheduleEditSession.shared.confirmBeforeClosing() ? .terminateNow : .terminateCancel
+        guard !ElephantoCacheMutation.shared.active else { return .terminateCancel }
+        return ScheduleEditSession.shared.confirmBeforeClosing() ? .terminateNow : .terminateCancel
     }
 
     private func registerLaunchObservers() {
@@ -523,7 +703,7 @@ final class ElephantoAppDelegate: NSObject, NSApplicationDelegate {
             defaults: defaults
         ) else { return }
         hasHandledLaunchSound = true
-        guard AppLaunchSound.shouldPlay(
+        guard AppLaunchSound.isPermitted(.regular,
             appURL: Bundle.main.bundleURL,
             defaults: defaults
         ) else { return }
@@ -582,5 +762,33 @@ enum ElephantoLaunchLocation {
         applicationsDirectories.contains {
             fileExists($0.appendingPathComponent(appName, isDirectory: true).path)
         }
+    }
+}
+
+
+// These standard app menu commands remain available after a status-item
+// shortcut opens the main window. They are not global hotkeys.
+private struct ElephantoNavigationCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    let allowed: Bool
+
+    var body: some Commands {
+        CommandGroup(after: .toolbar) {
+            Divider()
+            route("Dashboard", key: "1", shortcut: .dashboard)
+            route("Create New Plan", key: "2", shortcut: .createPlan)
+            route("Storage Explorer", key: "3", shortcut: .explorer)
+            route("Elephanto Settings", key: ",", shortcut: .settings)
+        }
+    }
+
+    private func route(_ title: String, key: KeyEquivalent, shortcut: ElephantoMenuShortcut) -> some View {
+        Button(title) {
+            if ElephantoMenuShortcutCapture.handleAppCommand(shortcut) { return }
+            guard allowed, let destination = shortcut.destination else { return }
+            ElephantoMenuRoute.navigate(destination) { openWindow(id: "main") }
+        }
+        .keyboardShortcut(key, modifiers: .command)
+        .disabled(!allowed)
     }
 }

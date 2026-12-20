@@ -4,6 +4,96 @@ import Foundation
 import CoreText
 import UniformTypeIdentifiers
 
+private struct SavedPlansRetryLabel: View {
+    let isLoading: Bool
+    let animate: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if isLoading && animate {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                        let cycle = context.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: 0.9) / 0.9
+                        Image(systemName: "arrow.clockwise")
+                            .rotationEffect(.degrees(cycle * 360))
+                    }
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+            Text(isLoading ? "Loading Plans…" : "Retry Loading Plans")
+        }
+    }
+}
+
+private struct SavedPlansErrorDetails: View {
+    let errors: [String]
+    @State private var isExpanded = false
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            KeyboardButton {
+                withAnimation(motion.enabled ? .easeInOut(duration: 0.22) : nil) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Error Details").font(.callout.weight(.semibold))
+                    Text("(\(errors.count))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(ElephantoSecondaryText())
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 13)
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .elephantoKeyboardFocusable().keyboardControlLabel("Error Details")
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("saved-plans-error-details")
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 9) {
+                    Divider()
+                    ForEach(errors.indices, id: \.self) { index in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("\(index + 1).")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .accessibilityHidden(true)
+                            Text(errors[index])
+                                .font(.caption)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityIdentifier("saved-plans-error-\(index + 1)")
+                    }
+                }
+                .padding(.horizontal, 13)
+                .padding(.bottom, 13)
+                .multilineTextAlignment(.leading)
+                .foregroundStyle(ElephantoSecondaryText())
+                .transition(.opacity.combined(with: .offset(y: -4)))
+            }
+        }
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.primary.opacity(0.13))
+                .allowsHitTesting(false)
+        }
+        .clipped()
+    }
+}
+
 // Owns the single shared controller, navigation state, window layout, and alerts.
 
 /// Active Elephanto interface: a grouped macOS sidebar plus a responsive detail canvas.
@@ -29,15 +119,16 @@ struct RemindersContentView: View {
     @State var dashboardShowHiddenElephantos = false
     @State var elephantoSecureVisibilityRequest: ElephantoSecureVisibilityRequest?
     @AppStorage(DashboardCopiedDataVisibility.preferenceKey) var showDataCopiedOnDashboard = DashboardCopiedDataVisibility.defaultEnabled
-    @StateObject var searchController = ElephantoSearchController()
+    @StateObject var searchController: ElephantoSearchController
     @StateObject var restoreBrowserModel: RestoreBrowserModel
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    private var savedPlansMotion = ElephantoMotion()
     @AppStorage(StorageMapPalette.preferenceKey) var storageMapPaletteName = StorageMapPalette.default.rawValue
     @AppStorage("hideExplorerPageMap") var hideExplorerPageMap = false
     @AppStorage(StorageMapDialSound.preferenceKey) var storageMapDialSoundEnabled = true
     @AppStorage("controlSoundsEnabled") var controlSoundsEnabled = true
-    @AppStorage(AppLaunchSound.enabledKey) var launchSoundEnabled = true
+    @AppStorage(AppLaunchSound.enabledKey) var launchSoundEnabled = AppLaunchSound.defaultEnabled
     @AppStorage("controlSoundName") var controlSoundName = ElephantoControlSound.sugarcane.rawValue
     @AppStorage("automaticUpdatesEnabled") var automaticUpdatesEnabled = true
     @AppStorage(ElephantoLiquidGlass.preferenceKey) var liquidGlassName = ElephantoLiquidGlass.defaultChoice.rawValue
@@ -56,6 +147,7 @@ struct RemindersContentView: View {
     @State var sidebarDialFeedback = StorageMapDialFeedbackState()
     @State var sidebarDragOriginIndex: Int?
     @GestureState var sidebarDragGestureActive = false
+    @ObservedObject private var menuRoute = ElephantoMenuRoute.shared
     @State var selection: RemindersSidebarItem = .dashboard
     @State var keyboardNavigationActive = false
     @State var focusedDetailControlID: UUID?
@@ -84,7 +176,8 @@ struct RemindersContentView: View {
     @State var sidebarUserNameDraft = ""
     @State var excludedFileExtensionDraft = ""
     @State var searchText = ""
-    @State var discoveredSearchRoots: [URL] = []
+    @State var searchLimitFeedback: UUID?
+    @State var discoveredSearchRoots: (key: String, roots: ElephantoManagedSearchRoots)?
     @State var searchRootDiscoveryRevision = UUID()
     @State var searchLocation = ElephantoSearchLocation.elephanto
     @State var searchFileFilter = ElephantoSearchFileFilter()
@@ -99,6 +192,7 @@ struct RemindersContentView: View {
     @State var hasVisitedExplorer = false
     @State var cacheReviewPending = false
     @State var cacheReviewRequestID = 0
+    @State var largeFilesExclusionSettingsRequest: UUID?
     @State var suppressSearchPresentation = false
     @State var isDismissingSearch = false
     @State var searchPresentationRevision = 0
@@ -171,6 +265,20 @@ struct RemindersContentView: View {
         self.sidebarUserNameOverride = isolatedHome == nil ? sidebarUserNameOverride : "UI Test"
         self.sidebarUserPortraitOverride = sidebarUserPortraitOverride
         self.dashboardStoragePreview = dashboardStoragePreview
+        // The foreground menu demo also uses the passive Search controller.
+        // Explicit indexed-file checks remain independent of that demo.
+        let environment = ProcessInfo.processInfo.environment
+        let passiveBackground = environment["ELEPHANTO_BACKGROUND_QA"] == "1"
+            && environment["ELEPHANTO_INDEXED_SEARCH_QA_PATH"] == nil
+            && environment["ELEPHANTO_INDEXED_RESTRICTED_QA_PATH"] == nil
+        if passiveBackground || ElephantoStatusPresentation.current == .fixture,
+           environment["XCTestConfigurationFilePath"] != nil,
+           let home = Self.isolatedUITestHome(environment: environment) {
+            _searchController = StateObject(wrappedValue:
+                ElephantoSearchController(closeSearchHome: home, passiveFixture: true))
+        } else {
+            _searchController = StateObject(wrappedValue: ElephantoSearchController())
+        }
         _dashboardData = StateObject(wrappedValue: dashboardDataOverride ?? DashboardDataStore())
         _notificationData = StateObject(wrappedValue: notificationDataOverride ?? SyncHistoryNotificationData())
         _dashboardOverview = StateObject(wrappedValue: dashboardOverviewOverride ?? DashboardOverviewStore())
@@ -406,6 +514,7 @@ struct RemindersContentView: View {
         // AppKit owns native window chrome, so appearance must be applied above SwiftUI.
         .onAppear {
             applyApplicationAppearance()
+            applyMenuBarRoute()
             reconcilePlanPresentationSelection()
             if !controller.installedSchedules.isEmpty { hasCreatedElephantoPlan = true }
             showingFirstLaunchTour = !shouldPresentFirstLaunchWelcome
@@ -459,6 +568,7 @@ struct RemindersContentView: View {
         .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
             if !controller.selectedPlanIsWorking { controller.refreshScheduleStatusForPresentation() }
         }
+        .onChange(of: menuRoute.revision) { _ in applyMenuBarRoute() }
         .onChange(of: selection) { page in
             if page == .storageCache { hasVisitedExplorer = true }
             if page != .history { historyTimelineRequest = nil; notificationTimelineTarget = nil }
@@ -516,13 +626,16 @@ struct RemindersContentView: View {
             await restoreBrowserModel.prefetchRestorePoints(for: request.schedule)
         }
         .task(id: searchRootDiscoveryKey) {
+            guard !searchController.passiveFixture else { return }
+            let key = searchRootDiscoveryKey
             let schedules = controller.installedSchedules
+            let visibleIDs = presentationVisiblePlanIDs
             let roots = await Task.detached(priority: .utility) {
-                ElephantoSearchSupport.roots(for: schedules)
+                ElephantoSearchSupport.managedRoots(for: schedules, visibleIDs: visibleIDs)
             }.value
-            guard !Task.isCancelled else { return }
-            discoveredSearchRoots = roots
-            if isSearchPresented { refreshSearchResults(immediate: true) }
+            guard !Task.isCancelled, key == searchRootDiscoveryKey else { return }
+            discoveredSearchRoots = (key, roots)
+            if isSearchPresented, searchLocation.kind == .elephanto { refreshSearchResults(immediate: true) }
         }
         .background(NativeLayoutMarker("notification-badge-count-\(badge.count)-attention-\(badge.hasErrors ? 1 : 0)")
             .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
@@ -533,7 +646,13 @@ struct RemindersContentView: View {
             syncHistoryBadgeHasErrors = false
         }
         .task(id: badgeKey) {
-            repeat {
+            let observation = SyncHistoryJournalObservation(urls:
+                SyncHistoryJournalObservation.journalURLs(directories: notificationScope.directories,
+                                                           home: controller.historyHomeDirectory))
+            defer { observation.cancel() }
+            for await _ in observation.updates {
+                guard !Task.isCancelled else { return }
+                observation.rearm()
                 let request = notificationBadgeRequest
                 if let result = await notificationData.refresh(request) {
                     guard !Task.isCancelled else { return }
@@ -544,8 +663,7 @@ struct RemindersContentView: View {
                         syncHistoryBadgeNamespace = request.namespace
                     }
                 }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            } while !Task.isCancelled
+            }
         }
     }
 
@@ -605,6 +723,77 @@ struct RemindersContentView: View {
         }
     }
 
+    private func savedPlansRecoveryNotice(_ issue: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Saved plans could not be refreshed. The previously loaded plans are shown; saving is paused.")
+                .foregroundStyle(ElephantoSecondaryText())
+                .fixedSize(horizontal: false, vertical: true)
+            savedPlansRetryButton
+            SavedPlansErrorDetails(errors: [issue])
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .elephantoInlineNoticeSurface(.caution)
+    }
+
+    private var savedPlansRetryButton: some View {
+        KeyboardButton { Task { await controller.recoverInstalledSchedules() } } label: {
+            SavedPlansRetryLabel(
+                isLoading: controller.isRecoveringInstalledSchedules,
+                animate: savedPlansMotion.enabled
+            )
+                .animation(nil, value: controller.isRecoveringInstalledSchedules)
+        }
+        .elephantoRetryControlGlass()
+        .elephantoKeyboardFocusable().keyboardControlLabel("Retry loading saved plans")
+        .disabled(controller.isRecoveringInstalledSchedules)
+    }
+
+    private func savedPlansUnavailableContent(_ issue: String) -> some View {
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 14) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(ElephantoInlineNoticeSeverity.failure.ink(for: colorScheme))
+                        .frame(width: 48, height: 48)
+                        .background(ElephantoInlineNoticeSeverity.failure.tint.opacity(0.13), in: Circle())
+                        .elephantoIconEntrance()
+                        .accessibilityHidden(true)
+
+                    Text("Saved Plans are unavailable")
+                        .font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(spacing: 8) {
+                        Text("We couldn’t load your saved plans. Your files and schedules are unchanged.")
+                        Text("Creating or saving plans is paused until they load.")
+                            .font(.callout)
+                    }
+                    .foregroundStyle(ElephantoSecondaryText())
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    savedPlansRetryButton
+                        .buttonStyle(ElephantoAccentProminentButtonStyle(minimumWidth: 168, verticalPadding: 8))
+
+                    SavedPlansErrorDetails(errors: [issue])
+                }
+                .multilineTextAlignment(.center)
+                .padding(28)
+                .frame(maxWidth: 486)
+                .elephantoInlineNoticeSurface(.failure, radius: 20)
+                .overlay(NativeLayoutMarker("saved-plans-recovery-card"))
+                .padding(24)
+                // Bias the center up in tall windows without pinning or clipping short ones.
+                .padding(.bottom, min(96, max(0, (viewport.size.height - 440) * 0.27)))
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: viewport.size.height)
+            }
+            .overlay(NativeLayoutMarker("saved-plans-recovery-viewport"))
+        }
+        .accessibilityIdentifier("SavedPlansUnavailable")
+    }
+
     private func mainAppContent(in proxy: GeometryProxy) -> some View {
         // Keep the regular layout separate from the first-launch branches so
         // Swift can lower the large view body in universal Release builds.
@@ -628,33 +817,14 @@ struct RemindersContentView: View {
                     }
                     if selection.requiresSavedPlanRegistry,
                        let issue = controller.scheduleInstallationIssue, controller.installedSchedules.isEmpty {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("Saved Plans Are Unavailable").font(.largeTitle.bold())
-                            Text("Your saved plans could not be read. Existing files and schedules are kept; creating or saving a plan is paused until recovery succeeds.")
-                                .foregroundStyle(ElephantoSecondaryText())
-                            Text(issue).foregroundStyle(ElephantoSecondaryText()).textSelection(.enabled)
-                            KeyboardButton { Task { await controller.recoverInstalledSchedules() } } label: {
-                                Label(controller.isRecoveringInstalledSchedules ? "Loading Plans…" : "Retry Loading Plans",
-                                      systemImage: "arrow.clockwise")
-                            }.elephantoKeyboardFocusable().keyboardControlLabel("Retry loading saved plans")
-                                .disabled(controller.isRecoveringInstalledSchedules)
-                        }.padding(34).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .accessibilityIdentifier("SavedPlansUnavailable")
+                        savedPlansUnavailableContent(issue)
                     } else if selection != .storageCache {
                         detail(compact: compact, availableWidth: detailWidth)
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if selection.requiresSavedPlanRegistry,
                                    let issue = controller.scheduleInstallationIssue {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("Saved plans could not be refreshed. The previously loaded plans are shown; saving is paused.")
-                                            .foregroundStyle(ElephantoSecondaryText())
-                                        Text(issue).font(.caption).foregroundStyle(ElephantoSecondaryText()).textSelection(.enabled)
-                                        KeyboardButton { Task { await controller.recoverInstalledSchedules() } } label: {
-                                            Label(controller.isRecoveringInstalledSchedules ? "Loading Plans…" : "Retry Loading Plans",
-                                                  systemImage: "arrow.clockwise")
-                                        }.elephantoKeyboardFocusable().keyboardControlLabel("Retry loading saved plans")
-                                            .disabled(controller.isRecoveringInstalledSchedules)
-                                    }.padding(12).padding(.bottom, 8).frame(maxWidth: .infinity, alignment: .leading)
+                                    savedPlansRecoveryNotice(issue)
+                                        .padding(.bottom, 8)
                                         .accessibilityIdentifier("SavedPlansRetainedRecovery")
                                 }
                             }
@@ -690,8 +860,10 @@ struct RemindersContentView: View {
         }
     }
 
-    private var searchRootDiscoveryKey: String {
-        searchRootDiscoveryRevision.uuidString + controller.installedSchedules.map { $0.id + ":" + String(describing: $0.config) }.joined(separator: "|")
+    var searchRootDiscoveryKey: String {
+        [searchRootDiscoveryRevision.uuidString, presentationVisibilityKey,
+         controller.installedSchedules.map { $0.id + ":" + String(describing: $0.config) }.joined(separator: "|")]
+            .joined(separator: "|")
     }
 
     /// Build one ordered presentation snapshot without constructing runtime
@@ -764,6 +936,19 @@ struct RemindersContentView: View {
                 destinations: input.request.schedule.config.destinationTargets)
         }
     }
+    private func applyMenuBarRoute() {
+        guard let destination = menuRoute.consume(), !isFirstLaunchFlowVisible else { return }
+        switch destination {
+        case .dashboard: selection = .dashboard
+        case .createPlan:
+            beginNewElephantoPlan(confirmUnsavedChanges: true, playsControlSound: false)
+        case .explorer:
+            storageCacheTab = .explorer
+            selection = .storageCache
+        case .settings: selection = .preferences
+        }
+    }
+
     private func openNotificationActivityTimeline(_ reference: SyncHistoryActivityNavigation.Reference) -> Bool {
         guard let target = SyncHistoryActivityNavigation.target(for: reference, plans: notificationActivityPlans),
               controller.selectSchedule(id: target.scheduleID) else { return false }
@@ -855,6 +1040,7 @@ extension RemindersContentView {
     }
 
     func continueFromFirstLaunchWelcome() {
+        ElephantoSoundPlayer.stopLaunch()
         completedWelcomeInstallation = currentInstallationIdentifier
     }
 
@@ -915,8 +1101,7 @@ extension RemindersContentView {
 
     func playFirstLaunchOpeningSound() {
         NotificationCenter.default.post(name: .elephantoFirstLaunchWelcomePresented, object: nil)
-        guard AppLaunchSound.shouldPlay(appURL: Bundle.main.bundleURL, defaults: .standard) else { return }
-        ElephantoSoundPlayer.playLaunch()
+        ElephantoSoundPlayer.playWelcomeOpeningCue()
     }
 }
 
@@ -960,13 +1145,10 @@ struct FirstLaunchWelcomeView: View {
                     .accessibilityHidden(true)
                 welcomeContent
                     .frame(width: 310, alignment: .leading)
-                    .background {
-                        ElephantoBalancedGlass(tint: .blue, radius: 24, surface: .band)
-                            .environment(\.colorScheme, .light)
-                            .padding(-18)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .padding(.leading, 38)
+                    .overlay(NativeLayoutMarker("welcome-classic-layout").allowsHitTesting(false))
+                    .padding(.leading, 46)
+                    .padding(.top, max(0, proxy.size.height / 2 - 247))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .frame(minWidth: ElephantoWindowMetrics.originalWidth,
@@ -982,41 +1164,73 @@ struct FirstLaunchWelcomeView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private let ink = Color(red: 17 / 255, green: 31 / 255, blue: 57 / 255)
+    private let secondaryInk = Color(red: 59 / 255, green: 80 / 255, blue: 109 / 255)
+    private let accentInk = Color(red: 24 / 255, green: 89 / 255, blue: 198 / 255)
+
     private var welcomeContent: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        // The Classic composition is anchored to the cream portion of the
+        // full-window illustration. Text and controls remain native views.
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 16) {
-                WelcomeFloatingIcon(size: 64)
-                Divider().frame(height: 42)
+                WelcomeFloatingIcon(size: 46)
                 Text("Elephanto")
-                    .font(.system(size: 25, weight: .bold))
-                    .foregroundStyle(Color(red: 0.045, green: 0.07, blue: 0.16))
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(ink)
             }
-            .padding(.bottom, 32)
+            .frame(height: 52)
+            .overlay(NativeLayoutMarker("welcome-classic-brand").allowsHitTesting(false))
+
+            Spacer().frame(height: 54)
 
             Text("Welcome to\nElephanto")
-                .font(.system(size: 44, weight: .bold, design: .rounded))
-                .foregroundStyle(Color(red: 0.045, green: 0.07, blue: 0.16))
+                .font(.system(size: 46, weight: .bold, design: .rounded))
+                .foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Choose your folders. Set your schedule. Stay in control.")
-                .font(.system(size: 17))
-                .foregroundStyle(Color(red: 0.17, green: 0.27, blue: 0.40))
+                .frame(height: 110, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .overlay(NativeLayoutMarker("welcome-classic-heading").allowsHitTesting(false))
+
+            Spacer().frame(height: 17)
+
+            Text("Choose your folders. Set your schedule.\nStay in control.")
+                .font(.system(size: 16))
+                .foregroundStyle(secondaryInk)
+                .lineSpacing(5)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(height: 50, alignment: .leading)
+                .padding(.leading, 1)
+                .overlay(NativeLayoutMarker("welcome-classic-intro").allowsHitTesting(false))
+
+            Spacer().frame(height: 33)
 
             WelcomeShineButton {
                 ElephantoSoundPlayer.playSelected()
                 getStarted()
             }
-            .padding(.top, 22)
             .keyboardShortcut(.defaultAction)
             .quickHelp("Continue to Elephanto setup.")
 
-            Text("Backups stay on the drives you choose.")
-                .font(.system(size: 14))
-                .foregroundStyle(Color(red: 0.17, green: 0.27, blue: 0.40))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 14)
+            Spacer().frame(height: 27)
+
+            HStack(spacing: 10) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(accentInk)
+                    .frame(width: 13)
+                    .accessibilityHidden(true)
+                Text("Backups stay on the drives you choose.")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(height: 21)
+            .padding(.leading, 1)
+            .overlay(NativeLayoutMarker("welcome-classic-reassurance").allowsHitTesting(false))
+
+            // Retain breathing room from the bottom of the artwork.
+            Spacer().frame(height: 26)
         }
-        .padding(.vertical, 36)
     }
 }
 
@@ -1138,7 +1352,6 @@ private struct WelcomeFloatingIcon: View {
                 RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
                     .stroke(.white.opacity(0.72), lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.30), radius: 22, y: 12)
             .accessibilityHidden(true)
     }
 }
@@ -1157,6 +1370,14 @@ enum WelcomeMotionAnimation {
     static let epoch = Date()
     static let backgroundCycleDuration: TimeInterval = 10
     static let floatCycleDuration: TimeInterval = 4.5
+    static let buttonSize = CGSize(width: 167, height: 45)
+
+    static func magneticOffset(at point: CGPoint?, enabled: Bool) -> CGSize {
+        guard enabled, let point, point.x.isFinite, point.y.isFinite else { return .zero }
+        let x = 2 * point.x / buttonSize.width - 1
+        let y = 2 * point.y / buttonSize.height - 1
+        return CGSize(width: 6 * min(1, max(-1, x)), height: 2 * min(1, max(-1, y)))
+    }
 
     static func backgroundPhase(elapsed: TimeInterval) -> CGFloat {
         CGFloat(max(0, elapsed).truncatingRemainder(dividingBy: backgroundCycleDuration) / backgroundCycleDuration)
@@ -1168,24 +1389,64 @@ enum WelcomeMotionAnimation {
     }
 }
 
+/// Track in the stationary button's coordinates, never in the moving label's.
+final class WelcomeMagnetTrackingView: NSView {
+    var pointerChanged: ((CGPoint?) -> Void)?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        pointerChanged?(bounds.contains(point) ? point : nil)
+    }
+    override func mouseExited(with event: NSEvent) { pointerChanged?(nil) }
+}
+
+private struct WelcomeMagnetTracker: NSViewRepresentable {
+    let pointerChanged: (CGPoint?) -> Void
+
+    func makeNSView(context: Context) -> WelcomeMagnetTrackingView {
+        let view = WelcomeMagnetTrackingView()
+        view.identifier = NSUserInterfaceItemIdentifier("welcome-get-started-magnet")
+        view.addTrackingArea(NSTrackingArea(rect: .zero,
+            options: [.inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .activeInActiveApp],
+            owner: view, userInfo: nil))
+        return view
+    }
+
+    func updateNSView(_ view: WelcomeMagnetTrackingView, context: Context) {
+        view.pointerChanged = pointerChanged
+    }
+}
+
 private struct WelcomeShineButton: View {
     private var motion = ElephantoMotion()
     @State private var animationStartedAt = Date()
+    @State private var pull = CGSize.zero
     let action: () -> Void
 
     var body: some View {
+        let size = WelcomeMotionAnimation.buttonSize
+        let enabled = motion.enabled
         KeyboardButton(action: action) {
-            Text("Get Started")
-                .font(.headline)
-                .foregroundStyle(.white)
-                .frame(width: 280, height: 48)
-                .elephantoBalancedGlass(tint: .blue, radius: 11, surface: .badge)
-                .background(
-                    LinearGradient(colors: [Color(red: 0.18, green: 0.51, blue: 1),
-                        Color(red: 0.10, green: 0.35, blue: 0.86)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                )
+            HStack(spacing: 8) {
+                Text("Get Started")
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(width: size.width, height: size.height)
+            .background(
+                LinearGradient(colors: [Color(red: 51 / 255, green: 121 / 255, blue: 234 / 255),
+                    Color(red: 24 / 255, green: 89 / 255, blue: 198 / 255)],
+                    startPoint: .top, endPoint: .bottom)
+            )
                 // An overlay receives the label's fixed proposal. A sibling
                 // GeometryReader expands the label to the welcome section.
                 .overlay {
@@ -1210,18 +1471,29 @@ private struct WelcomeShineButton: View {
                     .accessibilityHidden(true)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(.white.opacity(0.28), lineWidth: 0.8)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(NativeLayoutMarker("welcome-get-started-magnet-artwork").allowsHitTesting(false))
+            .offset(enabled ? pull : .zero)
+            .animation(enabled ? .spring(response: 0.25, dampingFraction: 1) : nil, value: pull)
+            // Keep the click, keyboard and accessibility geometry independent of the artwork.
+            .frame(width: size.width, height: size.height)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .keepsDefaultPointerCursor()
+        .customHoverHighlight(when: enabled)
         .buttonStyle(.plain)
         .elephantoKeyboardFocusable()
         .keyboardControlLabel("Get Started")
-        .shadow(color: Color.blue.opacity(0.32), radius: 16, y: 6)
+        .overlay {
+            WelcomeMagnetTracker { point in
+                let next = WelcomeMotionAnimation.magneticOffset(at: point, enabled: enabled)
+                if pull != next { pull = next }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .onChange(of: enabled) { if !$0 { pull = .zero } }
+        .onDisappear { pull = .zero }
         .onAppear {
             animationStartedAt = Date()
         }

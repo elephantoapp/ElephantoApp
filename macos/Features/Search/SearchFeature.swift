@@ -5,6 +5,67 @@ import UniformTypeIdentifiers
 
 // Global, privacy-conscious Spotlight search and its responsive header popover.
 
+/// The results pane owns this cue; the search field and toolbar stay still.
+struct ElephantoSearchProgress: View {
+    let tint: Color
+    let titleColor: Color
+    var title = "Searching for files…"
+    var detail: String? = nil
+    var marker = "search-pending"
+    var compact = false
+    @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
+    @State private var startedAt = Date()
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14).fill(tint.opacity(0.10))
+                RoundedRectangle(cornerRadius: 14).strokeBorder(tint.opacity(0.24))
+                Image(systemName: "doc.text")
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundStyle(tint.opacity(0.52))
+                    .offset(x: -4, y: -2)
+                if motion.enabled && workspaceIsVisible {
+                    TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
+                        lens(phase: context.date.timeIntervalSince(startedAt) * .pi)
+                    }
+                } else {
+                    lens(phase: 0)
+                }
+            }
+            .frame(width: 54, height: 54)
+            .scaleEffect(compact ? 0.8 : 1)
+            .frame(height: compact ? 44 : 54)
+            .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(titleColor)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(ElephantoSecondaryText())
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .background(NativeLayoutMarker(marker + "-content").allowsHitTesting(false))
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(NativeLayoutMarker(marker + "-bounds").allowsHitTesting(false))
+    }
+
+    private func lens(phase: Double) -> some View {
+        Image(systemName: "magnifyingglass")
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(tint)
+            .rotationEffect(.degrees(cos(phase) * 9))
+            .offset(x: 7 + CGFloat(sin(phase)) * 8, y: 7 + CGFloat(cos(phase)) * 4)
+    }
+}
+
 enum ElephantoSearchFileType: String, CaseIterable, Identifiable, Hashable {
     case folders
     case pdf
@@ -243,6 +304,8 @@ struct ElephantoAnchoredSearchPanel<Content: View>: NSViewRepresentable {
         coordinator.dismiss = { isPresented = false }
         coordinator.compact = compact
         coordinator.footerHeight = footerHeight
+        let accent = context.environment.elephantoAccentTheme
+        let tint = accent.controlTint(for: context.environment.colorScheme)
         coordinator.content = AnyView(content()
             .environment(\.elephantoPopupOwner, coordinator.owner)
             .onPreferenceChange(ElephantoSearchChromeHeightKey.self) { [weak coordinator] heights in
@@ -256,7 +319,10 @@ struct ElephantoAnchoredSearchPanel<Content: View>: NSViewRepresentable {
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .environment(\.colorScheme, context.environment.colorScheme)
+            .environment(\.elephantoAccentTheme, accent)
             .environment(\.elephantoLiquidGlass, context.environment.elephantoLiquidGlass)
+            .accentColor(tint)
+            .tint(tint)
             .environment(\.scenePhase, context.environment.scenePhase)
             .environment(\.elephantoMotionOverride, context.environment.accessibilityReduceMotion ? false : context.environment.elephantoMotionOverride))
         coordinator.scheme = context.environment.colorScheme
@@ -578,6 +644,142 @@ private struct SearchExternalDeviceSpaceLabel: View {
     }
 }
 
+/// Single-line input for both the native field and programmatic searches.
+/// Keep inline filters and the top-bar search on the same typing cadence.
+enum ElephantoSearchTyping {
+    static let milliseconds = 150
+    static let interval = TimeInterval(milliseconds) / 1_000
+
+    /// Highlight what actually matched; approximate results do not claim a
+    /// literal hit. Keep the original spelling and its character boundaries.
+    static func highlighted(_ label: String, query: String) -> Text {
+        let term = ElephantoSearchInputPolicy.bounded(query).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Text(verbatim: label) }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        let terms = label.range(of: term, options: options) != nil
+            ? [term] : Array(Set(term.split(whereSeparator: \.isWhitespace).map(String.init)))
+        var ranges: [Range<String.Index>] = []
+        for part in terms where !part.isEmpty {
+            var start = label.startIndex
+            while start < label.endIndex,
+                  let match = label.range(of: part, options: options, range: start..<label.endIndex),
+                  !match.isEmpty {
+                ranges.append(match)
+                start = match.upperBound
+            }
+        }
+        guard !ranges.isEmpty else { return Text(verbatim: label) }
+        var merged: [Range<String.Index>] = []
+        for match in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = merged.last, match.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, match.upperBound)
+            } else {
+                merged.append(match)
+            }
+        }
+        var result = AttributedString()
+        var start = label.startIndex
+        for match in merged {
+            result += AttributedString(label[start..<match.lowerBound])
+            var marked = AttributedString(label[match])
+            marked.backgroundColor = Color.accentColor.opacity(0.22)
+            result += marked
+            start = match.upperBound
+        }
+        result += AttributedString(label[start...])
+        return Text(result)
+    }
+}
+
+struct ElephantoLocalSearchActions: View {
+    let hasQuery: Bool
+    let focus: () -> Void
+    let clear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if hasQuery {
+                KeyboardButton(action: clear) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12)).elephantoIconEntrance()
+                        .frame(width: 19, height: 22)
+                }
+                .buttonStyle(.plain).elephantoKeyboardFocusable()
+                .keyboardControlLabel("Clear this search")
+                .quickHelp("Clear the query and return to the unfiltered list.")
+            }
+            Button(action: focus) {
+                Text("⇧⌘F").font(.system(size: 10, weight: .medium)).fixedSize()
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .accessibilityLabel("Focus this search")
+            .quickHelp("Search this page with Shift-Command-F. Command-F opens global search.")
+        }
+        .foregroundStyle(ElephantoSecondaryText())
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+enum ElephantoSearchInputPolicy {
+    static let maximumCharacters = 255
+    static let maximumUTF8Bytes = 1_024
+
+    static func binding(_ source: Binding<String>, onLimitRejected: (() -> Void)? = nil) -> Binding<String> {
+        Binding(get: { bounded(source.wrappedValue) }, set: { raw in
+            let edit = evaluate(raw)
+            source.wrappedValue = edit.text
+            if edit.clipped { onLimitRejected?() }
+        })
+    }
+
+    /// Update the active native editor even when the sanitized SwiftUI binding
+    /// equals its previous value (e.g. typing beyond an already full field).
+    @MainActor static func correctEditor(_ editor: NSTextView, to bounded: String) {
+        guard !editor.hasMarkedText(), editor.string != bounded else { return }
+        let end = bounded.utf16.count
+        let location = min(editor.selectedRange().location, end)
+        let safe = location < end
+            ? (bounded as NSString).rangeOfComposedCharacterSequence(at: location).location : end
+        editor.string = bounded
+        editor.setSelectedRange(NSRange(location: safe, length: 0))
+    }
+
+    static func bounded(_ input: String) -> String { evaluate(input).text }
+
+    static func evaluate(_ input: String) -> (text: String, clipped: Bool) {
+        var text = ""
+        var characters = 0
+        var bytes = 0
+        var inspectedBytes = 0
+        for character in input {
+            guard characters < maximumCharacters else { return (text, true) }
+            // Bound inspection too, even for a paste consisting of discarded controls.
+            let inputLength = character.utf8.count
+            guard inputLength <= (maximumUTF8Bytes * 4) - inspectedBytes else { return (text, true) }
+            inspectedBytes += inputLength
+            let scalars = character.unicodeScalars
+            let allowed: Character
+            if scalars.allSatisfy({ $0 == "\t" || CharacterSet.newlines.contains($0) }) {
+                allowed = " "
+            } else {
+                guard !scalars.contains(where: {
+                    $0.properties.generalCategory == .control ||
+                        (0x202A...0x202E).contains($0.value) ||
+                        (0x2066...0x2069).contains($0.value)
+                }) else { continue }
+                allowed = character
+            }
+            let length = allowed.utf8.count
+            guard length <= maximumUTF8Bytes - bytes else { return (text, true) }
+            text.append(allowed)
+            characters += 1
+            bytes += length
+        }
+        return (text, false)
+    }
+}
+
 struct ElephantoSearchRequest: Hashable {
     let text: String
     let location: ElephantoSearchLocation
@@ -588,11 +790,22 @@ struct ElephantoSearchRequest: Hashable {
     let sort: ElephantoSearchSort
     let sortDirection: ElephantoSearchSortDirection
 
+    let allowsCloseMatches: Bool
+    let managedRoots: ElephantoManagedSearchRoots?
+    let managedPresentationKey: String?
+
+    func includesMetadataURL(_ url: URL) -> Bool {
+        location.kind != .elephanto || managedRoots?.includes(url) != false
+    }
+
     /// File types and sorting refine the same filename/scope query.
     func sharesMetadataQuery(with other: Self) -> Bool {
         ElephantoFilenameSearch(text).name == ElephantoFilenameSearch(other.text).name
+            && allowsCloseMatches == other.allowsCloseMatches
             && location == other.location && elephantoRoots == other.elephantoRoots
             && iCloudRoot == other.iCloudRoot && externalLocations == other.externalLocations
+            && managedRoots == other.managedRoots
+            && managedPresentationKey == other.managedPresentationKey
     }
 
     init(text: String,
@@ -602,8 +815,14 @@ struct ElephantoSearchRequest: Hashable {
          iCloudRoot: URL?,
          externalLocations: [ElephantoSearchLocation],
          sort: ElephantoSearchSort = .relevance,
-         sortDirection: ElephantoSearchSortDirection = .ascending) {
-        self.text = text
+         sortDirection: ElephantoSearchSortDirection = .ascending,
+         allowsCloseMatches: Bool = true,
+         managedRoots: ElephantoManagedSearchRoots? = nil,
+         managedPresentationKey: String? = nil) {
+        self.text = ElephantoSearchInputPolicy.bounded(text)
+        self.allowsCloseMatches = allowsCloseMatches
+        self.managedRoots = managedRoots
+        self.managedPresentationKey = managedPresentationKey
         self.location = location
         self.fileFilter = fileFilter
         self.elephantoRoots = elephantoRoots
@@ -677,7 +896,7 @@ struct ElephantoFilenameSearch {
     let kind: Kind
 
     init(_ query: String) {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = ElephantoSearchInputPolicy.bounded(query).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.count >= 2, text.first == "\"", text.last == "\"" {
             name = String(text.dropFirst().dropLast())
             kind = .any
@@ -702,15 +921,192 @@ struct ElephantoFilenameSearch {
     }
 }
 
+/// A short, literal Spotlight shortlist followed by one-edit checks on filename
+/// words. Never search file contents, rewrite the input, or enumerate a folder.
+struct ElephantoCloseFilenameSearch {
+    static let candidateLimit = 128
+    static let timeout: TimeInterval = 0.55
+
+    let scopes: [URL]
+    private let matcher: ElephantoCloseNameMatcher
+    private let blocked: [String]
+
+    init?(_ request: ElephantoSearchRequest, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        guard request.allowsCloseMatches, !request.text.contains("\"") else { return nil }
+        guard let matcher = ElephantoCloseNameMatcher(ElephantoFilenameSearch(request.text).name) else { return nil }
+        let homePath = home.standardizedFileURL.path
+        let components = homePath.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+        guard home.isFileURL, components.count == 3, components[0].isEmpty,
+              components[1] == "Users", !components[2].isEmpty else { return nil }
+        let excluded = [homePath + "/Library/CloudStorage", homePath + "/Library/Mobile Documents"]
+            + ([request.iCloudRoot].compactMap { $0 } + request.externalLocations.compactMap(\.url))
+                .map { $0.standardizedFileURL.path }
+        let roots: [URL]
+        switch request.location.kind {
+        case .mac, .all:
+            // LocalComputerScope includes removable volumes and remote homes.
+            // Narrow suggestions to Home, even when exact search covered more.
+            roots = [home]
+        case .elephanto:
+            // An empty Spotlight scope means *everywhere*. Never fall back to
+            // Home if no current plan root is eligible.
+            roots = request.elephantoRoots.filter { root in
+                let path = root.standardizedFileURL.path
+                return root.isFileURL && Self.contains(homePath, path)
+                    && !excluded.contains { Self.contains($0, path) }
+            }
+        case .iCloud, .external: return nil
+        }
+        guard !roots.isEmpty else { return nil }
+        self.scopes = roots
+        self.matcher = matcher
+        self.blocked = excluded
+    }
+
+    private static func contains(_ root: String, _ path: String) -> Bool {
+        path == root || path.hasPrefix(root + "/")
+    }
+
+    func includes(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        return url.isFileURL && !url.pathComponents.dropFirst().contains { $0.hasPrefix(".") }
+            && !blocked.contains { Self.contains($0, path) }
+            && scopes.contains { Self.contains($0.standardizedFileURL.path, path) }
+    }
+
+    var predicate: NSPredicate {
+        let word = matcher.word
+        func literal(_ letters: ArraySlice<Character>) -> NSPredicate {
+            NSPredicate(format: "%K CONTAINS[cd] %@", NSMetadataItemFSNameKey, String(letters))
+        }
+        // Removing one query character leaves two intact literals on either
+        // side of a missing, extra or replaced letter. A swap can break both
+        // halves, so also include the complete swapped spelling explicitly.
+        var alternatives: [NSPredicate] = []
+        for i in word.indices {
+            let terms = [word[..<i], word[(i + 1)...]].filter { !$0.isEmpty }.map(literal)
+            // Spotlight rejects a one-child AND. At either edge the surviving
+            // fragment is already the entire condition; pass it directly.
+            if terms.count == 1 { alternatives.append(terms[0]) }
+            else { alternatives.append(NSCompoundPredicate(andPredicateWithSubpredicates: terms)) }
+            if i > 0, word[i] != word[i - 1] {
+                var swapped = word
+                swapped.swapAt(i - 1, i)
+                alternatives.append(literal(swapped[...]))
+            }
+        }
+        return NSCompoundPredicate(orPredicateWithSubpredicates: alternatives)
+    }
+
+    func matches(_ title: String) -> Bool { matcher.matches(title) }
+}
+
+/// Local one-edit comparison reused with different candidate scopes. Only the
+/// caller decides after which exact lookup to use it and what candidates to read.
+struct ElephantoCloseNameMatcher: Sendable {
+    fileprivate let word: [Character]
+
+    init?(_ name: String, minimumLength: Int = 6) {
+        let letters = Array(Self.fold(name.trimmingCharacters(in: .whitespacesAndNewlines)))
+        // Multi-word input, quoted names, paths, extensions and numbers stay literal.
+        guard (minimumLength...24).contains(letters.count), letters.allSatisfy({ $0.isLetter }),
+              Set(letters).count >= 3 else { return nil }
+        word = letters
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    func matches(_ title: String) -> Bool {
+        guard title.utf8.count <= ElephantoSearchInputPolicy.maximumUTF8Bytes else { return false }
+        return Self.fold(title).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains { token in
+            guard abs(token.count - word.count) <= 1 else { return false }
+            let other = Array(token)
+            var i = 0
+            while i < min(word.count, other.count), word[i] == other[i] { i += 1 }
+            if word.count != other.count {
+                return word.count > other.count
+                    ? word.dropFirst(i + 1).elementsEqual(other.dropFirst(i))
+                    : word.dropFirst(i).elementsEqual(other.dropFirst(i + 1))
+            }
+            guard i < word.count else { return false } // exact matches are handled in pass one
+            if word.dropFirst(i + 1).elementsEqual(other.dropFirst(i + 1)) { return true }
+            return i + 1 < word.count && word[i] == other[i + 1] && word[i + 1] == other[i]
+                && word.dropFirst(i + 2).elementsEqual(other.dropFirst(i + 2))
+        }
+    }
+}
+
+/// App-owned Spotlight scope. Ordinary This Mac/All Locations file discovery
+/// does not use this policy; hiding a plan is not filesystem access protection.
+struct ElephantoManagedSearchRoots: Hashable, Sendable {
+    let searchURLs: [URL]
+    private let visiblePaths: [String]
+    private let hiddenPaths: [String]
+
+    init(visible: [URL], hidden: [URL]) {
+        searchURLs = visible
+        visiblePaths = Self.paths(visible)
+        hiddenPaths = Self.paths(hidden)
+    }
+
+    private static func paths(_ roots: [URL]) -> [String] {
+        Array(Set(roots.flatMap { root in
+            [managedPath(root), managedPath(root.resolvingSymlinksInPath())]
+        })).sorted { $0.count == $1.count ? $0 < $1 : $0.count > $1.count }
+    }
+
+    private static func managedPath(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        let dataVolume = "/System/Volumes/Data"
+        // Spotlight can return the Data-volume spelling of a root mounted
+        // at the normal system path. Compare both ownership sides consistently.
+        if path == dataVolume { return "/" }
+        return path.hasPrefix(dataVolume + "/") ? String(path.dropFirst(dataVolume.count)) : path
+    }
+
+    private static func contains(_ root: String, _ path: String) -> Bool {
+        root == path || path.hasPrefix(root == "/" ? "/" : root + "/")
+    }
+
+    func includes(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let path = Self.managedPath(url)
+        guard let visible = visiblePaths.first(where: { Self.contains($0, path) }) else { return false }
+        // A more specific hidden subtree must not leak through a visible parent.
+        // An identical or more specific explicitly visible root is shared.
+        return hiddenPaths.first { Self.contains($0, path) }.map { $0.count <= visible.count } ?? true
+    }
+}
+
 /// Pure search helpers keep filesystem/path matching independent from SwiftUI view state.
 enum ElephantoSearchSupport {
+    static let archiveRecoveryAction = ElephantoSearchResult(
+        id: "action:archiveSearch", title: "Search retained archives in Restore",
+        subtitle: nil, detail: nil, systemImage: "archivebox",
+        category: .quickActions, destination: .page(.restore), fileType: "App Page")
+
     static func filenamePredicate(_ query: String) -> NSPredicate {
         NSPredicate(format: "%K CONTAINS[cd] %@", NSMetadataItemFSNameKey, ElephantoFilenameSearch(query).name)
     }
     static func roots(for schedules: [InstalledSchedule],
                       fileManager: FileManager = .default) -> [URL] {
         var seen = Set<String>()
-        return schedules.flatMap { schedule in
+        return configuredRoots(for: schedules).filter {
+            seen.insert($0.path).inserted && fileManager.fileExists(atPath: $0.path)
+        }
+    }
+
+    static func managedRoots(for all: [InstalledSchedule], visibleIDs: Set<String>) -> ElephantoManagedSearchRoots {
+        ElephantoManagedSearchRoots(
+            visible: roots(for: all.filter { visibleIDs.contains($0.id) }),
+            hidden: configuredRoots(for: all.filter { !visibleIDs.contains($0.id) })
+        )
+    }
+
+    private static func configuredRoots(for schedules: [InstalledSchedule]) -> [URL] {
+        schedules.flatMap { schedule in
             var paths = [schedule.config.source]
             paths.append(contentsOf: schedule.config.destinationTargets)
             paths.append(contentsOf: schedule.config.destinationTargets.flatMap {
@@ -720,7 +1116,6 @@ enum ElephantoSearchSupport {
         }
         .filter { !$0.isEmpty }
         .map { URL(fileURLWithPath: $0).standardizedFileURL }
-        .filter { seen.insert($0.path).inserted && fileManager.fileExists(atPath: $0.path) }
     }
 
     static func scheduleResults(for query: String,
@@ -879,8 +1274,19 @@ enum ElephantoSearchStatus: Equatable {
     case searching
     case ready
     case fileSearchFailed
+    case fileSearchIncomplete
     case noResults
     case unavailable(String)
+}
+
+enum ElephantoSearchResultWording {
+    static func total(_ count: Int) -> String {
+        count == 1 ? "1 result" : "\(count) results"
+    }
+
+    static func copyHelp(_ count: Int) -> String {
+        count == 1 ? "Copy 1 search result" : "Copy all \(count) search results"
+    }
 }
 
 enum ElephantoSearchMetadata {
@@ -892,6 +1298,10 @@ enum ElephantoSearchMetadata {
             || typeIdentifiers.contains(UTType.directory.identifier)
     }
 }
+
+/// Only an in-memory test query can publish synthetic metadata while the
+/// controller is passive. The controller never calls start() in this mode.
+protocol ElephantoInMemoryMetadataQuery: AnyObject {}
 
 @MainActor
 final class ElephantoSearchController: NSObject, ObservableObject {
@@ -912,7 +1322,9 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         let request: ElephantoSearchRequest
         let candidates: [MetadataCandidate]
         let capturedAt: TimeInterval
+        var closeCandidates: [MetadataCandidate]? = nil
     }
+    private var activeCloseSearch: ElephantoCloseFilenameSearch?
     private var metadataSnapshot: MetadataSnapshot?
     private var refinementTask: Task<Void, Never>?
     private var scheduledRevision = UUID()
@@ -921,20 +1333,22 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         let query: NSMetadataQuery
         let request: ElephantoSearchRequest
         let candidateCount: Int
-        let gatheredCompletely: Bool
+        var gatheredCompletely: Bool
         var nextIndex = 0
         var found: [MetadataCandidate] = []
         var seenPaths = Set<String>()
         var task: Task<Void, Never>?
 
-        init(query: NSMetadataQuery, request: ElephantoSearchRequest) {
+        init(query: NSMetadataQuery, request: ElephantoSearchRequest, finished: Bool, limit: Int) {
             self.query = query
             self.request = request
-            candidateCount = query.resultCount
-            gatheredCompletely = !query.isGathering
+            let count = query.resultCount
+            candidateCount = min(count, limit)
+            gatheredCompletely = finished && !query.isGathering && count <= limit
         }
     }
 
+    @Published private(set) var showingCloseMatches = false
     @Published private(set) var results: [ElephantoSearchResult] = []
     @Published private(set) var status: ElephantoSearchStatus = .idle
     @Published private(set) var totalResultCount = 0
@@ -942,9 +1356,64 @@ final class ElephantoSearchController: NSObject, ObservableObject {
     @Published private(set) var externalLocations: [ElephantoSearchLocation] = []
     @Published private(set) var iCloudRoot: URL?
 
+    private struct FeedbackKey: Equatable {
+        let text: String
+        let location: ElephantoSearchLocation
+        let filter: ElephantoSearchFileFilter
+    }
+    private struct EmptyFeedback {
+        let key: FeedbackKey
+        let token: UUID
+    }
+    @Published private var emptyFeedback: EmptyFeedback?
+
+    func noResultsFeedbackToken(text: String, location: ElephantoSearchLocation,
+                                filter: ElephantoSearchFileFilter) -> UUID? {
+        guard status == .noResults, let emptyFeedback,
+              emptyFeedback.key == FeedbackKey(text: ElephantoSearchInputPolicy.bounded(text),
+                  location: location, filter: filter) else { return nil }
+        return emptyFeedback.token
+    }
+
+    func repeatNoResultsFeedback(text: String, location: ElephantoSearchLocation,
+                                 filter: ElephantoSearchFileFilter) -> Bool {
+        guard noResultsFeedbackToken(text: text, location: location, filter: filter) != nil,
+              let feedback = emptyFeedback else { return false }
+        emptyFeedback = EmptyFeedback(key: feedback.key, token: UUID())
+        return true
+    }
+
+    func resultsAreCurrent(text: String, location: ElephantoSearchLocation,
+                           filter: ElephantoSearchFileFilter) -> Bool {
+        guard let publishedRequest else { return false }
+        return publishedRequest.text == ElephantoSearchInputPolicy.bounded(text)
+            && publishedRequest.location == location && publishedRequest.fileFilter == filter
+    }
+
+    func canUsePublishedResults(for request: ElephantoSearchRequest) -> Bool {
+        publishedRequest == request || snapshotAllowsActions
+    }
+
+    func canUseResult(_ result: ElephantoSearchResult) -> Bool {
+        (publishedRequest != nil || snapshotAllowsActions) && results.contains(result)
+    }
+
+    func isWorking(on request: ElephantoSearchRequest) -> Bool {
+        activeRequest == request && (metadataQuery != nil || refinementTask != nil)
+    }
+
+    private var publishedRequest: ElephantoSearchRequest?
+    private var snapshotAllowsActions = false
+
+    private let closeSearchHome: URL
+    private let makeMetadataQuery: () -> NSMetadataQuery
     private let startMetadataQuery: (NSMetadataQuery) -> Bool
+    private let exactSearchTimeout: TimeInterval
+    private let metadataAttribute: (Any, String) -> Any?
     private var metadataQuery: NSMetadataQuery?
     private var notificationTokens: [NSObjectProtocol] = []
+    let passiveFixture: Bool
+    private let volumeCenter: NotificationCenter?
     private var volumeNotificationTokens: [NSObjectProtocol] = []
     private var locationRefreshTask: Task<Void, Never>?
     private var lastLocationRefresh = Date.distantPast
@@ -960,7 +1429,7 @@ final class ElephantoSearchController: NSObject, ObservableObject {
     private var metadataConsumption: MetadataConsumption?
 
     var hasCompletedResults: Bool {
-        status == .ready || (status == .fileSearchFailed && !results.isEmpty)
+        status == .ready || ((status == .fileSearchFailed || status == .fileSearchIncomplete) && !results.isEmpty)
     }
 
     var totalPages: Int {
@@ -973,21 +1442,38 @@ final class ElephantoSearchController: NSObject, ObservableObject {
     var hasNextPage: Bool { currentPageIndex + 1 < totalPages }
 
     var pageSummary: String {
-        guard totalResultCount > 0, !results.isEmpty else { return "0 results" }
+        guard totalResultCount > 0, !results.isEmpty else { return ElephantoSearchResultWording.total(0) }
         let first = currentPageIndex * Self.pageSize + 1
         let last = min(first + results.count - 1, totalResultCount)
         return "\(first)–\(last) of \(totalResultCount)"
     }
 
     var allResultsClipboardText: String {
-        ElephantoSearchClipboard.text(for: allResults)
+        guard publishedRequest != nil || snapshotAllowsActions else { return "" }
+        return ElephantoSearchClipboard.text(for: allResults)
     }
 
-    init(startMetadataQuery: @escaping (NSMetadataQuery) -> Bool = { $0.start() }) {
-        self.startMetadataQuery = startMetadataQuery
+    init(closeSearchHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+         passiveFixture: Bool = false,
+         fixtureVolumeCenter: NotificationCenter? = nil,
+         makeMetadataQuery: @escaping () -> NSMetadataQuery = { NSMetadataQuery() },
+         startMetadataQuery: @escaping (NSMetadataQuery) -> Bool = { $0.start() },
+         exactSearchTimeout: TimeInterval = 8,
+         metadataAttribute: @escaping (Any, String) -> Any? = { item, key in
+             (item as? NSMetadataItem)?.value(forAttribute: key)
+         }) {
+        self.exactSearchTimeout = exactSearchTimeout
+        self.metadataAttribute = metadataAttribute
+        self.closeSearchHome = closeSearchHome
+        self.makeMetadataQuery = makeMetadataQuery
+        self.passiveFixture = passiveFixture
+        self.volumeCenter = passiveFixture ? fixtureVolumeCenter : NSWorkspace.shared.notificationCenter
+        self.startMetadataQuery = passiveFixture ? { $0 is ElephantoInMemoryMetadataQuery } : startMetadataQuery
         super.init()
-        refreshAvailableLocationsInBackground(force: true)
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        // A snapshot seeded after initialization is too late to prevent live discovery.
+        usesSnapshotLocations = passiveFixture
+        if !passiveFixture { refreshAvailableLocationsInBackground(force: true) }
+        guard let workspaceCenter = volumeCenter else { return }
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
                      NSWorkspace.didRenameVolumeNotification] {
             volumeNotificationTokens.append(workspaceCenter.addObserver(
@@ -1007,8 +1493,7 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         timeoutWorkItem?.cancel()
         metadataQuery?.stop()
         notificationTokens.forEach(NotificationCenter.default.removeObserver)
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        volumeNotificationTokens.forEach(workspaceCenter.removeObserver)
+        if let volumeCenter { volumeNotificationTokens.forEach(volumeCenter.removeObserver) }
     }
 
     func refreshAvailableLocations(fileManager: FileManager = .default) {
@@ -1068,12 +1553,23 @@ final class ElephantoSearchController: NSObject, ObservableObject {
 
     func scheduleSearch(_ request: ElephantoSearchRequest,
                         supplemental: [ElephantoSearchResult],
-                        delay: TimeInterval = 0.25) {
+                        delay: TimeInterval = ElephantoSearchTyping.interval) {
         debounceWorkItem?.cancel()
+        if let emptyFeedback,
+           emptyFeedback.key != FeedbackKey(text: request.text, location: request.location, filter: request.fileFilter) {
+            // Drop the old token during debounce, including an A → B → A edit.
+            self.emptyFeedback = nil
+        }
+        snapshotAllowsActions = false
+        if publishedRequest != request || supplementalResults != supplemental || showingCloseMatches {
+            // Never leave stale names, paths, or actions live during debounce.
+            replaceResults([], status: .searching)
+        }
         // Debounce starting new work, but revoke the old request's right to
         // publish immediately. Preserve an in-flight equivalent Spotlight query.
-        if metadataQuery != nil || refinementTask != nil, let activeRequest, activeRequest != request {
-            if metadataQuery != nil, request.sharesMetadataQuery(with: activeRequest) {
+        if metadataQuery != nil || refinementTask != nil, let activeRequest,
+           activeRequest != request || supplementalResults != supplemental {
+            if metadataQuery != nil, activeCloseSearch == nil, request.sharesMetadataQuery(with: activeRequest) {
                 self.activeRequest = request
                 supplementalResults = supplemental
             } else {
@@ -1107,11 +1603,13 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         refinementTask?.cancel()
         refinementTask = nil
         metadataSnapshot = nil
+        snapshotAllowsActions = false
         debounceWorkItem?.cancel()
         cancelMetadataQuery()
         activeRequest = nil
         activeRequestID = nil
         supplementalResults = []
+        emptyFeedback = nil
         replaceResults([], status: .idle)
     }
 
@@ -1122,14 +1620,18 @@ final class ElephantoSearchController: NSObject, ObservableObject {
                           externalLocations: [ElephantoSearchLocation],
                           currentPageIndex: Int = 0,
                           metadataRequest: ElephantoSearchRequest? = nil,
-                          metadataCandidates: [MetadataCandidate] = []) {
+                          metadataCandidates: [MetadataCandidate] = [],
+                          closeCandidates: [MetadataCandidate]? = nil) {
         usesSnapshotLocations = true
+        snapshotAllowsActions = status == .idle || status == .ready
+            || status == .fileSearchFailed || status == .fileSearchIncomplete
         refinementTask?.cancel()
         cancelMetadataQuery()
         metadataSnapshot = metadataRequest.map {
             MetadataSnapshot(request: $0, candidates: metadataCandidates,
-                capturedAt: ProcessInfo.processInfo.systemUptime)
+                capturedAt: ProcessInfo.processInfo.systemUptime, closeCandidates: closeCandidates)
         }
+        emptyFeedback = nil
         replaceResults(results, status: status, pageIndex: currentPageIndex)
         self.iCloudRoot = iCloudRoot
         self.externalLocations = externalLocations
@@ -1149,11 +1651,17 @@ final class ElephantoSearchController: NSObject, ObservableObject {
 
     private func performSearch(_ request: ElephantoSearchRequest,
                                supplemental: [ElephantoSearchResult]) {
+        snapshotAllowsActions = false
+        if publishedRequest != request || supplementalResults != supplemental || showingCloseMatches {
+            replaceResults([], status: .searching)
+        }
         let text = ElephantoFilenameSearch(request.text).name
+        let feedbackKey = FeedbackKey(text: request.text, location: request.location, filter: request.fileFilter)
+        if emptyFeedback?.key != feedbackKey { emptyFeedback = nil }
         let locationAvailable = text.count < 2 || (request.location.kind == .iCloud ? request.iCloudRoot != nil
             : request.location.kind == .external
                 ? request.location.url.map { FileManager.default.fileExists(atPath: $0.path) } == true : true)
-        if text.count >= 2, locationAvailable, let activeRequest, metadataQuery != nil,
+        if text.count >= 2, locationAvailable, let activeRequest, metadataQuery != nil, activeCloseSearch == nil,
            request.sharesMetadataQuery(with: activeRequest) {
             // The filename query is unchanged. Finish it using the latest filter/sort.
             self.activeRequest = request
@@ -1174,8 +1682,6 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         metadataSnapshot = nil
         cancelMetadataQuery()
         activeRequest = request
-        let requestID = UUID()
-        activeRequestID = requestID
         supplementalResults = supplemental
 
         guard !text.isEmpty else {
@@ -1185,22 +1691,30 @@ final class ElephantoSearchController: NSObject, ObservableObject {
                 direction: request.sortDirection,
                 query: text
             )
-            replaceResults(sorted, status: .idle)
+            replaceResults(sorted, status: .idle, publishFor: request)
             return
         }
         guard text.count >= 2 else {
-            replaceResults([], status: .needsMoreCharacters)
+            replaceResults([], status: .needsMoreCharacters, publishFor: request)
+            return
+        }
+
+        // A visibility/configuration change immediately invalidates the
+        // previous roots. Do not use global scope or announce a false miss while
+        // the replacement set is still being discovered off the main thread.
+        if request.location.kind == .elephanto, request.managedPresentationKey != nil, request.managedRoots == nil {
+            replaceResults([], status: .searching)
             return
         }
 
         let scopes = metadataScopes(for: request)
         if request.location.kind == .iCloud, request.iCloudRoot == nil {
-            replaceResults([], status: .unavailable("iCloud Drive is not available on this Mac."))
+            replaceResults([], status: .unavailable("iCloud Drive is not available on this Mac."), publishFor: request)
             return
         }
         if request.location.kind == .external,
            request.location.url.map({ FileManager.default.fileExists(atPath: $0.path) }) != true {
-            replaceResults([], status: .unavailable("The selected external device is no longer connected."))
+            replaceResults([], status: .unavailable("The selected external device is no longer connected."), publishFor: request)
             return
         }
         if scopes.isEmpty {
@@ -1222,11 +1736,19 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         )
         replaceResults(pendingResults, status: .searching)
 
-        let query = NSMetadataQuery()
+        startLookup(request, scopes: scopes)
+    }
+
+    private func startLookup(_ request: ElephantoSearchRequest, scopes: [Any],
+                             close: ElephantoCloseFilenameSearch? = nil) {
+        let requestID = UUID()
+        activeRequestID = requestID
+        activeCloseSearch = close
+        let query = makeMetadataQuery()
         query.searchScopes = scopes
         // Parse the original input once; parsing an already unquoted name would
         // mistake a literal trailing "file" for a qualifier.
-        query.predicate = ElephantoSearchSupport.filenamePredicate(request.text)
+        query.predicate = close?.predicate ?? ElephantoSearchSupport.filenamePredicate(request.text)
         metadataQuery = query
 
         let finished = NotificationCenter.default.addObserver(
@@ -1242,11 +1764,29 @@ final class ElephantoSearchController: NSObject, ObservableObject {
             }
         }
         notificationTokens = [finished]
+        if close != nil {
+            query.notificationBatchingInterval = 0.05
+            let progress = NotificationCenter.default.addObserver(
+                forName: .NSMetadataQueryGatheringProgress, object: query, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.activeRequestID == requestID, let query = self.metadataQuery,
+                          query.resultCount > ElephantoCloseFilenameSearch.candidateLimit else { return }
+                    self.consume(query: query, finished: false)
+                }
+            }
+            notificationTokens.append(progress)
+        }
 
         guard startMetadataQuery(query) else {
             cancelMetadataQuery()
-            // The ordered local matches above do not depend on Spotlight.
-            status = .fileSearchFailed
+            // An optional spelling pass failing does not mean the exact search failed.
+            if close != nil { finish(with: [], gatheredCompletely: false, close: true) }
+            else if let current = activeRequest {
+                // Spotlight could not start, but all ranked local results remain
+                // available. The visible page is only a slice of that snapshot.
+                replaceResults(allResults, status: .fileSearchFailed, publishFor: current)
+            }
             return
         }
 
@@ -1255,11 +1795,12 @@ final class ElephantoSearchController: NSObject, ObservableObject {
                 guard let self,
                       self.activeRequestID == requestID,
                       let query = self.metadataQuery else { return }
-                self.consume(query: query)
+                self.consume(query: query, finished: false)
             }
         }
         timeoutWorkItem = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
+        let duration = close == nil ? exactSearchTimeout : ElephantoCloseFilenameSearch.timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: timeout)
     }
 
     private func metadataScopes(for request: ElephantoSearchRequest) -> [Any] {
@@ -1278,7 +1819,7 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         }
     }
 
-    private func consume(query: NSMetadataQuery) {
+    private func consume(query: NSMetadataQuery, finished: Bool = true) {
         guard query === metadataQuery, let request = activeRequest else { return }
         guard metadataConsumption == nil else { return }
         query.disableUpdates()
@@ -1288,7 +1829,8 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         notificationTokens.forEach(NotificationCenter.default.removeObserver)
         notificationTokens = []
 
-        let consumption = MetadataConsumption(query: query, request: request)
+        let consumption = MetadataConsumption(query: query, request: request, finished: finished,
+            limit: activeCloseSearch == nil ? Int.max : ElephantoCloseFilenameSearch.candidateLimit)
         metadataConsumption = consumption
         enqueueMetadataBatch(consumption)
     }
@@ -1310,15 +1852,26 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         )
 
         for index in consumption.nextIndex..<batchEnd {
-            guard let item = consumption.query.result(at: index) as? NSMetadataItem,
-                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
-            let url = URL(fileURLWithPath: path).standardizedFileURL
+            let item = consumption.query.result(at: index)
+            guard let path = metadataAttribute(item, NSMetadataItemPathKey) as? String,
+                  path.hasPrefix("/") else {
+                consumption.gatheredCompletely = false
+                continue
+            }
+            let url = (activeCloseSearch == nil ? URL(fileURLWithPath: path)
+                : URL(fileURLWithPath: path, isDirectory: false)).standardizedFileURL
+            guard consumption.request.includesMetadataURL(url) else { continue }
+            if let close = activeCloseSearch, !close.includes(url) { continue }
             guard !isHidden(url: url), consumption.seenPaths.insert(url.path).inserted else { continue }
 
-            let typeIdentifiers = item.value(forAttribute: NSMetadataItemContentTypeTreeKey) as? [String] ?? []
+            let typeIdentifiers = metadataAttribute(item, NSMetadataItemContentTypeTreeKey) as? [String] ?? []
             let isDirectory: Bool
             if let classified = ElephantoSearchMetadata.directoryClassification(typeIdentifiers: typeIdentifiers) {
                 isDirectory = classified
+            } else if activeCloseSearch != nil {
+                // Keep the optional pass metadata-only, even on cloud placeholders.
+                consumption.gatheredCompletely = false
+                continue
             } else {
                 isDirectory = await Task.detached(priority: .userInitiated) {
                     (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
@@ -1326,9 +1879,9 @@ final class ElephantoSearchController: NSObject, ObservableObject {
                 guard !Task.isCancelled, metadataConsumption === consumption,
                       metadataQuery === consumption.query else { return }
             }
-            let byteCount = (item.value(forAttribute: NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value
-            let modifiedAt = item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date
-            let createdAt = item.value(forAttribute: NSMetadataItemFSCreationDateKey) as? Date
+            let byteCount = (metadataAttribute(item, NSMetadataItemFSSizeKey) as? NSNumber)?.int64Value
+            let modifiedAt = metadataAttribute(item, NSMetadataItemFSContentChangeDateKey) as? Date
+            let createdAt = metadataAttribute(item, NSMetadataItemFSCreationDateKey) as? Date
             let fileType = isDirectory ? "Folder" : (url.pathExtension.isEmpty ? "File" : url.pathExtension.uppercased())
             let result = ElephantoSearchResult(
                 id: "file:\(url.path)",
@@ -1360,17 +1913,24 @@ final class ElephantoSearchController: NSObject, ObservableObject {
               metadataQuery === consumption.query else { return }
         let request = activeRequest ?? consumption.request
         let candidates = consumption.found
-        // A timeout can yield partial gathering; never reuse it as a complete snapshot.
+        let close = activeCloseSearch
+        // Partial results never become a complete snapshot. Refinements always
+        // try the original exact candidates before any spelling suggestions.
         if consumption.gatheredCompletely {
-            metadataSnapshot = MetadataSnapshot(request: request, candidates: candidates,
-                capturedAt: ProcessInfo.processInfo.systemUptime)
+            if close != nil { metadataSnapshot?.closeCandidates = candidates }
+            else {
+                metadataSnapshot = MetadataSnapshot(request: request, candidates: candidates,
+                    capturedAt: ProcessInfo.processInfo.systemUptime)
+            }
         }
         cancelMetadataQuery()
-        refine(candidates, request: request, supplemental: supplementalResults)
+        refine(candidates, request: request, supplemental: supplementalResults,
+            gatheredCompletely: consumption.gatheredCompletely, close: close)
     }
 
     private func refine(_ candidates: [MetadataCandidate], request: ElephantoSearchRequest,
-                        supplemental: [ElephantoSearchResult]) {
+                        supplemental: [ElephantoSearchResult], gatheredCompletely: Bool = true,
+                        close: ElephantoCloseFilenameSearch? = nil) {
         let requestID = UUID()
         activeRequestID = requestID
         status = .searching
@@ -1380,7 +1940,8 @@ final class ElephantoSearchController: NSObject, ObservableObject {
                 let filename = ElephantoFilenameSearch(request.text)
                 let files = candidates.compactMap { candidate -> ElephantoSearchResult? in
                     guard !Task.isCancelled, filename.matches(isDirectory: candidate.isDirectory),
-                          let url = candidate.result.fileURL else { return nil }
+                          let url = candidate.result.fileURL, request.includesMetadataURL(url) else { return nil }
+                    if let close, !close.includes(url) || !close.matches(url.lastPathComponent) { return nil }
                     let key = FileClassification(extensionName: url.pathExtension.lowercased(),
                         directory: candidate.isDirectory, typeIdentifiers: candidate.typeIdentifiers)
                     let matches = classifications[key] ?? request.fileFilter.matches(url: url,
@@ -1391,6 +1952,8 @@ final class ElephantoSearchController: NSObject, ObservableObject {
                 }
                 guard !Task.isCancelled else { return [ElephantoSearchResult]() }
                 let combined = (files + supplemental).reduce(into: [String: ElephantoSearchResult]()) { $0[$1.id] = $1 }.values
+                // Suggestions are all one edit away. Keep the selected sort and
+                // the existing stable title/identity tiebreak instead of reranking exact hits.
                 return ElephantoSearchResultSorter.sorted(Array(combined), by: request.sort,
                     direction: request.sortDirection, query: filename.name)
             }
@@ -1399,17 +1962,42 @@ final class ElephantoSearchController: NSObject, ObservableObject {
             } onCancel: { worker.cancel() }
             guard !Task.isCancelled, let self, self.activeRequestID == requestID else { return }
             self.refinementTask = nil
-            self.finish(with: sorted)
+            if close == nil, gatheredCompletely, sorted.isEmpty,
+               let spelling = ElephantoCloseFilenameSearch(request, home: self.closeSearchHome) {
+                if let cached = self.metadataSnapshot?.closeCandidates {
+                    self.refine(cached, request: request, supplemental: [], close: spelling)
+                } else {
+                    self.startLookup(request, scopes: spelling.scopes, close: spelling)
+                }
+                return
+            }
+            self.finish(with: sorted, gatheredCompletely: gatheredCompletely, close: close != nil)
         }
     }
 
-    private func finish(with found: [ElephantoSearchResult]) {
-        replaceResults(found, status: found.isEmpty ? .noResults : .ready)
+    private func finish(with found: [ElephantoSearchResult], gatheredCompletely: Bool = true,
+                        close: Bool = false) {
+        if found.isEmpty, gatheredCompletely, let request = activeRequest {
+            let key = FeedbackKey(text: request.text, location: request.location, filter: request.fileFilter)
+            // Resorts and repaints are the same search; acknowledge it only once.
+            if emptyFeedback?.key != key { emptyFeedback = EmptyFeedback(key: key, token: UUID()) }
+        } else {
+            emptyFeedback = nil
+        }
+        // An optional suggestion pass must not turn a fully completed exact
+        // lookup into a file-search timeout. An incomplete exact pass must never
+        // look like a confirmed miss or a complete hit count.
+        let outcome: ElephantoSearchStatus = !close && !gatheredCompletely
+            ? .fileSearchIncomplete : (found.isEmpty ? .noResults : .ready)
+        replaceResults(found, status: outcome, close: close && !found.isEmpty, publishFor: activeRequest)
     }
 
     private func replaceResults(_ found: [ElephantoSearchResult],
                                 status: ElephantoSearchStatus,
-                                pageIndex: Int = 0) {
+                                pageIndex: Int = 0, close: Bool = false,
+                                publishFor request: ElephantoSearchRequest? = nil) {
+        publishedRequest = request
+        if showingCloseMatches != close { showingCloseMatches = close }
         allResults = found
         totalResultCount = found.count
         let lastPageIndex = max(totalPages - 1, 0)
@@ -1435,6 +2023,7 @@ final class ElephantoSearchController: NSObject, ObservableObject {
         notificationTokens = []
         metadataQuery?.stop()
         metadataQuery = nil
+        activeCloseSearch = nil
         metadataConsumption?.task?.cancel()
         metadataConsumption = nil
         activeRequestID = nil
@@ -1471,12 +2060,20 @@ extension Notification.Name {
 /// A semantic native Search input. SwiftUI's generic AppKitTextField can request
 /// SafariPlatformSupport AutoFill on its first editor session even when both
 /// automatic completion and contentType are disabled before focus.
-private struct HeaderSearchInput: NSViewRepresentable {
+struct ElephantoNativeSearchInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
     let compact: Bool
     let dark: Bool
+    let onLimitRejected: () -> Void
+    var placeholder = "Search files, folders or plans"
+    var accessibilityName = "Search Elephanto"
+    var localWeight: NSFont.Weight = .regular
+    var pointSize: CGFloat? = nil
+    var usesHeaderPlaceholderStyle = false
+    var onEscape: (() -> Void)? = nil
     let onSubmit: () -> Void
+    @Environment(\.isEnabled) private var enabled
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1498,21 +2095,30 @@ private struct HeaderSearchInput: NSViewRepresentable {
             cell.searchButtonCell = nil
             cell.cancelButtonCell = nil
         }
-        field.setAccessibilityLabel("Search Elephanto")
+        field.setAccessibilityLabel(accessibilityName)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
 
     func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
-        field.font = .systemFont(ofSize: compact ? 13 : 14)
+        field.isEnabled = enabled
+        let bounded = ElephantoSearchInputPolicy.bounded(text)
+        if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true,
+           field.stringValue != bounded { field.stringValue = bounded }
+        let font = NSFont.systemFont(ofSize: pointSize ?? (compact ? 13 : 14), weight: localWeight)
+        field.font = font
         field.textColor = .labelColor
-        field.placeholderAttributedString = NSAttributedString(string: "Search Elephanto", attributes: [
-            .font: NSFont.systemFont(ofSize: compact ? 13 : 14),
-            .foregroundColor: dark ? NSColor(calibratedRed: 0.76, green: 0.79, blue: 0.83, alpha: 1)
-                : NSColor.placeholderTextColor
-        ])
+        field.setAccessibilityLabel(accessibilityName)
+        if usesHeaderPlaceholderStyle {
+            field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+                .font: font,
+                .foregroundColor: dark ? NSColor(calibratedRed: 0.76, green: 0.79, blue: 0.83, alpha: 1)
+                    : NSColor.placeholderTextColor
+            ])
+        } else if field.placeholderString != placeholder {
+            field.placeholderString = placeholder
+        }
         // Mouse-down already establishes the editor. Only Command-F and clicks
         // on the surrounding header need a deferred native focus request.
         if isFocused != (field.currentEditor() != nil) {
@@ -1520,7 +2126,7 @@ private struct HeaderSearchInput: NSViewRepresentable {
             // leave SwiftUI's update transaction before touching the responder.
             DispatchQueue.main.async { [weak field, weak coordinator = context.coordinator] in
                 guard let field, let window = field.window, let coordinator else { return }
-                if coordinator.parent.isFocused {
+                if coordinator.parent.isFocused, field.isEnabled {
                     if field.currentEditor() == nil { window.makeFirstResponder(field) }
                 } else if let editor = field.currentEditor(), window.firstResponder === editor {
                     window.makeFirstResponder(nil)
@@ -1530,17 +2136,33 @@ private struct HeaderSearchInput: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, NSSearchFieldDelegate {
-        var parent: HeaderSearchInput
-        init(_ parent: HeaderSearchInput) { self.parent = parent }
+        var parent: ElephantoNativeSearchInput
+        init(_ parent: ElephantoNativeSearchInput) { self.parent = parent }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
             if !parent.isFocused { parent.isFocused = true }
         }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSSearchField else { return }
-            parent.text = field.stringValue
+            guard let field = notification.object as? NSSearchField,
+                  !correctingInput else { return }
+            let editor = field.currentEditor() as? NSTextView
+            // Don’t split uncommitted Japanese, Chinese, or other IME composition.
+            guard editor?.hasMarkedText() != true else { return }
+            let raw = editor?.string ?? field.stringValue
+            let edit = ElephantoSearchInputPolicy.evaluate(raw)
+            let bounded = edit.text
+            if raw != bounded {
+                correctingInput = true
+                if let editor { ElephantoSearchInputPolicy.correctEditor(editor, to: bounded) }
+                field.stringValue = bounded
+                correctingInput = false
+            }
+            if parent.text != bounded { parent.text = bounded }
+            if edit.clipped { parent.onLimitRejected() }
         }
+
+        private var correctingInput = false
 
         func controlTextDidEndEditing(_ notification: Notification) {
             // Search's child panel has its own keyboard scope. Its controls may
@@ -1549,10 +2171,120 @@ private struct HeaderSearchInput: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)), let onEscape = parent.onEscape {
+                onEscape()
+                return true
+            }
             guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
             parent.onSubmit()
             return true
         }
+    }
+}
+
+/// Local filters stay live while typing. Feedback is armed only for the
+/// current text, then waits for an exact, settled empty outcome and a pause.
+struct ElephantoLocalSearchSubmission {
+    let id: UUID
+    let query: String
+    let scope: String
+
+    init?(_ text: String, scope: String) {
+        id = UUID()
+        query = ElephantoSearchInputPolicy.bounded(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.scope = scope
+        guard !query.isEmpty else { return nil }
+    }
+
+    static func updated(_ previous: Self?, text: String, scope: String, explicit: Bool = false) -> Self? {
+        guard let next = Self(text, scope: scope) else { return nil }
+        // An explicit submit is a new attempt. Its token supersedes any live
+        // cue still waiting for the same result, rather than playing both.
+        if !explicit, let previous, previous.query == next.query, previous.scope == scope { return previous }
+        return next
+    }
+
+    func updatingScope(_ scope: String) -> Self {
+        Self(id: id, query: query, scope: scope)
+    }
+
+    private init(id: UUID, query: String, scope: String) {
+        self.id = id
+        self.query = query
+        self.scope = scope
+    }
+
+    func feedbackToken(draft: String, applied: String, scope: String, settledEmpty: Bool) -> UUID? {
+        guard settledEmpty, scope == self.scope,
+              draft.trimmingCharacters(in: .whitespacesAndNewlines) == query,
+              applied.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return nil }
+        return id
+    }
+}
+
+/// Animate only the search field artwork. The popover anchor stays fixed.
+struct ElephantoSearchNoResultsFeedback: ViewModifier {
+    let token: UUID?
+    var dwellMilliseconds = 240
+    var limitToken: UUID? = nil
+    var feedbackQuery: String
+    @State private var handled: UUID?
+    @State private var handledLimit: UUID?
+    @State private var lastLimitFeedback = -Double.infinity
+    @State private var lastLimitFeedbackQuery: String?
+    @State private var shakeStartedAt: Date?
+    private var motion = ElephantoMotion()
+    private static let shakeDuration: Double = 0.24
+
+    private struct Attempt: Equatable {
+        let miss: UUID?
+        let limit: UUID?
+        let query: String
+    }
+
+    func body(content: Content) -> some View {
+        let attempt = Attempt(miss: token, limit: limitToken, query: feedbackQuery)
+        // Explorer disables toolbar layout animations during retained scans.
+        // Advance only the artwork on its own clock so that parent transaction
+        // cannot swallow the shake or move the popover anchor.
+        TimelineView(.animation(paused: shakeStartedAt == nil || !motion.enabled)) { context in
+            let phase = shakeStartedAt.map {
+                min(1, max(0, context.date.timeIntervalSince($0) / Self.shakeDuration))
+            } ?? 0
+            content.modifier(SecureInputRejectionShake(progress: phase, enabled: motion.enabled))
+                .transaction { $0.animation = nil }
+        }
+            .task(id: shakeStartedAt) {
+                guard let start = shakeStartedAt else { return }
+                do { try await Task.sleep(for: .seconds(Self.shakeDuration)) } catch { return }
+                if shakeStartedAt == start { shakeStartedAt = nil }
+            }
+            .task(id: attempt) {
+                guard !Task.isCancelled else { return }
+                // Handle the limit and the match result in order, using the same
+                // rendered query snapshot even when both arrive in one update.
+                if let limit = attempt.limit, handledLimit != limit {
+                    handledLimit = limit
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - lastLimitFeedback >= 0.65 {
+                        lastLimitFeedback = now
+                        lastLimitFeedbackQuery = attempt.query
+                        playFeedback()
+                    }
+                }
+                guard let miss = attempt.miss, miss != handled else { return }
+                do { try await Task.sleep(for: .milliseconds(dwellMilliseconds)) } catch { return }
+                guard !Task.isCancelled, handled != miss else { return }
+                handled = miss
+                if lastLimitFeedbackQuery != attempt.query
+                    || ProcessInfo.processInfo.systemUptime - lastLimitFeedback >= 0.65 { playFeedback() }
+            }
+    }
+
+    private func playFeedback() {
+        ElephantoSoundPlayer.playInputRejection()
+        if motion.enabled { shakeStartedAt = Date() }
     }
 }
 
@@ -1668,40 +2400,45 @@ extension RemindersContentView {
             isSearchFocused = true
             presentSearchOptions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .elephantoDismissSearchFocus)) { _ in
-            dismissSearch(clearQuery: true)
+        .onReceive(NotificationCenter.default.publisher(for: .elephantoDismissSearchFocus)) { note in
+            if note.userInfo?["escape"] as? Bool == true { handleHeaderSearchEscape() }
+            else { dismissSearch(clearQuery: true) }
         }
     }
 
     private func searchField(compact: Bool) -> some View {
-        HStack(spacing: 7) {
+        let visibleRestoreSchedules = presentationVisibleSchedules
+        return HStack(spacing: 7) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").elephantoIconHoverFeedback()
                     .foregroundStyle(ElephantoSecondaryText())
                     .accessibilityHidden(true)
-                HeaderSearchInput(text: $searchText, isFocused: $isSearchFocused,
-                                  compact: compact, dark: colorScheme == .dark) {
+                ElephantoNativeSearchInput(text: $searchText, isFocused: $isSearchFocused,
+                                  compact: compact, dark: colorScheme == .dark,
+                                  onLimitRejected: { searchLimitFeedback = UUID() }, usesHeaderPlaceholderStyle: true) {
                     guard isSearchPresented else { return }
                     openSelectedSearchResult()
                 }
                 .literalTextInput()
                 .frame(height: compact ? 18 : 20)
             }
-            .quickHelp("Search files, folders, Elephanto plans, and backup history.")
+            .quickHelp("Search files, folders, Elephanto plans, and backup history. Up to 255 characters.")
             .contentShape(Rectangle())
             Text("⌘F").font(.caption).foregroundStyle(ElephantoSecondaryText()).accessibilityHidden(true)
             if !searchText.isEmpty {
                 KeyboardButton {
                     playControlSound()
-                    dismissSearch(clearQuery: true)
+                    clearSearchQuery()
+                    isSearchFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
+                        .elephantoIconEntrance()
                         .foregroundStyle(ElephantoSecondaryText())
                 }
                 .elephantoPlainGlassButton(radius: 10)
                 .elephantoKeyboardFocusable()
-                .quickHelp("Close Search")
-                .keyboardControlLabel("Close Search")
+                .quickHelp("Clear the search query without closing Search.")
+                .keyboardControlLabel("Clear Search Query")
             }
         }
         .font(.system(size: compact ? 13 : 14))
@@ -1714,6 +2451,9 @@ extension RemindersContentView {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(isSearchPresented ? blue : borderColor, lineWidth: isSearchPresented ? 1.5 : 1)
         }
+        .modifier(ElephantoSearchNoResultsFeedback(token: isSearchPresented && !isDismissingSearch
+            ? searchController.noResultsFeedbackToken(text: searchText, location: searchLocation,
+                filter: searchFileFilter) : nil, limitToken: searchLimitFeedback, feedbackQuery: searchText))
         .contentShape(Rectangle())
         .background {
             // The complete Search surface opens the editor, including its
@@ -1733,16 +2473,39 @@ extension RemindersContentView {
             isSearchPresented = true
             refreshSearchResults(immediate: searchText.isEmpty)
         }
+        .onChange(of: searchRootDiscoveryKey) { _ in
+            guard isSearchPresented, searchLocation.kind == .elephanto || searchLocation.kind == .all else { return }
+            selectedSearchResultID = nil
+            searchController.cancel()
+            refreshSearchResults(immediate: true)
+        }
+        .onChange(of: presentationHiddenPlanCount == 0) { _ in
+            // Preserve the existing ordinary filename and close-match policy.
+            guard isSearchPresented, searchLocation.kind == .mac else { return }
+            refreshSearchResults(immediate: true)
+        }
+        .onChange(of: controller.selectedScheduleID) { _ in
+            guard isSearchPresented, searchLocation.kind == .elephanto || searchLocation.kind == .all else { return }
+            refreshSearchResults(immediate: true)
+        }
         .onChange(of: searchLocation) { _ in refreshSearchResults() }
         .onChange(of: searchFileFilter) { _ in refreshSearchResults(immediate: true) }
         .onChange(of: searchSort) { _ in refreshSearchResults(immediate: true) }
         .onChange(of: searchSortDirection) { _ in refreshSearchResults(immediate: true) }
         .onChange(of: searchController.externalLocations) { locations in
+            guard isSearchPresented else { return }
             if searchLocation.kind == .external,
                !locations.contains(where: { $0.id == searchLocation.id }) {
                 searchLocation = .elephanto
-                refreshSearchResults(immediate: true)
             }
+            refreshSearchResults(immediate: true)
+        }
+        .onChange(of: searchController.iCloudRoot) { root in
+            guard isSearchPresented else { return }
+            if searchLocation.kind == .iCloud {
+                searchLocation = root.map { .iCloud(url: $0) } ?? .elephanto
+            }
+            refreshSearchResults(immediate: true)
         }
         .background(ElephantoAnchoredSearchPanel(isPresented: $isSearchPresented, compact: compact,
             footerHeight: (searchController.hasCompletedResults && searchController.totalPages > 1 ? 26 : 0)
@@ -1761,7 +2524,7 @@ extension RemindersContentView {
                 fullDiskAccessGranted: controller.fullDiskAccessGranted,
                 onOpen: openSearchResult,
                 onReveal: revealSearchResult,
-                canRestore: { restoreRequest(for: $0) != nil },
+                canRestore: { ElephantoSearchSupport.restoreRequest(for: $0, schedules: visibleRestoreSchedules) != nil },
                 onRestore: restoreSearchResult,
                 onSearchAll: {
                     searchLocation = .all
@@ -1771,7 +2534,12 @@ extension RemindersContentView {
                 onClose: {
                     dismissSearch(clearQuery: true)
                 },
-                onRetrySearch: { refreshSearchResults(immediate: true) }
+                onClearQuery: clearSearchQuery,
+                onRetrySearch: { refreshSearchResults(immediate: true) },
+                resultContextIsCurrent: {
+                    isSearchPresented && !isDismissingSearch
+                        && searchController.canUsePublishedResults(for: currentElephantoSearchRequest)
+                }
             )
             .transaction { transaction in
                 // Search must remain stable even if a surrounding view starts
@@ -1787,9 +2555,7 @@ extension RemindersContentView {
                 dismissSearch(clearQuery: true, fromPanel: true)
             }
         }
-        .onExitCommand {
-            dismissSearch(clearQuery: true)
-        }
+        .onExitCommand(perform: handleHeaderSearchEscape)
         .keyboardControlLabel("Search Elephanto, this Mac, iCloud, and external devices")
     }
 
@@ -1800,13 +2566,16 @@ extension RemindersContentView {
         isSearchPresented = true
     }
 
+    private func handleHeaderSearchEscape() {
+        if !searchText.isEmpty { clearSearchQuery() }
+        else { dismissSearch(clearQuery: true) }
+    }
+
     func clearSearchQuery() {
         guard !searchText.isEmpty else { return }
-        suppressSearchPresentation = true
+        selectedSearchResultID = nil
         searchText = ""
-        DispatchQueue.main.async {
-            suppressSearchPresentation = false
-        }
+        refreshSearchResults(immediate: true)
     }
 
     func dismissSearch(clearQuery: Bool, fromPanel: Bool = false) {
@@ -1844,17 +2613,30 @@ extension RemindersContentView {
         refreshSearchResults(immediate: immediate)
     }
 
-    func refreshSearchResults(immediate: Bool = false) {
-        let request = ElephantoSearchRequest(
+    private var currentElephantoSearchRequest: ElephantoSearchRequest {
+        let managed = searchLocation.kind == .elephanto || searchLocation.kind == .all
+        let discoveryKey = managed ? searchRootDiscoveryKey : nil
+        let roots = searchLocation.kind == .elephanto && discoveredSearchRoots?.key == discoveryKey
+            ? discoveredSearchRoots?.roots : nil
+        return ElephantoSearchRequest(
             text: searchText,
             location: searchLocation,
             fileFilter: searchFileFilter,
-            elephantoRoots: searchLocation.kind == .elephanto || searchLocation.kind == .all ? elephantoSearchRoots : [],
+            elephantoRoots: roots?.searchURLs ?? [],
             iCloudRoot: searchController.iCloudRoot,
             externalLocations: searchController.externalLocations,
             sort: searchSort,
-            sortDirection: searchSortDirection
+            sortDirection: searchSortDirection,
+            // A hidden plan can share a parent with a visible root. Fail closed
+            // for suggestions rather than exposing names or counts by proximity.
+            allowsCloseMatches: (managed || searchLocation.kind == .mac) && presentationHiddenPlanCount == 0,
+            managedRoots: roots,
+            managedPresentationKey: discoveryKey.map { [$0, controller.selectedScheduleID ?? ""].joined(separator: "|") }
         )
+    }
+
+    func refreshSearchResults(immediate: Bool = false) {
+        let request = currentElephantoSearchRequest
         let includesElephantoContent = searchFileFilter.isEmpty
             && (searchLocation.kind == .elephanto || searchLocation.kind == .all)
         let supplemental = supplementalElephantoSearchResults(
@@ -1868,10 +2650,6 @@ extension RemindersContentView {
         }
     }
 
-    var elephantoSearchRoots: [URL] {
-        discoveredSearchRoots
-    }
-
     func supplementalElephantoSearchResults(for query: String,
                                             includeElephantoContent: Bool = true) -> [ElephantoSearchResult] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1882,9 +2660,12 @@ extension RemindersContentView {
         if includeElephantoContent {
             results.append(contentsOf: ElephantoSearchSupport.scheduleResults(
                 for: needle,
-                schedules: controller.installedSchedules
+                schedules: presentationVisibleSchedules
             ))
 
+            // These arrays describe only the controller's currently selected
+            // plan, not its visible subset.
+            guard selectedPlanIsVisibleInPresentation else { return results + quickActions }
             let dateFormatter = DateFormatter()
             dateFormatter.dateStyle = .medium
             dateFormatter.timeStyle = .short
@@ -1929,7 +2710,7 @@ extension RemindersContentView {
     }
 
     func searchQuickActionResults(for query: String) -> [ElephantoSearchResult] {
-        Self.searchQuickActionResults(for: query, hasInstalledSchedule: controller.hasInstalledSchedule)
+        Self.searchQuickActionResults(for: query, hasInstalledSchedule: !presentationVisibleSchedules.isEmpty)
     }
 
     /// Pure filtering also lets regression fixtures avoid reading an unmounted StateObject.
@@ -1988,16 +2769,44 @@ extension RemindersContentView {
     }
 
     func openSelectedSearchResult() {
+        if searchController.repeatNoResultsFeedback(text: searchText, location: searchLocation,
+                                                      filter: searchFileFilter) { return }
+        // Return during live debounce must search the new text, not open a row
+        // left on-screen from the previous query.
+        let request = currentElephantoSearchRequest
+        guard searchController.canUsePublishedResults(for: request) else {
+            if !searchController.isWorking(on: request) { refreshSearchResults(immediate: true) }
+            return
+        }
         let result = searchController.results.first(where: { $0.id == selectedSearchResultID })
-            ?? searchController.results.first
+            ?? (searchController.showingCloseMatches ? nil : searchController.results.first)
         guard let result else {
+            guard !searchController.showingCloseMatches else { return }
             refreshSearchResults(immediate: true)
             return
         }
         openSearchResult(result)
     }
 
+    private func canUseCurrentSearchResult(_ result: ElephantoSearchResult) -> Bool {
+        guard isSearchPresented && !isDismissingSearch,
+              searchController.canUsePublishedResults(for: currentElephantoSearchRequest),
+              searchController.canUseResult(result) else { return false }
+        if case let .schedule(id) = result.destination {
+            return presentationVisiblePlanIDs.contains(id)
+        }
+        return true
+    }
+
     func openSearchResult(_ result: ElephantoSearchResult) {
+        let request = currentElephantoSearchRequest
+        // This built-in recovery link is not a search result row. It may only
+        // navigate to Restore from the current, confirmed empty managed search.
+        let archiveRecovery = result == ElephantoSearchSupport.archiveRecoveryAction
+            && isSearchPresented && !isDismissingSearch && searchController.status == .noResults
+            && searchController.canUsePublishedResults(for: request)
+            && (request.location.kind == .elephanto || request.location.kind == .all)
+        guard archiveRecovery || canUseCurrentSearchResult(result) else { return }
         playControlSound()
         switch result.destination {
         case let .url(url):
@@ -2009,7 +2818,7 @@ extension RemindersContentView {
             selection = .elephantoPlan
         case .cacheReview:
             // A result may outlive the last plan being removed.
-            guard controller.hasInstalledSchedule else {
+            guard !presentationVisibleSchedules.isEmpty else {
                 refreshSearchResults(immediate: true)
                 return
             }
@@ -2023,14 +2832,14 @@ extension RemindersContentView {
     }
 
     func revealSearchResult(_ result: ElephantoSearchResult) {
-        guard let url = result.fileURL else { return }
+        guard canUseCurrentSearchResult(result), let url = result.fileURL else { return }
         playControlSound()
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func restoreRequest(for result: ElephantoSearchResult) -> RestoreSearchRequest? {
-        ElephantoSearchSupport.restoreRequest(for: result,
-                                              schedules: controller.installedSchedules)
+        guard canUseCurrentSearchResult(result) else { return nil }
+        return ElephantoSearchSupport.restoreRequest(for: result, schedules: presentationVisibleSchedules)
     }
 
     func restoreSearchResult(_ result: ElephantoSearchResult) {
@@ -2073,7 +2882,13 @@ struct ElephantoSearchPopover: View {
     let onSearchAll: () -> Void
     let onOpenPrivacySettings: () -> Void
     let onClose: () -> Void
+    var onClearQuery: (() -> Void)? = nil
     var onRetrySearch: (() -> Void)? = nil
+    var resultContextIsCurrent: () -> Bool = { true }
+    var writeClipboard: (String) -> Void = {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString($0, forType: .string)
+    }
     var externalDeviceSpaceReader: @Sendable (URL) -> ElephantoSearchDeviceSpace? = { ElephantoSearchDeviceSpace.load($0) }
     @State private var showingCustomExtension = false
     @State private var showingFileTypePicker = false
@@ -2114,7 +2929,8 @@ struct ElephantoSearchPopover: View {
 
             if !showingFileTypePicker {
             HStack {
-                searchSectionLabel(controller.status == .idle ? "Find & open" : "Results",
+                searchSectionLabel(controller.status == .idle ? "Find & open"
+                                   : (controller.showingCloseMatches ? "Close matches" : "Results"),
                                    symbol: controller.status == .idle ? "magnifyingglass" : "list.bullet.rectangle")
                     .font(controller.status == .idle ? .system(size: 12, weight: .semibold) : .headline)
                     .overlay(NativeLayoutMarker("search-results-heading-layout").allowsHitTesting(false))
@@ -2129,11 +2945,13 @@ struct ElephantoSearchPopover: View {
                     .font(.caption)
                     .foregroundStyle(ElephantoSecondaryText())
                 }
-                if controller.hasCompletedResults {
-                    Text("\(controller.totalResultCount) results")
+                if showsAvailableResults {
+                    Text(controller.status == .fileSearchIncomplete ? "\(controller.totalResultCount) found so far"
+                         : ElephantoSearchResultWording.total(controller.totalResultCount))
+                        .elephantoOdometer(Double(controller.totalResultCount))
                         .font(.caption).foregroundStyle(ElephantoSecondaryText())
                 }
-                if controller.status == .searching {
+                if controller.status == .searching && !showsCenteredSearchProgress && !showingFileTypePicker {
                     HStack(spacing: 5) { ElephantoOperationIndicator(); Text("Searching…").font(.caption) }
                         .accessibilityElement(children: .combine)
                 }
@@ -2159,7 +2977,7 @@ struct ElephantoSearchPopover: View {
 
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: compact ? 8 : 10) {
-            if controller.hasCompletedResults, controller.totalPages > 1 {
+            if showsAvailableResults, controller.totalPages > 1 {
                 paginationControls.frame(height: 26)
             }
             if (location.kind == .mac || location.kind == .all), !fullDiskAccessGranted {
@@ -2168,7 +2986,7 @@ struct ElephantoSearchPopover: View {
 
             ElephantoSectionDivider()
             HStack(spacing: 8) {
-                if controller.hasCompletedResults {
+                if showsAvailableResults {
                     Text(controller.pageSummary)
                         .lineLimit(1)
                         .foregroundStyle(ElephantoSecondaryText())
@@ -2182,20 +3000,22 @@ struct ElephantoSearchPopover: View {
                 .disabled(query.isEmpty)
                 .quickHelp(query.isEmpty ? "Enter a search to enable Clear." : "Clear the current search. Command-Delete.")
                 .keyboardControlLabel("Clear Search")
-                if controller.hasCompletedResults, controller.totalResultCount > 0 {
+                if showsAvailableResults, controller.totalResultCount > 0 {
                     KeyboardButton {
                         copyAllSearchResults()
                     } label: {
-                        ElephantoCopyActionLabel(title: copiedAllResults ? "Copied" : "Copy All", copied: copiedAllResults)
+                        ElephantoCopyActionLabel(title: copiedAllResults ? "Copied"
+                            : (controller.status == .fileSearchIncomplete ? "Copy Found" : "Copy All"), copied: copiedAllResults)
                     }
                     .buttonStyle(ElephantoDialogActionStyle(prominent: false))
                     .elephantoKeyboardFocusable()
-                    .quickHelp("Copy all \(controller.totalResultCount) search results")
-                    .keyboardControlLabel("Copy all search results")
+                    .quickHelp(controller.status == .fileSearchIncomplete ? "Copy the results found so far."
+                               : ElephantoSearchResultWording.copyHelp(controller.totalResultCount))
+                    .keyboardControlLabel(controller.status == .fileSearchIncomplete ? "Copy search results found so far" : "Copy all search results")
                 }
                 ElephantoDialogAction(kind: .open) {
                     guard let result = selectedResult else { return }
-                    onOpen(result)
+                    openResult(result)
                 }
                 .disabled(selectedResult == nil || controller.status == .searching)
                 .keyboardControlLabel("Open selected search result")
@@ -2237,7 +3057,12 @@ struct ElephantoSearchPopover: View {
     }
 
     private var selectedResult: ElephantoSearchResult? {
-        controller.results.first { $0.id == selectedResultID }
+        guard resultContextIsCurrent() else { return nil }
+        return controller.results.first { $0.id == selectedResultID && controller.canUseResult($0) }
+    }
+
+    private var showsAvailableResults: Bool {
+        resultContextIsCurrent() && controller.hasCompletedResults
     }
 
     private var searchCardFill: Color { Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.025) }
@@ -2756,6 +3581,7 @@ struct ElephantoSearchPopover: View {
         HStack(spacing: 10) {
             Spacer()
             KeyboardButton("Previous 250", systemImage: "chevron.left") {
+                guard resultContextIsCurrent() else { return }
                 ElephantoSoundPlayer.playSelected()
                 controller.showPreviousPage()
             }
@@ -2769,6 +3595,7 @@ struct ElephantoSearchPopover: View {
                 .foregroundStyle(ElephantoSecondaryText())
 
             KeyboardButton("Next 250", systemImage: "chevron.right") {
+                guard resultContextIsCurrent() else { return }
                 ElephantoSoundPlayer.playSelected()
                 controller.showNextPage()
             }
@@ -2782,8 +3609,24 @@ struct ElephantoSearchPopover: View {
         .controlSize(.small)
     }
 
+    private var showsCenteredSearchProgress: Bool {
+        controller.status == .searching ? controller.results.isEmpty : !resultContextIsCurrent()
+    }
+
     @ViewBuilder
     private var resultContent: some View {
+        if showsCenteredSearchProgress {
+            ElephantoSearchProgress(tint: ElephantoReadableTint.color(.accentColor, for: colorScheme),
+                titleColor: .primary, title: "Searching…", detail: "Looking in \(locationTitle).",
+                marker: "global-search-pending", compact: true)
+                .transition(.identity)
+        } else {
+            currentResultContent
+        }
+    }
+
+    @ViewBuilder
+    private var currentResultContent: some View {
         switch controller.status {
         case .idle:
             VStack(alignment: .leading, spacing: compactQuickActions ? 8 : 10) {
@@ -2794,25 +3637,39 @@ struct ElephantoSearchPopover: View {
         case .needsMoreCharacters:
             searchMessage(symbol: "text.magnifyingglass", title: "Keep typing",
                           detail: "Enter at least two characters to start searching.")
-        case .searching where controller.results.isEmpty:
-            searchMessage(symbol: "magnifyingglass", title: "Searching…",
-                          detail: "Looking in \(locationTitle).")
         case let .unavailable(message):
-            searchMessage(symbol: "exclamationmark.triangle", title: "Search unavailable", detail: message)
-        case .fileSearchFailed:
+            searchMessage(symbol: "exclamationmark.triangle", title: "Search unavailable", detail: message, caution: true)
+        case .fileSearchFailed, .fileSearchIncomplete:
+            let severity: ElephantoInlineNoticeSeverity = controller.status == .fileSearchIncomplete ? .caution : .failure
             HStack(spacing: 8) {
-                Label("File search couldn’t start.", systemImage: "exclamationmark.triangle")
+                VStack(alignment: .leading, spacing: 3) {
+                    Label {
+                        Text(controller.status == .fileSearchIncomplete ? "File search didn’t finish." : "File search couldn’t start.")
+                    } icon: {
+                        Image(systemName: severity.icon)
+                            .foregroundStyle(severity.ink(for: colorScheme)).accessibilityHidden(true)
+                    }
                     .font(.subheadline.weight(.medium))
+                    if controller.status == .fileSearchIncomplete {
+                        Text(controller.results.isEmpty
+                             ? "Spotlight timed out or couldn’t verify all results. Try again."
+                             : "These are the results found so far. Retry to search again.")
+                            .font(.caption).foregroundStyle(ElephantoSecondaryText())
+                    }
+                }
                 Spacer(minLength: 0)
                 if let retry = onRetrySearch {
-                    searchRecoveryAction("Retry", symbol: "arrow.clockwise", controlLabel: "Retry file search") {
+                    searchRecoveryAction("Retry", symbol: "arrow.clockwise", controlLabel: "Retry file search",
+                                         usesControlGlass: true) {
                         ElephantoSoundPlayer.playSelected()
                         retry()
                     }
                 }
             }
             .padding(8)
-            .background(searchCardFill, in: RoundedRectangle(cornerRadius: 9))
+            .elephantoInlineNoticeSurface(severity)
+            .background(NativeLayoutMarker(controller.status == .fileSearchIncomplete
+                ? "search-file-incomplete-layout" : "search-file-start-failure-layout"))
             if !controller.results.isEmpty { resultsList }
         case .noResults:
             noResults
@@ -2896,6 +3753,7 @@ struct ElephantoSearchPopover: View {
     private func resultRow(_ result: ElephantoSearchResult) -> some View {
         HStack(spacing: 8) {
             KeyboardButton {
+                guard canUse(result) else { return }
                 ElephantoSoundPlayer.playSelected()
                 pointerSelectionID = result.id
                 selectedResultID = result.id
@@ -2918,16 +3776,16 @@ struct ElephantoSearchPopover: View {
                     .frame(width: result.category == .quickActions && compactQuickActions ? 30 : 34,
                            height: result.category == .quickActions && compactQuickActions ? 30 : 34)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(result.title)
+                        ElephantoSearchTyping.highlighted(result.title, query: query)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if let subtitle = result.subtitle {
                             Group {
                                 if result.fileURL != nil, subtitle.hasPrefix("/") {
-                                    FolderPathBreadcrumbLabel(path: subtitle, title: "Search result location")
+                                    FolderPathBreadcrumbLabel(path: subtitle, title: "Search result location", searchQuery: query)
                                 } else {
-                                    Text(subtitle)
+                                    ElephantoSearchTyping.highlighted(subtitle, query: query)
                                 }
                             }
                                 .font(.caption)
@@ -2945,22 +3803,21 @@ struct ElephantoSearchPopover: View {
                 }
                 .contentShape(Rectangle())
             }
-            .onKeyboardActivate { selectedResultID = result.id; onOpen(result) }
+            .onKeyboardActivate { openResult(result) }
             .buttonStyle(.plain)
             .keyboardControlLabel("Open " + result.title)
             .elephantoKeyboardFocusable()
             .focused($focusedResultID, equals: result.id)
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded {
-                    selectedResultID = result.id
-                    onOpen(result)
+                    openResult(result)
                 }
             )
             .quickHelp("Select \(result.title). Double-click or press Return to open.")
 
             if result.fileURL != nil {
                 if canRestore(result) {
-                    KeyboardButton { onRestore(result) } label: {
+                    KeyboardButton { if canUse(result) { onRestore(result) } } label: {
                         Image(systemName: "arrow.uturn.backward")
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 30, height: 30)
@@ -2971,7 +3828,7 @@ struct ElephantoSearchPopover: View {
                     .keyboardControlLabel("Restore \(result.title)")
                 }
                 KeyboardButton {
-                    copyPath(result)
+                    guard copyPath(result) else { return }
                     copiedResultID = result.id
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         if copiedResultID == result.id { copiedResultID = nil }
@@ -2986,7 +3843,7 @@ struct ElephantoSearchPopover: View {
                 .quickHelp("Copy path")
                 .keyboardControlLabel("Copy path for \(result.title)")
 
-                KeyboardButton { onReveal(result) } label: {
+                KeyboardButton { if canUse(result) { onReveal(result) } } label: {
                     Image(systemName: "binoculars.fill")
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 30, height: 30)
@@ -3005,20 +3862,27 @@ struct ElephantoSearchPopover: View {
             .stroke(selectedResultID == result.id ? Color.accentColor.opacity(0.24) : searchCardBorder, lineWidth: 1)
             .allowsHitTesting(false) }
         .onHover { hovering in
-            if hovering {
+            if hovering && canUse(result) {
                 pointerSelectionID = result.id
                 selectedResultID = result.id
             }
         }
         .overlay(NativeLayoutMarker("search-result-layout-" + result.id).allowsHitTesting(false))
+        .disabled(controller.status == .searching)
         .contextMenu {
-            KeyboardButton("Open", systemImage: "arrow.turn.down.left") { onOpen(result) }
-            if canRestore(result) {
-                KeyboardButton("Restore from Elephanto", systemImage: "arrow.uturn.backward") { onRestore(result) }
-            }
-            if result.fileURL != nil {
-                KeyboardButton("Show in Finder", systemImage: "binoculars") { onReveal(result) }
-                KeyboardButton("Copy Path", systemImage: "doc.on.doc") { copyPath(result) }
+            if canUse(result) {
+                KeyboardButton("Open", systemImage: "arrow.turn.down.left") { openResult(result) }
+                if canRestore(result) {
+                    KeyboardButton("Restore from Elephanto", systemImage: "arrow.uturn.backward") {
+                        if canUse(result) { onRestore(result) }
+                    }
+                }
+                if result.fileURL != nil {
+                    KeyboardButton("Show in Finder", systemImage: "binoculars") {
+                        if canUse(result) { onReveal(result) }
+                    }
+                    KeyboardButton("Copy Path", systemImage: "doc.on.doc") { _ = copyPath(result) }
+                }
             }
         }
     }
@@ -3054,10 +3918,8 @@ struct ElephantoSearchPopover: View {
                         .fixedSize(horizontal: false, vertical: true)
                     searchRecoveryAction("Search Archives in Restore", symbol: "arrow.uturn.backward",
                                          controlLabel: "Search retained archives in Restore") {
-                        onOpen(ElephantoSearchResult(
-                            id: "action:archiveSearch", title: "Search retained archives in Restore",
-                            subtitle: nil, detail: nil, systemImage: "archivebox",
-                            category: .quickActions, destination: .page(.restore), fileType: "App Page"))
+                        guard resultContextIsCurrent(), controller.status == .noResults else { return }
+                        onOpen(ElephantoSearchSupport.archiveRecoveryAction)
                     }
                 }
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -3069,25 +3931,27 @@ struct ElephantoSearchPopover: View {
     }
 
     private func searchRecoveryAction(_ title: String, symbol: String, prominent: Bool = false,
-                                      controlLabel: String? = nil, action: @escaping () -> Void) -> some View {
+                                      controlLabel: String? = nil, usesControlGlass: Bool = false,
+                                      action: @escaping () -> Void) -> some View {
         KeyboardButton(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: symbol).elephantoIconHoverFeedback().accessibilityHidden(true)
                 Text(title)
             }
         }
-        .buttonStyle(ElephantoDialogActionStyle(prominent: prominent))
+        .buttonStyle(ElephantoDialogActionStyle(prominent: prominent, usesAccentedGlass: usesControlGlass))
         .elephantoKeyboardFocusable()
         .keyboardControlLabel(controlLabel ?? title)
         .accessibilityLabel(controlLabel ?? title)
     }
 
-    private func searchMessage(symbol: String, title: String, detail: String) -> some View {
+    private func searchMessage(symbol: String, title: String, detail: String, caution: Bool = false) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).elephantoIconHoverFeedback()
-                .font(.system(size: 18)).foregroundStyle(Color.accentColor)
+                .font(.system(size: 18))
+                .foregroundStyle(caution ? ElephantoInlineNoticeSeverity.caution.ink(for: colorScheme) : Color.accentColor)
                 .frame(width: 32, height: 32)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                .background((caution ? Color.orange : Color.accentColor).opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold))
@@ -3097,8 +3961,14 @@ struct ElephantoSearchPopover: View {
             Spacer(minLength: 0)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .elephantoBalancedGlass(radius: 11)
-        .background(searchCardFill, in: RoundedRectangle(cornerRadius: 11))
+        .background {
+            if !caution {
+                RoundedRectangle(cornerRadius: 11).fill(searchCardFill)
+                    .overlay(ElephantoBalancedGlass(tint: .accentColor, radius: 11, surface: .row, drawsOutline: false))
+            } else {
+                Color.clear.elephantoInlineNoticeSurface(.caution, radius: 11)
+            }
+        }
     }
 
     private var locationTitle: String {
@@ -3144,7 +4014,10 @@ struct ElephantoSearchPopover: View {
 
     private func handleSearchEscape() {
         if showingCustomExtension { cancelCustomExtension() }
-        else { onClose() }
+        else if !query.isEmpty {
+            if let onClearQuery { onClearQuery() }
+            else { query = "" }
+        } else { onClose() }
     }
 
     private func addCustomExtension() {
@@ -3162,23 +4035,35 @@ struct ElephantoSearchPopover: View {
         }
         if !controller.results.contains(where: { $0.id == selectedResultID }) {
             pointerSelectionID = nil
-            selectedResultID = controller.results.first?.id
+            // Return in the field must not open an unchosen approximate hit.
+            selectedResultID = controller.showingCloseMatches ? nil : controller.results.first?.id
         }
     }
 
-    private func copyPath(_ result: ElephantoSearchResult) {
-        guard let path = result.fileURL?.path else { return }
+    private func canUse(_ result: ElephantoSearchResult) -> Bool {
+        resultContextIsCurrent() && controller.canUseResult(result)
+    }
+
+    private func openResult(_ result: ElephantoSearchResult) {
+        guard canUse(result) else { return }
+        selectedResultID = result.id
+        onOpen(result)
+    }
+
+    @discardableResult
+    private func copyPath(_ result: ElephantoSearchResult) -> Bool {
+        guard canUse(result), let path = result.fileURL?.path else { return false }
         ElephantoSoundPlayer.playSelected()
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(path, forType: .string)
+        writeClipboard(path)
+        return true
     }
 
     private func copyAllSearchResults() {
+        guard resultContextIsCurrent() else { return }
         let text = controller.allResultsClipboardText
         guard !text.isEmpty else { return }
         ElephantoSoundPlayer.playSelected()
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        writeClipboard(text)
         copiedAllResults = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             copiedAllResults = false

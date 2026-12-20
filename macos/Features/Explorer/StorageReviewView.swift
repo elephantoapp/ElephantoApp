@@ -4,6 +4,7 @@ import Foundation
 import Darwin
 import SwiftUI
 import QuickLook
+import QuickLookThumbnailing
 import CoreServices
 import ImageIO
 import CryptoKit
@@ -32,11 +33,21 @@ private struct StorageCacheMotionOverrideKey: EnvironmentKey {
 
 typealias StorageCacheReviewStoreFactory = @Sendable (URL, [URL]) -> PersonalReviewStore
 
+private struct StorageCacheNativeIconLookupKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 private struct StorageCacheReviewStoreFactoryKey: EnvironmentKey {
     static let defaultValue: StorageCacheReviewStoreFactory? = nil
 }
 
 extension EnvironmentValues {
+    /// Passive, disposable component fixtures do not resolve installed application icons.
+    var storageCacheNativeIconLookup: Bool {
+        get { self[StorageCacheNativeIconLookupKey.self] }
+        set { self[StorageCacheNativeIconLookupKey.self] = newValue }
+    }
+
     /// Supplies an actual store for one isolated view hierarchy. The view checks
     /// its requested scope and never applies this dependency to personal caches.
     var storageCacheReviewStoreFactory: StorageCacheReviewStoreFactory? {
@@ -316,6 +327,33 @@ struct MacStorageSnapshot: Sendable {
 }
 
 
+/// Progress notifications are presentation only. The authoritative Trash
+/// outcome still reconciles every success, including a trailing partial batch.
+final class ExplorerTrashProgressBatcher: Sendable {
+    struct Update: Sendable {
+        let moved: Set<String>
+        let visibleBytes: Int64
+    }
+    private struct State: Sendable {
+        var last: TimeInterval?
+        var moved: Set<String> = []
+        var visibleBytes: Int64 = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func record(path: String, countedBytes: Int64, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Update? {
+        state.withLock { current in
+            current.moved.insert(path)
+            current.visibleBytes = PersonalCacheReviewAccounting.total([current.visibleBytes, countedBytes])
+            if let last = current.last, now - last < 0.075 { return nil }
+            current.last = now
+            let update = Update(moved: current.moved, visibleBytes: current.visibleBytes)
+            current.moved.removeAll(keepingCapacity: true)
+            return update
+        }
+    }
+}
+
 /// Moves explicit, revalidated review selections to Trash. Never permanently removes files.
 enum LargeReviewTrash {
     struct Identity: Equatable, Sendable {
@@ -391,9 +429,16 @@ enum LargeReviewTrash {
         let reason: String
     }
 
+    struct MoveTiming: Sendable {
+        let elapsed: TimeInterval
+        let mover: TimeInterval
+        var validationAndOverhead: TimeInterval { max(0, elapsed - mover) }
+    }
+
     struct Outcome: Sendable {
         let moved: [URL]
         let failures: [Failure]
+        var timing: MoveTiming? = nil
     }
 
     private struct Rejection: LocalizedError {
@@ -409,6 +454,8 @@ enum LargeReviewTrash {
                            personalHome: URL = FileManager.default.homeDirectoryForCurrentUser,
                            progress: (@Sendable (URL, Int64) -> Void)? = nil,
                            mover: (URL) throws -> Void = systemTrash) -> Outcome {
+        let started = ProcessInfo.processInfo.systemUptime
+        var moverSeconds: TimeInterval = 0
         let targets = LargestStorageFolders.nonOverlapping(selected)
         guard !targets.isEmpty else { return Outcome(moved: [], failures: []) }
         let normalizedRoot = root.standardized
@@ -481,7 +528,11 @@ enum LargeReviewTrash {
                       try Identity.capture(url) == current else {
                     throw Rejection("The item or review location changed. Scan again.")
                 }
-                try mover(url)
+                do {
+                    let moveStarted = ProcessInfo.processInfo.systemUptime
+                    defer { moverSeconds += ProcessInfo.processInfo.systemUptime - moveStarted }
+                    try mover(url)
+                }
                 moved.append(url)
                 progress?(url, target.bytes)
             } catch {
@@ -489,7 +540,8 @@ enum LargeReviewTrash {
                     ? "The operation was cancelled before moving this item." : error.localizedDescription))
             }
         }
-        return Outcome(moved: moved, failures: failures)
+        return Outcome(moved: moved, failures: failures,
+            timing: MoveTiming(elapsed: ProcessInfo.processInfo.systemUptime - started, mover: moverSeconds))
     }
 
     static func systemTrash(_ url: URL) throws {
@@ -675,6 +727,7 @@ enum StorageExplorerApplicationRemoval {
     }
 }
 
+/// An inspection lane, never part of the Apps selection or Trash pipeline.
 /// Canonical operating-system Trash locations, resolved once per scan/operation.
 /// A project directory merely named .Trash is ordinary reviewable data.
 enum StorageExplorerTrashLocations {
@@ -842,6 +895,7 @@ private final class ExplorerDirectoryReader {
         info.st_ino = record.advanced(by: 120).loadUnaligned(as: ino_t.self)
         info.st_size = logical
         info.st_blocks = allocated / 512
+        info.st_flags = record.advanced(by: 116).loadUnaligned(as: UInt32.self)
         entry.info = info
         if returned.commonattr & UInt32(ATTR_CMN_FNDRINFO) != 0 {
             // Test all 32 FinderInfo bytes without allocating an offsets array per entry.
@@ -897,13 +951,21 @@ private final class ExplorerDirectoryLookahead: @unchecked Sendable {
     private(set) var pending = false
     private var opened = stat()
     private var reader: ExplorerDirectoryReader?
+    private let beforeOpen: (@Sendable (Int) -> Void)?
+    private let readySignal: DispatchSemaphore?
+    private var queuedIndex = 0
     private var path = ""
     private var expected: LargeReviewTrash.Identity?
+    private var requireResident = false
     private(set) var openSeconds: TimeInterval = 0
 
+    init(beforeOpen: (@Sendable (Int) -> Void)? = nil, readySignal: DispatchSemaphore? = nil) {
+        self.beforeOpen = beforeOpen
+        self.readySignal = readySignal
+    }
     deinit { buffer.deallocate() }
 
-    func schedule(path: String, expected: LargeReviewTrash.Identity?) {
+    func schedule(path: String, expected: LargeReviewTrash.Identity?, index: Int, requireResident: Bool = false) {
         precondition(!pending && reader == nil)
         if !started {
             let worker = Thread { [self] in
@@ -912,6 +974,9 @@ private final class ExplorerDirectoryLookahead: @unchecked Sendable {
                     if stopping { done.signal(); return }
                     autoreleasepool { self.prepare() }
                     done.signal()
+                    // Exactly one permit per completed metadata read, including a failed open.
+                    // Publish the individual result before waking the shared consumer.
+                    readySignal?.signal()
                 }
             }
             worker.name = "Explorer directory metadata"
@@ -929,14 +994,18 @@ private final class ExplorerDirectoryLookahead: @unchecked Sendable {
         }
         self.path = path
         self.expected = expected
+        self.requireResident = requireResident
+        queuedIndex = index
         pending = true
         work.signal()
     }
 
-    func wait() {
-        guard pending else { return }
-        done.wait()
+    @discardableResult
+    func wait(until deadline: DispatchTime = .distantFuture) -> Bool {
+        guard pending else { return true }
+        guard done.wait(timeout: deadline) == .success else { return false }
         pending = false
+        return true
     }
 
     func discard() { wait(); reader = nil }
@@ -950,6 +1019,15 @@ private final class ExplorerDirectoryLookahead: @unchecked Sendable {
     }
 
     private func prepare() {
+        beforeOpen?(queuedIndex)
+        if requireResident {
+            // Revalidate before the speculative open, never triggering a new scan.
+            var current = stat()
+            guard lstat(path, &current) == 0,
+                  current.st_flags & UInt32(SF_DATALESS) == 0,
+                  let expected, let identity = try? LargeReviewTrash.Identity(current), identity.isDirectory,
+                  identity.sameNode(as: expected) else { openSeconds = 0; return }
+        }
         let start = ProcessInfo.processInfo.systemUptime
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
@@ -1285,6 +1363,10 @@ enum LargestStorageFolders {
         /// All eligible measured files; nil for lightweight dashboard scans and previews.
         var searchFiles: [SearchFile]? = nil
         var scannedFileCount: Int? = nil
+        /// A filtered inventory is never a full-folder measurement.
+        var largeFilesCutoff: Int64? = nil
+        /// Only the dedicated Duplicates card narrows its Home inventory.
+        var homeDuplicateScope = false
         var items: [Folder] { sizeSortedItems ?? (folders + files) }
         /// Prune only targets the Trash operation actually moved. Retain failed
         /// targets and all unrelated measured files without another disk scan.
@@ -1392,7 +1474,8 @@ enum LargestStorageFolders {
                 rootMeasuredBytes: max(0, measuredBytes - removedBytes),
                 topLevelFolderCount: max(0, topLevelFolderCount - removedTopLevelFolders),
                 rootIdentity: rootIdentity, scanDuration: scanDuration, enumerationDuration: enumerationDuration,
-                mailAccessDenied: mailAccessDenied || (mailAttachmentsOnly && accessDeniedCount > 0), accessDeniedCount: accessDeniedCount, sizeSortedItems: ordered, searchFiles: remainingSearch)
+                mailAccessDenied: mailAccessDenied || (mailAttachmentsOnly && accessDeniedCount > 0), accessDeniedCount: accessDeniedCount, sizeSortedItems: ordered, searchFiles: remainingSearch,
+                largeFilesCutoff: largeFilesCutoff, homeDuplicateScope: homeDuplicateScope)
         }
         /// Called in the display worker so filtering and sorting never block typing.
         func matching(query: String, minimum: Int64 = 0, kind: StorageReviewKind = .all,
@@ -1423,7 +1506,12 @@ enum LargestStorageFolders {
             func relativePath(_ path: String) -> String? {
                 guard let scope, let prefix = scopePrefix else { return path }
                 if path == scope { return "" }
-                guard path.hasPrefix(prefix) else { return nil }
+                guard path.hasPrefix(prefix) else {
+                    // This inventory has already verified the configured model
+                    // stores. Keep their outside-Home rows, but never match
+                    // against a private ancestor name.
+                    return modelInventory == nil ? nil : (path as NSString).lastPathComponent
+                }
                 return String(path.dropFirst(prefix.count))
             }
             // The display cache supplies a complete, sorted file category only
@@ -1491,6 +1579,9 @@ enum LargestStorageFolders {
             }
             let filtered = try items.filter { folder in
                 try Task.checkCancellation()
+                if modelInventory != nil, !tokens.isEmpty, folder.bytes >= minimum,
+                   relativePath(folder.id) != nil, kind.matches(path: folder.id, isDirectory: folder.isDirectory),
+                   tokens.allSatisfy({ folder.name.localizedStandardContains($0) }) { return true }
                 return includes(folder.id, directory: folder.isDirectory, bytes: folder.bytes)
             }
             return !sortResults || (sizeSortedItems != nil && order == .size)
@@ -1577,6 +1668,7 @@ enum LargestStorageFolders {
         let identity: LargeReviewTrash.Identity?
         var bytes: Int64 = 0
         var complete = true
+        var speculationSafe = false
     }
 
     static func scan(_ root: URL, entryLimit: Int = 200_000, timeLimit: TimeInterval = 10) throws -> Result {
@@ -1591,15 +1683,152 @@ enum LargestStorageFolders {
 
     /// The Explorer needs a combined display order; prepare it once in the scan worker.
     /// Other callers retain the original folders/files ordering contract.
+    private static func isResidentLookaheadPath(_ path: String) -> Bool {
+        let boundary = path.lowercased() + "/"
+        return !boundary.contains("/library/mobile documents/") &&
+            !boundary.contains("/library/cloudstorage/") && StorageAppleManagedStore.containing(path) == nil
+    }
+
+    static func permitsEarlyOrderedLookahead(_ root: URL, personalHome: URL) -> Bool {
+        let trusted = ["Desktop", "Documents", "Downloads", "Applications"].map {
+            lexicalRoot(personalHome.appendingPathComponent($0)).path
+        } + ["/Applications"]
+        let path = lexicalRoot(root).path
+        // The Downloads shortcut showed a warm-worker regression. Selecting
+        // that same physical root via the folder picker must also stay ordered.
+        guard path != lexicalRoot(personalHome.appendingPathComponent("Downloads")).path,
+              trusted.contains(where: { path == $0 || path.hasPrefix($0 + "/") }),
+              isResidentLookaheadPath(path),
+              let values = try? root.resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsInternalKey,
+                .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsReadOnlyKey, .isUbiquitousItemKey]),
+              values.volumeIsLocal == true, values.volumeIsInternal == true,
+              values.volumeIsRemovable == false, values.volumeIsEjectable == false,
+              values.volumeIsReadOnly == false, values.isUbiquitousItem != true else { return false }
+        // APFS may omit the ubiquitous key for resident folders. Require independent
+        // positive checks: canonical path, local/internal volume, APFS and resident dir.
+        guard let physical = path.withCString({ realpath($0, nil) }) else { return false }
+        defer { free(physical) }
+        guard String(cString: physical) == path else { return false }
+        var fs = statfs()
+        guard statfs(path, &fs) == 0, fs.f_flags & UInt32(MNT_LOCAL) != 0,
+              fs.f_flags & UInt32(MNT_RDONLY) == 0 else { return false }
+        let format = withUnsafePointer(to: &fs.f_fstypename) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSNAMELEN)) { String(cString: $0) }
+        }
+        var info = stat()
+        return format == "apfs" && lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && info.st_flags & UInt32(SF_DATALESS) == 0
+    }
+
     static func scanForReview(_ root: URL, entryLimit: Int = .max, timeLimit: TimeInterval = .greatestFiniteMagnitude,
         progressInterval: TimeInterval = 1, preferBulkMetadata: Bool = true, excludedTrashRoots: Set<String>? = nil,
         mailAttachmentsOnly: Bool = false, allowDirectoryLookahead: Bool = true,
+        adaptiveLookahead: Bool = false, earlyOrderedLookahead: Bool = false,
         personalHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+        homeDuplicateScope: Bool = false,
+        readOnlyProgress: Bool = false,
+        activity: (@Sendable (ExplorerTraversalActivity) -> Void)? = nil,
+        beforePrefetchOpenForTesting: (@Sendable (Int) -> Void)? = nil,
         progress: (@Sendable (Result) -> Void)? = nil) throws -> Result {
         try scan(root, entryLimit: entryLimit, timeLimit: timeLimit, preparingReview: true,
                  progressInterval: progressInterval, preferBulkMetadata: preferBulkMetadata,
                  excludedTrashRoots: excludedTrashRoots, mailAttachmentsOnly: mailAttachmentsOnly,
-                 allowDirectoryLookahead: allowDirectoryLookahead, personalHome: personalHome, progress: progress)
+                 allowDirectoryLookahead: allowDirectoryLookahead, adaptiveLookahead: adaptiveLookahead,
+                 earlyOrderedLookahead: earlyOrderedLookahead, readOnlyProgress: readOnlyProgress, traversalActivity: activity,
+                 beforePrefetchOpenForTesting: beforePrefetchOpenForTesting, personalHome: personalHome,
+                 homeDuplicateScope: homeDuplicateScope, progress: progress)
+    }
+
+    /// Briefly show early matches as they accumulate, then resume the usual
+    /// cadence for long scans. Shorter explicitly requested intervals still win.
+    static func largeFilesProgressDelay(interval: TimeInterval, timeSinceFirstMatch: TimeInterval?) -> TimeInterval {
+        let interval = max(0.01, interval)
+        guard let age = timeSinceFirstMatch, age < 1.2 else { return interval }
+        return min(0.16, interval)
+    }
+
+    // An early scan is measuring and preparing its native list/map at the same time.
+    // Give two useful publications time to paint, but never wait on a view or on
+    // matching files: empty searches and background scans must still widen.
+    struct LargeFilesLookaheadRamp {
+        private(set) var nonemptyBatches = 0
+        private var secondBatchAt: TimeInterval?
+
+        mutating func didPublishNonemptyBatch(at time: TimeInterval) {
+            guard nonemptyBatches < 2 else { return }
+            nonemptyBatches += 1
+            if nonemptyBatches == 2 { secondBatchAt = time }
+        }
+
+        func canWiden(startedAt: TimeInterval, now: TimeInterval) -> Bool {
+            if now - startedAt >= 0.70 { return true }
+            guard let secondBatchAt else { return false }
+            return now - startedAt >= 0.40 && now - secondBatchAt >= 0.12
+        }
+    }
+
+    // Folder visits can advance even when the measured total does not change.
+    struct ExplorerTraversalActivity: Equatable, Sendable {
+        let directoriesVisited: Int
+        let entriesChecked: Int
+        let waitingForFolder: Bool
+        var caption: String {
+            if waitingForFolder { return "Waiting for a folder to respond…" }
+            if entriesChecked > 0 {
+                return entriesChecked == 1 ? "1 entry checked" : "\(entriesChecked.formatted()) entries checked"
+            }
+            return directoriesVisited == 1 ? "1 folder visited" : "\(directoriesVisited.formatted()) folders visited"
+        }
+    }
+
+    static func scanLargeFiles(_ root: URL, over cutoff: Int64, progressInterval: TimeInterval = 1,
+                               personalHome: URL, allowDirectoryLookahead: Bool = true,
+                               excludedPaths: [String] = [], lookaheadSlots: Int = 3,
+                               adaptiveLookahead: Bool = false, readyFolders: Bool = false,
+                               readOnlyProgress: Bool = false,
+                               activity: (@Sendable (ExplorerTraversalActivity) -> Void)? = nil,
+                               beforePrefetchOpenForTesting: (@Sendable (Int) -> Void)? = nil,
+                               progress: (@Sendable (Result) -> Void)? = nil) throws -> Result {
+        try scan(root, entryLimit: .max, timeLimit: .greatestFiniteMagnitude, preparingReview: true,
+                 progressInterval: progressInterval, allowDirectoryLookahead: allowDirectoryLookahead,
+                 largeFilesCutoff: max(0, cutoff), largeFilesExcludedPaths: excludedPaths,
+                 largeFilesLookaheadSlots: lookaheadSlots, adaptiveLookahead: adaptiveLookahead,
+                 largeFilesReadyFolders: readyFolders, readOnlyProgress: readOnlyProgress,
+                 traversalActivity: activity, beforePrefetchOpenForTesting: beforePrefetchOpenForTesting,
+                 personalHome: personalHome, progress: progress)
+    }
+
+    struct LargeFilesRootExcluded: LocalizedError, Equatable {
+        let path: String
+        var errorDescription: String? {
+            let label = (path as NSString).abbreviatingWithTildeInPath
+            return "Large Files can’t scan this folder because \(label) is excluded. Remove the exclusion that covers it in Advanced Settings, then try again."
+        }
+    }
+
+    // Preferences can persist macOS's short spelling of /private folders.
+    // Compare equivalent paths without following arbitrary symbolic links.
+    private static func largeFilesExclusionPath(_ path: String) -> String {
+        if path == "/tmp" || path.hasPrefix("/tmp/") || path == "/var" || path.hasPrefix("/var/")
+            || path == "/etc" || path.hasPrefix("/etc/") { return "/private" + path }
+        return path
+    }
+
+    private static func normalizedLargeFilesExclusions(_ paths: [String]) -> Set<String> {
+        Set(paths.compactMap { raw in
+            guard raw.hasPrefix("/"), !raw.utf8.contains(0) else { return nil }
+            return largeFilesExclusionPath(lexicalRoot(URL(fileURLWithPath: raw, isDirectory: true)).path)
+        })
+    }
+
+    private static func blockingLargeFilesRoot(_ root: String, excluded: Set<String>) -> LargeFilesRootExcluded? {
+        excluded.filter { $0 == "/" || root == $0 || root.hasPrefix($0 + "/") }
+            .min().map { LargeFilesRootExcluded(path: $0) }
+    }
+
+    static func largeFilesRootExclusion(for root: URL, excludedPaths: [String]) -> LargeFilesRootExcluded? {
+        blockingLargeFilesRoot(largeFilesExclusionPath(lexicalRoot(root).path),
+            excluded: normalizedLargeFilesExclusions(excludedPaths))
     }
 
     struct DuplicateDiscoveryProgress: Sendable {
@@ -1617,6 +1846,7 @@ enum LargestStorageFolders {
     static func scanDuplicateFiles(_ root: URL, measuredRoot: LargeReviewTrash.Identity, protectedPaths: [String],
                                    modelProtection: AIModelInventory.CleanupProtection? = nil, personalHome: URL,
                                    fileTypes: DuplicateFileTypeSelection = .all, mailAttachmentsOnly: Bool = false,
+                                   homeDuplicateScope: Bool = false,
                                    progress: @escaping @Sendable (DuplicateDiscoveryProgress) -> Void = { _ in }) throws -> Result {
         try fileTypes.validate()
         let managed = StorageAppleManagedLocations(personalHome: personalHome)
@@ -1632,16 +1862,33 @@ enum LargestStorageFolders {
         }, publish: progress)
         return try scan(root, entryLimit: .max, timeLimit: .greatestFiniteMagnitude, preparingReview: true,
                         mailAttachmentsOnly: mailAttachmentsOnly, duplicateDiscovery: discovery, expectedRoot: measuredRoot,
-                        personalHome: personalHome)
+                        personalHome: personalHome, homeDuplicateScope: homeDuplicateScope)
     }
 
     private static func scan(_ root: URL, entryLimit: Int, timeLimit: TimeInterval, preparingReview: Bool,
         progressInterval: TimeInterval = 1, preferBulkMetadata: Bool = true, excludedTrashRoots: Set<String>? = nil,
         mailAttachmentsOnly: Bool = false, duplicateDiscovery: DuplicateDiscovery? = nil,
         expectedRoot: LargeReviewTrash.Identity? = nil, allowDirectoryLookahead: Bool = false,
+        largeFilesCutoff: Int64? = nil, largeFilesExcludedPaths: [String] = [], largeFilesLookaheadSlots: Int = 3,
+        adaptiveLookahead: Bool = false, largeFilesReadyFolders: Bool = false,
+        earlyOrderedLookahead: Bool = false, readOnlyProgress: Bool = false,
+        traversalActivity: (@Sendable (ExplorerTraversalActivity) -> Void)? = nil,
+        beforePrefetchOpenForTesting: (@Sendable (Int) -> Void)? = nil,
         personalHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+        homeDuplicateScope: Bool = false,
         progress: (@Sendable (Result) -> Void)? = nil) throws -> Result {
         let duplicateFilesOnly = duplicateDiscovery != nil
+        let lexicalScanPath = lexicalRoot(root).path
+        let scanPath = largeFilesExclusionPath(lexicalScanPath)
+        let personalDuplicateHome = homeDuplicateScope && !mailAttachmentsOnly
+            && scanPath == largeFilesExclusionPath(lexicalRoot(personalHome).path)
+        let usesShortPrivatePath = scanPath != lexicalScanPath
+        let excluded = largeFilesCutoff == nil ? [] : normalizedLargeFilesExclusions(largeFilesExcludedPaths)
+        if let blocked = blockingLargeFilesRoot(scanPath, excluded: excluded) { throw blocked }
+        let exclusionsByParent = Dictionary(grouping: excluded.filter { $0.hasPrefix(scanPath == "/" ? "/" : scanPath + "/") },
+                                               by: { ($0 as NSString).deletingLastPathComponent })
+            .mapValues { Set($0.map { ($0 as NSString).lastPathComponent.precomposedStringWithCanonicalMapping }) }
+        var activeExclusionNames: Set<String>?
         let mailRoots = ["Mail", "Mail Downloads", "Containers/com.apple.mail/Data/Library/Mail Downloads"]
             .map { lexicalRoot(root.appendingPathComponent($0)).path }
         let trashRoots = excludedTrashRoots ?? StorageExplorerTrashLocations.roots(for: root)
@@ -1776,10 +2023,89 @@ enum LargestStorageFolders {
         let canLookAhead = allowDirectoryLookahead && preparingReview && !duplicateFilesOnly && !mailAttachmentsOnly
             && preferBulkMetadata && entryLimit == Int.max && !enforceDeadline
             && (try? root.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
-        let slots: [ExplorerDirectoryLookahead] = canLookAhead ? (0..<3).map { _ in ExplorerDirectoryLookahead() } : []
+        let adaptive = canLookAhead && adaptiveLookahead
+        var width = largeFilesCutoff == nil || adaptive ? 3 : min(8, max(1, largeFilesLookaheadSlots))
+        let canReactToSlowRead = earlyOrderedLookahead && adaptive && largeFilesCutoff == nil &&
+            !homeDuplicateScope && readOnlyProgress && traversalActivity != nil &&
+            permitsEarlyOrderedLookahead(root, personalHome: personalHome)
+        let capacity = adaptive ? 8 : width
+        #if ELEPHANTO_DUPLICATE_DIAGNOSTICS
+        let logOrderedProbe = ProcessInfo.processInfo.environment["ELEPHANTO_BACKGROUND_QA"] == "1"
+            && ProcessInfo.processInfo.environment["ELEPHANTO_EXPLORER_STALL_PREFETCH_PROBE"] == "1"
+        if logOrderedProbe, largeFilesCutoff == nil, !duplicateFilesOnly {
+            print("ExplorerOrderedPolicy: " + (canReactToSlowRead ? "early" : "baseline"))
+        }
+        #endif
+        // Keep the ring modulus stable while widening; readers already queued at
+        // width 3 must stay attached to their original directory index.
+        // Opt-in only. Keep arbitrary progress callbacks on the ordered path:
+        // they are allowed to mutate the fixture synchronously.
+        let readyFolderMode = canLookAhead && largeFilesCutoff != nil && largeFilesReadyFolders
+            && (progress == nil || readOnlyProgress)
+        let readySignal = readyFolderMode ? DispatchSemaphore(value: 0) : nil
+        let slots: [ExplorerDirectoryLookahead] = canLookAhead
+            ? (0..<capacity).map { _ in ExplorerDirectoryLookahead(beforeOpen: beforePrefetchOpenForTesting,
+                                                                  readySignal: readySignal) } : []
+        var ramp = LargeFilesLookaheadRamp()
         var nextPrefetch = 0
         var scanLookaheadCount = 0
-        defer { for slot in slots { slot.stop() } }
+        var readySlotOwners = [Int?](repeating: nil, count: slots.count)
+        var activeReadySlot: Int?
+        var dirProgressAt = started
+        var lastActivity: ExplorerTraversalActivity?
+        #if ELEPHANTO_DEV_LARGE_FILES_READY
+        // Record the actual worker decision, not the requested policy. No paths or file data.
+        if largeFilesCutoff != nil, ProcessInfo.processInfo.environment["ELEPHANTO_BACKGROUND_QA"] == "1" {
+            print("LargeFilesScheduler: " + (readyFolderMode ? "ready" : "ordered"))
+        }
+        #endif
+        // Hard links must retain the same representative as ordered BFS even
+        // when opened directories finish in a different order.
+        struct DeferredHardLink {
+            let directory: Int?
+            let path: String
+            let name: String
+            let bytes: Int64
+            let identity: LargeReviewTrash.Identity
+            let created: Date?
+        }
+        var hardLinks: [UInt64: DeferredHardLink] = [:]
+
+        func directoryRank(_ directory: Int?) -> [Int] {
+            var ancestry: [Int] = [], next = directory
+            while let index = next {
+                ancestry.append(index)
+                next = directories[index].parent
+            }
+            return Array(ancestry.reversed())
+        }
+
+        func publishActivity(waiting: Bool, force: Bool = false, observedAt: TimeInterval? = nil) {
+            guard let traversalActivity else { return }
+            let now = observedAt ?? ProcessInfo.processInfo.systemUptime
+            let value = ExplorerTraversalActivity(directoriesVisited: nextDirectory,
+                entriesChecked: entryLimit - remaining, waitingForFolder: waiting)
+            guard value != lastActivity, force || now >= dirProgressAt else { return }
+            lastActivity = value
+            dirProgressAt = now + 0.30
+            traversalActivity(value)
+        }
+        #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
+        let ioTraceID = largeFilesCutoff != nil && ProcessInfo.processInfo.environment["ELEPHANTO_LARGE_FILES_IO_TRACE"] == "1"
+            ? UUID().uuidString : nil
+        let ioTraceLog = Logger(subsystem: "com.elephanto.storage-performance", category: "large-files-io-trace")
+        #endif
+        defer {
+            #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
+            let drainStart = ioTraceID == nil ? 0 : ProcessInfo.processInfo.systemUptime
+            #endif
+            for slot in slots { slot.stop() }
+            #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
+            if let ioTraceID {
+                ioTraceLog.notice("scan=\(ioTraceID, privacy: .public) phase=shutdown waitSeconds=\(ProcessInfo.processInfo.systemUptime - drainStart, privacy: .public)")
+            }
+            #endif
+        }
         #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
         var readerWaitSeconds = 0.0, openSecondsTotal = 0.0, bulkSeconds = 0.0
         var bulkCalls = 0, prefetched = 0
@@ -1793,14 +2119,21 @@ enum LargestStorageFolders {
         }
         #endif
 
-        func finishRead(_ slot: ExplorerDirectoryLookahead) {
-            guard slot.pending else { return }
+        @discardableResult
+        func finishRead(_ slot: ExplorerDirectoryLookahead, phase: String, slotIndex: Int,
+                        deadline: DispatchTime = .distantFuture, waitStartedAt: TimeInterval? = nil) -> Bool {
+            guard slot.pending else { return true }
             #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
-            let start = ProcessInfo.processInfo.systemUptime
+            let start = waitStartedAt ?? ProcessInfo.processInfo.systemUptime
             #endif
-            slot.wait()
+            guard slot.wait(until: deadline) else { return false }
             #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
-            readerWaitSeconds += ProcessInfo.processInfo.systemUptime - start
+            let end = ProcessInfo.processInfo.systemUptime
+            let wait = end - start
+            readerWaitSeconds += wait
+            if let ioTraceID, wait >= 0.25 {
+                ioTraceLog.notice("scan=\(ioTraceID, privacy: .public) phase=\(phase, privacy: .public) slot=\(slotIndex, privacy: .public) directoryCursor=\(nextDirectory, privacy: .public) waitStartUptime=\(start, privacy: .public) waitEndUptime=\(end, privacy: .public) waitSeconds=\(wait, privacy: .public) readerOpenSeconds=\(slot.openSeconds, privacy: .public)")
+            }
             openSecondsTotal += slot.openSeconds
             prefetched += 1
             #endif
@@ -1808,31 +2141,133 @@ enum LargestStorageFolders {
                 slowDirectoryOpenSeconds += slot.openSeconds
                 slowDirectoryOpenCount += 1
             }
+            return true
         }
 
         func prefetchedReader(for index: Int) throws -> ExplorerDirectoryReader? {
             guard !slots.isEmpty else { return nil }
+            if adaptive && width < capacity,
+               ramp.canWiden(startedAt: started, now: ProcessInfo.processInfo.systemUptime) {
+                width = capacity
+            }
             if nextPrefetch <= index {
                 // Narrow branches without pending reads are cheaper inline.
-                guard directories.count - index >= slots.count else { return nil }
+                guard directories.count - index >= width else { return nil }
                 nextPrefetch = index
             }
             // The previous reader has closed. Refill its slot before waiting
             // for this one. Never reduce a later sibling out of discovery order.
-            let end = min(directories.count, index + slots.count)
-            while nextPrefetch < end {
-                let directory = directories[nextPrefetch]
-                slots[nextPrefetch % slots.count].schedule(path: directory.path, expected: directory.identity)
-                nextPrefetch += 1
+            func refill(upTo end: Int, onlyResident: Bool = false) {
+                while nextPrefetch < end {
+                    let directory = directories[nextPrefetch]
+                    if onlyResident && (!directory.speculationSafe || !isResidentLookaheadPath(directory.path)) { break }
+                    slots[nextPrefetch % slots.count].schedule(path: directory.path, expected: directory.identity,
+                        index: nextPrefetch, requireResident: onlyResident)
+                    nextPrefetch += 1
+                }
             }
+            refill(upTo: min(directories.count, index + width))
             let slot = slots[index % slots.count]
-            finishRead(slot)
+            if traversalActivity != nil {
+                let blockedAt = ProcessInfo.processInfo.systemUptime
+                let waitDeadline = DispatchTime.now() + .milliseconds(250)
+                var alreadyConsumed = false
+                if canReactToSlowRead, width < capacity, directories.count > index + width {
+                    alreadyConsumed = finishRead(slot, phase: "consume", slotIndex: index % slots.count,
+                                        deadline: .now() + .milliseconds(40), waitStartedAt: blockedAt)
+                    if !alreadyConsumed {
+                        try Task.checkCancellation()
+                        let previous = nextPrefetch
+                        // Advance metadata reads only. First-seen BFS path and bytes never move.
+                        refill(upTo: min(directories.count, index + capacity), onlyResident: true)
+                        // Keep the normal ramp. A busy/managed boundary never permanently widens the route.
+                        #if ELEPHANTO_DUPLICATE_DIAGNOSTICS
+                        if logOrderedProbe { print("ExplorerOrderedAdvance: \(nextPrefetch - previous)") }
+                        #endif
+                    }
+                }
+                if !alreadyConsumed && !finishRead(slot, phase: "consume", slotIndex: index % slots.count,
+                               deadline: waitDeadline, waitStartedAt: blockedAt) {
+                    publishActivity(waiting: true, force: true)
+                    while !finishRead(slot, phase: "consume", slotIndex: index % slots.count,
+                                      deadline: .now() + .milliseconds(150), waitStartedAt: blockedAt) {
+                        try Task.checkCancellation()
+                    }
+                    publishActivity(waiting: false, force: true)
+                }
+            } else {
+                finishRead(slot, phase: "consume", slotIndex: index % slots.count)
+            }
             try Task.checkCancellation()
             guard let reader = slot.take() else { return nil }
             scanLookaheadCount += 1
             return reader
         }
 
+        func dequeueReadyFolder() throws -> (directory: Int, reader: ExplorerDirectoryReader?)? {
+            precondition(activeReadySlot == nil)
+            if adaptive && width < capacity,
+               ramp.canWiden(startedAt: started, now: ProcessInfo.processInfo.systemUptime) {
+                width = capacity
+            }
+            // A slow slot owns its descriptor and buffer until it is used.
+            // Other slots continue picking up already-discovered directories.
+            for i in 0..<width where readySlotOwners[i] == nil && nextPrefetch < directories.count {
+                let directory = directories[nextPrefetch]
+                slots[i].schedule(path: directory.path, expected: directory.identity, index: nextPrefetch)
+                readySlotOwners[i] = nextPrefetch
+                nextPrefetch += 1
+            }
+            let possibleWait = ProcessInfo.processInfo.systemUptime
+            while true {
+                try Task.checkCancellation()
+                let occupied = readySlotOwners.indices.filter { readySlotOwners[$0] != nil }
+                guard let first = occupied.min(by: { readySlotOwners[$0]! < readySlotOwners[$1]! }) else { return nil }
+                // One permit is consumed per dequeued reader. The worker's own
+                // semaphore remains the authority on which reader can be leased.
+                if let readySignal {
+                    while readySignal.wait(timeout: .now() + .milliseconds(125)) != .success {
+                        try Task.checkCancellation()
+                        if ProcessInfo.processInfo.systemUptime - possibleWait >= 0.25 {
+                            publishActivity(waiting: true, force: true)
+                        }
+                    }
+                    try Task.checkCancellation()
+                }
+                func consume(_ index: Int) -> (Int, ExplorerDirectoryReader?) {
+                    let directory = readySlotOwners[index]!
+                    let reader = slots[index].take()
+                    if reader != nil {
+                        scanLookaheadCount += 1
+                        activeReadySlot = index // lease the buffer through the final entry
+                    } else {
+                        readySlotOwners[index] = nil
+                    }
+                    publishActivity(waiting: false, force: lastActivity?.waitingForFolder == true)
+                    return (directory, reader)
+                }
+                if finishRead(slots[first], phase: "readyConsume", slotIndex: first, deadline: .now()) {
+                    return consume(first)
+                }
+                for index in occupied where index != first {
+                    if finishRead(slots[index], phase: "readyConsume", slotIndex: index, deadline: .now()) {
+                        return consume(index)
+                    }
+                }
+                // A completion permit guarantees a consumed slot in the single-consumer path.
+                throw POSIXError(.EIO)
+            }
+        }
+
+        func releaseReadyFolder() {
+            if let index = activeReadySlot {
+                readySlotOwners[index] = nil
+                activeReadySlot = nil
+            }
+        }
+
+        var firstLargeMatchTime: TimeInterval?
+        var lastLargeProgressCount: Int?
         func publishProgress() {
             if let duplicateDiscovery {
                 duplicateDiscovery.publish(DuplicateDiscoveryProgress(filesFound: searchFiles.count, directoriesVisited: nextDirectory))
@@ -1840,6 +2275,11 @@ enum LargestStorageFolders {
                 return
             }
             guard let progress else { return }
+            if largeFilesCutoff != nil && lastLargeProgressCount == searchFiles.count {
+                // An unchanged set should not make SwiftUI prepare the same page again.
+                nextProgress = ProcessInfo.processInfo.systemUptime + 0.16
+                return
+            }
             if !preparingReview {
                 guard ProcessInfo.processInfo.systemUptime >= nextProgress else { return }
                 guard scannedBytes > 0 else {
@@ -1849,30 +2289,64 @@ enum LargestStorageFolders {
             }
             // A progress callback can change pending siblings. Discard unconsumed
             // blocks before handing control to it, keeping the active reader intact.
-            if nextPrefetch > 0 {
-                for slot in slots { finishRead(slot); slot.discard() }
+            if nextPrefetch > 0 && !readOnlyProgress {
+                for (index, slot) in slots.enumerated() {
+                    finishRead(slot, phase: "progressFlush", slotIndex: index)
+                    slot.discard()
+                }
                 nextPrefetch = 0
             }
             // Only roots are needed for first paint. Rebuilding every descendant on
             // each progress tick makes long scans progressively more expensive.
             // The final result still contains the complete descendant tree.
-            let measuredFolders = topLevelTotals.indices.map { index in
+            let measuredFolders = (largeFilesCutoff == nil ? topLevelTotals.indices : 0..<0).map { index in
                 Folder(path: ItemPath(directories[index].path), bytes: topLevelTotals[index], complete: false,
                     modifiedAt: directories[index].modifiedAt, identity: directories[index].identity)
             }
+            if largeFilesCutoff != nil {
+                lastLargeProgressCount = searchFiles.count
+                if !files.isEmpty {
+                    let publishedAt = ProcessInfo.processInfo.systemUptime
+                    if firstLargeMatchTime == nil { firstLargeMatchTime = publishedAt }
+                }
+            }
+            if adaptive && scannedBytes > 0 { ramp.didPublishNonemptyBatch(at: ProcessInfo.processInfo.systemUptime) }
             progress(Result(folders: measuredFolders, complete: false, files: files.map(\.folder),
                 mailAttachmentsOnly: mailAttachmentsOnly,
                 filesLimited: filesLimited, topLevelFileBytes: topLevelFileBytes, rootMeasuredBytes: scannedBytes,
                 topLevelFolderCount: topLevelTotals.count, rootIdentity: rootIdentity,
-                scanLookaheadCount: scanLookaheadCount, accessDeniedCount: accessDeniedCount, scannedFileCount: searchFiles.count))
+                scanLookaheadCount: scanLookaheadCount, accessDeniedCount: accessDeniedCount, scannedFileCount: searchFiles.count,
+                largeFilesCutoff: largeFilesCutoff, homeDuplicateScope: personalDuplicateHome))
             #if DEBUG
             if ProcessInfo.processInfo.environment["ELEPHANTO_SCAN_MEMORY_TRACE"] == "1" {
                 print("ExplorerScanMemoryTrace: files=\(searchFiles.count) directories=\(directories.count) remainingDirectories=\(directories.count + 1 - nextDirectory)")
                 fflush(stdout)
             }
             #endif
-            nextProgress = preparingReview ? ProcessInfo.processInfo.systemUptime + max(0.01, progressInterval) : .infinity
+            let now = ProcessInfo.processInfo.systemUptime
+            let interval = largeFilesCutoff == nil ? max(0.01, progressInterval)
+                : largeFilesProgressDelay(interval: progressInterval, timeSinceFirstMatch: firstLargeMatchTime.map { now - $0 })
+            nextProgress = preparingReview ? now + interval : .infinity
         }
+        func recordLargeMatch(path: String, directory: String, name: String,
+                              bytes: Int64, identity: LargeReviewTrash.Identity, created: Date?) throws {
+            let (total, overflow) = scannedBytes.addingReportingOverflow(bytes)
+            scannedBytes = overflow ? Int64.max : total
+            searchFiles.append(try fileStorage!.append(directory: directory, name: name, bytes: bytes,
+                                                       identity: identity, createdAt: created))
+            recordFile(path, bytes: bytes, identity: identity, createdAt: created)
+        }
+
+        // The scan checks both independent progress channels at folder boundaries
+        // and every 64 entries. Share their clock sample; untimed scans with no
+        // listeners need no clock reads at those checkpoints.
+        func checkProgress(afterRoot: Bool = false) {
+            guard traversalActivity != nil || duplicateDiscovery != nil || progress != nil else { return }
+            let observedAt = ProcessInfo.processInfo.systemUptime
+            publishActivity(waiting: false, observedAt: observedAt)
+            if afterRoot || observedAt >= nextProgress { publishProgress() }
+        }
+
         // Detached full-home scans have no AppKit event-loop autorelease pool.
         // Drain Foundation temporaries per small batch while retaining measured data.
         func readBatch() throws -> Bool {
@@ -1884,13 +2358,22 @@ enum LargestStorageFolders {
                     return false
                 }
                 if activeDirectory == nil {
-                    guard nextDirectory <= directories.count else { return false }
-                    let parentIndex: Int? = nextDirectory == 0 ? nil : nextDirectory - 1
+                    let parentIndex: Int?
+                    let prepared: ExplorerDirectoryReader?
+                    if readyFolderMode && nextDirectory > 0 {
+                        guard let next = try dequeueReadyFolder() else { return false }
+                        parentIndex = next.directory
+                        prepared = next.reader
+                    } else {
+                        guard nextDirectory <= directories.count else { return false }
+                        parentIndex = nextDirectory == 0 ? nil : nextDirectory - 1
+                        prepared = try parentIndex.flatMap { try prefetchedReader(for: $0) }
+                    }
                     let directoryPath = parentIndex.map { directories[$0].path } ?? root.path
                     let expected = parentIndex.flatMap { directories[$0].identity } ?? rootIdentity
                     nextDirectory += 1
-                    if let parentIndex, let ready = try prefetchedReader(for: parentIndex) {
-                        activeDirectory = ready
+                    if let prepared {
+                        activeDirectory = prepared
                     } else {
                         let openStarted = ProcessInfo.processInfo.systemUptime
                         let descriptor = open(directoryPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -1929,6 +2412,8 @@ enum LargestStorageFolders {
                     }
                     activeParent = parentIndex
                     activePath = directoryPath
+                    activeExclusionNames = exclusionsByParent[usesShortPrivatePath
+                        ? largeFilesExclusionPath(directoryPath) : directoryPath]
                     activePrefix = directoryPath == "/" ? "/" : directoryPath + "/"
                     canContainTrash = trashParents.contains(directoryPath)
                 }
@@ -1940,7 +2425,8 @@ enum LargestStorageFolders {
                         account(reader)
                         #endif
                         activeDirectory = nil
-                        if nextDirectory == 1 || ProcessInfo.processInfo.systemUptime >= nextProgress { publishProgress() }
+                        releaseReadyFolder()
+                        checkProgress(afterRoot: nextDirectory == 1)
                         continue
                     }
                     entry = next
@@ -1951,11 +2437,13 @@ enum LargestStorageFolders {
                     if activeParent == nil { rootEnumerationError = error }
                     markIncomplete(at: activePath, directory: activeParent, errorCode: Int32((error as NSError).code))
                     activeDirectory = nil
+                    releaseReadyFolder()
                     continue
                 }
                 guard let name = entry.name else { remaining -= 1; markIncomplete(at: activePath, directory: activeParent); continue }
                 if name == "." || name == ".." { continue }
                 remaining -= 1
+                if activeExclusionNames?.contains(name.precomposedStringWithCanonicalMapping) == true { continue }
                 // Most regular files go straight into the directory/name index.
                 // Materialize a path only for checks and results that need one.
                 lazy var filePath = activePrefix + name
@@ -1966,7 +2454,7 @@ enum LargestStorageFolders {
                 guard entry.error == 0 else { markIncomplete(at: filePath, directory: activeParent, errorCode: entry.error); continue }
                 // Poll progress per small metadata batch. Each directory boundary
                 // still publishes on time; cancellation and finite limits stay per entry.
-                if remaining & 63 == 0 && ProcessInfo.processInfo.systemUptime >= nextProgress { publishProgress() }
+                if remaining & 63 == 0 { checkProgress() }
                 var info = entry.info ?? stat()
                 if entry.info == nil {
                     #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
@@ -1984,6 +2472,27 @@ enum LargestStorageFolders {
                 guard type == mode_t(S_IFDIR) || type == mode_t(S_IFREG) else {
                     continue
                 }
+                // Prune these exact Home branches before any child is opened or
+                // queued. A nested folder with the same name is ordinary user data.
+                if personalDuplicateHome, activeParent == nil, type == mode_t(S_IFDIR) {
+                    if name == "Library" || name == "Applications" { continue }
+                    // The same root can live on a case-sensitive volume. A
+                    // differently cased entry is excluded only when the
+                    // filesystem resolves the standard spelling to that inode.
+                    let standardName: String?
+                    if name.caseInsensitiveCompare("Library") == .orderedSame { standardName = "Library" }
+                    else if name.caseInsensitiveCompare("Applications") == .orderedSame { standardName = "Applications" }
+                    else { standardName = nil }
+                    if let standardName {
+                        var standard = stat()
+                        let sameDirectory = standardName.withCString { spelling in
+                            fstatat(reader.descriptor, spelling, &standard, AT_SYMLINK_NOFOLLOW) == 0
+                                && standard.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+                                && standard.st_dev == info.st_dev && standard.st_ino == info.st_ino
+                        }
+                        if sameDirectory { continue }
+                    }
+                }
                 if mailAttachmentsOnly && type == mode_t(S_IFREG)
                     && !StorageReviewKind.mailAttachments.matches(path: filePath, isDirectory: false) { continue }
                 if let duplicateDiscovery {
@@ -1992,6 +2501,10 @@ enum LargestStorageFolders {
                         (info.st_size == 0 || info.st_blocks == 0 || !duplicateDiscovery.fileTypes.matches(fileName: name)
                          || DuplicateProjectPolicy.excludesFile(named: name)) { continue }
                 }
+                // Match on allocated space before alias probes, path-index writes,
+                // or directory aggregation. Directories are still visited.
+                if let cutoff = largeFilesCutoff, type == mode_t(S_IFREG), info.st_blocks >= 0,
+                   Int64(info.st_blocks) <= cutoff / 512 { continue }
                 let identity = try LargeReviewTrash.Identity(info)
                 guard identity.device == rootIdentity.device else {
                     continue
@@ -2034,16 +2547,63 @@ enum LargestStorageFolders {
                     if parent == nil { topLevelTotals.append(0) }
                     directories.append(DirectoryMeasurement(path: filePath, parent: parent, topLevel: topLevel,
                                                             modifiedAt: identity.modifiedAt,
-                                                            identity: identity))
+                                                            identity: identity,
+                                                            speculationSafe: canReactToSlowRead &&
+                                                                info.st_flags & UInt32(SF_DATALESS) == 0 &&
+                                                                (parent.map { directories[$0].speculationSafe } ?? true)))
                     continue
                 }
-                guard seenInodes.insert(identity.inode).inserted else { continue }
+                if readyFolderMode {
+                    guard !seenInodes.contains(identity.inode) else { continue }
+                } else {
+                    guard seenInodes.insert(identity.inode).inserted else { continue }
+                }
                 let (bytes, allocationOverflow) = Int64(info.st_blocks).multipliedReportingOverflow(by: 512)
                 guard info.st_blocks >= 0, !allocationOverflow else { markIncomplete(at: filePath, directory: activeParent); continue }
                 if duplicateFilesOnly {
                     if bytes > 0, identity.size > 0 {
                         searchFiles.append(try fileStorage!.append(directory: activePath, name: name, bytes: bytes, identity: identity))
                     }
+                    continue
+                }
+                if largeFilesCutoff != nil {
+                    let birth = info.st_birthtimespec
+                    let created = birth.tv_sec == 0 && birth.tv_nsec == 0 ? nil
+                        : Date(timeIntervalSince1970: Double(birth.tv_sec) + Double(birth.tv_nsec) / 1_000_000_000)
+                    if readyFolderMode {
+                        // Bulk entries omit link count. Stat only qualifying files,
+                        // not the hundreds of thousands of ordinary scan entries.
+                        var linkInfo = info
+                        if entry.info != nil && fstatat(reader.descriptor, name, &linkInfo, AT_SYMLINK_NOFOLLOW) != 0 {
+                            markIncomplete(at: filePath, directory: activeParent, errorCode: errno)
+                            continue
+                        }
+                        guard let current = try? LargeReviewTrash.Identity(linkInfo),
+                              current == identity,
+                              linkInfo.st_blocks == info.st_blocks else {
+                            markIncomplete(at: filePath, directory: activeParent)
+                            continue
+                        }
+                        if linkInfo.st_nlink > 1 || hardLinks[identity.inode] != nil {
+                            let candidate = DeferredHardLink(directory: parent, path: filePath, name: name,
+                                bytes: bytes, identity: identity, created: created)
+                            if let prior = hardLinks[identity.inode] {
+                                let left = directoryRank(parent), right = directoryRank(prior.directory)
+                                if left.count < right.count || (left.count == right.count && left.lexicographicallyPrecedes(right)) {
+                                    hardLinks[identity.inode] = candidate
+                                }
+                            } else {
+                                hardLinks[identity.inode] = candidate
+                            }
+                            continue
+                        }
+                    }
+                    if readyFolderMode { seenInodes.insert(identity.inode) }
+                    try recordLargeMatch(path: filePath, directory: activePath, name: name,
+                                         bytes: bytes, identity: identity, created: created)
+                    // The empty root update must not delay the first real
+                    // match by the regular one-second publication interval.
+                    if firstLargeMatchTime == nil, progress != nil { publishProgress() }
                     continue
                 }
                 if let parent {
@@ -2080,6 +2640,15 @@ enum LargestStorageFolders {
         while try autoreleasepool(invoking: readBatch) { }
         try Task.checkCancellation()
         if let rootEnumerationError { throw rootEnumerationError }
+        if !hardLinks.isEmpty {
+            for match in hardLinks.values.sorted(by: { $0.path < $1.path }) {
+                try Task.checkCancellation()
+                guard seenInodes.insert(match.identity.inode).inserted else { continue }
+                let directory = match.directory.map { directories[$0].path } ?? root.path
+                try recordLargeMatch(path: match.path, directory: directory, name: match.name,
+                                     bytes: match.bytes, identity: match.identity, created: match.created)
+            }
+        }
         try fileStorage?.seal()
         if duplicateFilesOnly {
             guard LargeStorageSourceAvailability.isAvailable(root, identity: rootIdentity) else {
@@ -2089,9 +2658,26 @@ enum LargestStorageFolders {
             return Result(folders: [], complete: complete, mailAttachmentsOnly: mailAttachmentsOnly,
                           rootIdentity: rootIdentity,
                           mailAccessDenied: mailAccessDenied || (mailAttachmentsOnly && accessDeniedCount > 0),
-                          accessDeniedCount: accessDeniedCount, searchFiles: searchFiles)
+                          accessDeniedCount: accessDeniedCount, searchFiles: searchFiles,
+                          homeDuplicateScope: personalDuplicateHome)
         }
         let enumerationDuration = ProcessInfo.processInfo.systemUptime - started
+        if let cutoff = largeFilesCutoff {
+            guard LargeStorageSourceAvailability.isAvailable(root, identity: rootIdentity) else {
+                throw LargeStorageSourceAvailability.Unavailable()
+            }
+            let ordered = try LargeStorageDisplayOrder.sorted(files.map(\.folder), order: .size)
+            try Task.checkCancellation()
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            Logger(subsystem: "com.elephanto.storage-performance", category: "large-files-scan")
+                .notice("totalSeconds=\(elapsed, privacy: .public) directoryWalkSeconds=\(enumerationDuration, privacy: .public) foldersVisited=\(nextDirectory, privacy: .public) lookaheadReads=\(scanLookaheadCount, privacy: .public) matches=\(searchFiles.count, privacy: .public)")
+            return Result(folders: [], complete: complete, files: ordered,
+                          filesLimited: searchFiles.count > ordered.count, rootMeasuredBytes: scannedBytes,
+                          rootIdentity: rootIdentity, scanDuration: elapsed,
+                          enumerationDuration: enumerationDuration, scanLookaheadCount: scanLookaheadCount,
+                          accessDeniedCount: accessDeniedCount, sizeSortedItems: ordered, searchFiles: searchFiles,
+                          scannedFileCount: searchFiles.count, largeFilesCutoff: cutoff)
+        }
         #if DEBUG || ELEPHANTO_DUPLICATE_DIAGNOSTICS
         let scanLogger = Logger(subsystem: "com.elephanto.storage-performance", category: "scan")
         scanLogger.notice("lookaheadAttempts=\(prefetched, privacy: .public) consumed=\(scanLookaheadCount, privacy: .public) readerWaitSeconds=\(readerWaitSeconds, privacy: .public) combinedOpenSeconds=\(openSecondsTotal, privacy: .public) consumedBulkCalls=\(bulkCalls, privacy: .public) combinedBulkSeconds=\(bulkSeconds, privacy: .public)")
@@ -2149,7 +2735,7 @@ enum LargestStorageFolders {
                       scanDuration: ProcessInfo.processInfo.systemUptime - started,
                       enumerationDuration: enumerationDuration, scanLookaheadCount: scanLookaheadCount,
                       mailAccessDenied: mailAccessDenied || (mailAttachmentsOnly && accessDeniedCount > 0), accessDeniedCount: accessDeniedCount, sizeSortedItems: ordered,
-                      searchFiles: preparingReview ? searchFiles : nil)
+                      searchFiles: preparingReview ? searchFiles : nil, homeDuplicateScope: personalDuplicateHome)
     }
 }
 
@@ -3389,6 +3975,9 @@ struct LargeStorageDuplicateReview: Sendable {
     var protectionUnavailable = false
     var modelProtection: AIModelInventory.CleanupProtection? = nil
     var comparisonWasNeeded = false
+    var canDrawCompletionSuccess: Bool {
+        inventoryComplete && skippedCount == 0 && !protectionUnavailable && inventoryFailure == nil
+    }
     var keeperByPath: [String: String] {
         var matches: [String: String] = [:]
         for group in groups {
@@ -4277,7 +4866,13 @@ struct StorageReviewChoiceList<Choice: Hashable>: View {
 }
 
 enum StorageReviewSizeOptions {
-    static let values: [Int64] = [0, 10_000_000, 50_000_000, 100_000_000, 1_000_000_000, 2_000_000_000]
+    // Shared matchers accept an inclusive bound. The menu's nonzero values
+    // say “Over”, so translate at presentation time without changing scan scope.
+    static func matchingMinimum(_ bytes: Int64) -> Int64 {
+        bytes > 0 && bytes < Int64.max ? bytes + 1 : bytes
+    }
+
+    static let values: [Int64] = [0, 10_000_000, 50_000_000, 100_000_000, 200_000_000, 500_000_000, 1_000_000_000, 2_000_000_000]
     static func systemImage(_ bytes: Int64) -> String { bytes == 0 ? "slider.horizontal.3" : "greaterthan" }
     static func title(_ bytes: Int64) -> String {
         bytes == 0 ? "Any size" : "Over " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
@@ -4484,7 +5079,7 @@ final class LargeStorageScanMemory {
     }
 
     func record(_ result: LargestStorageFolders.Result, for root: URL) {
-        guard !result.mailAttachmentsOnly else { return }
+        guard !result.mailAttachmentsOnly, result.largeFilesCutoff == nil, !result.homeDuplicateScope else { return }
         let key = LargestStorageFolders.lexicalRoot(root).path
         entries[key] = Entry(result: result, date: now())
         if retainsSessionSummary {
@@ -4544,6 +5139,7 @@ final class StorageExplorerSession: ObservableObject {
     private(set) var pageMapBuildCount = 0
     var hiddenPaletteMeasurementID: UUID?
     var returnedToHome = false
+    var appUninstaller = false
     var refreshWhenMapReturns = false
     func beganPageMapBuild() { pageMapBuildCount += 1 }
     func map(for snapshot: LargestStorageFolders.Result, path: String) -> StorageMapNode? {
@@ -4630,6 +5226,10 @@ struct ExplorerTrashCompletion: Sendable {
         failures = cacheOutcome.problems.map { .init(url: URL(fileURLWithPath: "/Cache cleanup"), reason: $0) }
     }
     var hasRemovedContents: Bool { movedCount > 0 || movedBytes > 0 }
+    var canDrawCleanupSuccess: Bool {
+        if let cacheOutcome { return cacheOutcome.canDrawCleanupSuccess }
+        return hasRemovedContents && failedCount == 0 && !sizeIsPartial
+    }
     var includesUnfinishedDownloads: Bool { cacheOutcome?.includedUnfinishedDownloads == true }
     private var includesFinishedCacheScopes: Bool {
         includesUnfinishedDownloads && movedCount > (cacheOutcome?.movedUnfinishedDownloadIDs.count ?? 0)
@@ -5050,7 +5650,9 @@ private struct CleanupReceiptDetailsHeight: PreferenceKey {
 }
 
 /// A short failure fits its actual text; long/grouped details remain scrollable.
-private struct BoundedCleanupReceiptDetails<Content: View>: View {
+struct BoundedCleanupReceiptDetails<Content: View>: View {
+    var maximumHeight: CGFloat = 140
+    var horizontalContentInset: CGFloat = 0
     @ViewBuilder let content: () -> Content
     @State private var contentHeight: CGFloat = 1
 
@@ -5059,12 +5661,13 @@ private struct BoundedCleanupReceiptDetails<Content: View>: View {
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, horizontalContentInset)
                 .background(GeometryReader { geometry in
                     Color.clear.preference(key: CleanupReceiptDetailsHeight.self, value: geometry.size.height)
                 })
                 .background(CleanupReceiptWheelBoundary())
         }
-        .frame(height: min(contentHeight, 140))
+        .frame(height: min(contentHeight, maximumHeight))
         .onPreferenceChange(CleanupReceiptDetailsHeight.self) { height in
             if height.isFinite, height > 0, abs(height - contentHeight) > 0.5 {
                 contentHeight = height
@@ -5078,8 +5681,16 @@ private struct BoundedCleanupReceiptDetails<Content: View>: View {
 /// forwards unused edge deltas to the outer completion/page scroll view.
 struct CleanupReceiptWheelBoundary: NSViewRepresentable {
     var blocksBackground = false
-    func makeNSView(context: Context) -> Anchor { let view = Anchor(); view.blocksBackground = blocksBackground; return view }
-    func updateNSView(_ view: Anchor, context: Context) { view.blocksBackground = blocksBackground }
+    var shieldOnly = false
+    func makeNSView(context: Context) -> Anchor {
+        let view = Anchor()
+        updateNSView(view, context: context)
+        return view
+    }
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.blocksBackground = blocksBackground
+        view.shieldOnly = shieldOnly
+    }
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stop() }
 
     final class Anchor: NSView {
@@ -5088,6 +5699,7 @@ struct CleanupReceiptWheelBoundary: NSViewRepresentable {
         private var monitor: Any?
         private var ownsGesture = false
         var blocksBackground = false
+        var shieldOnly = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -5108,12 +5720,12 @@ struct CleanupReceiptWheelBoundary: NSViewRepresentable {
 
         func handle(_ event: NSEvent) -> NSEvent? {
             guard let window, event.window === window, !isHiddenOrHasHiddenAncestor,
-                  !bounds.intersection(visibleRect).isEmpty,
-                  let scroll = enclosingScrollView, let document = scroll.documentView else { return event }
-            let candidates = Self.anchors.compactMap(\.view).filter {
+                  !bounds.intersection(visibleRect).isEmpty else { return event }
+            let visible = Self.anchors.compactMap(\.view).filter {
                 $0.window === window && !$0.isHiddenOrHasHiddenAncestor
-                    && !$0.bounds.intersection($0.visibleRect).isEmpty && $0.enclosingScrollView != nil
+                    && !$0.bounds.intersection($0.visibleRect).isEmpty
             }
+            let candidates = visible.filter { !$0.shieldOnly && $0.enclosingScrollView != nil }
             let phased = event.hasPreciseScrollingDeltas && (!event.phase.isEmpty || !event.momentumPhase.isEmpty)
             let newStream = !phased || event.phase.contains(.began) || event.phase.contains(.mayBegin)
             if newStream { candidates.forEach { $0.ownsGesture = false } }
@@ -5125,12 +5737,13 @@ struct CleanupReceiptWheelBoundary: NSViewRepresentable {
             let owned = !newStream ? possible.filter(\.ownsGesture) : []
             // A stream that started on the scrim stays inert even if its
             // pointer later crosses the card; only a new begin can acquire it.
-            if phased, !newStream, owned.isEmpty, candidates.contains(where: \.blocksBackground) { return nil }
+            if phased, !newStream, owned.isEmpty, visible.contains(where: \.blocksBackground) { return nil }
             let winner = (owned.isEmpty ? possible : owned).max { lhs, rhs in
                 guard let left = lhs.enclosingScrollView, let right = rhs.enclosingScrollView else { return false }
                 return right !== left && right.isDescendant(of: left)
             }
             guard winner === self else { return winner == nil && blocksBackground ? nil : event }
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return event }
             let clip = scroll.contentView
             let inside = scroll.bounds.intersection(scroll.visibleRect).contains(scroll.convert(event.locationInWindow, from: nil))
             if !phased {
@@ -5154,6 +5767,91 @@ struct CleanupReceiptWheelBoundary: NSViewRepresentable {
     }
 }
 
+/// Keep the entry point above the detail list in both states.
+private struct CacheCleanupDetailsDisclosure: View {
+    let expanded: Bool
+    let toggle: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    private var title: String { expanded ? "Hide cleanup details" : "Show cleanup details" }
+
+    var body: some View {
+        KeyboardButton {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "list.bullet.rectangle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ElephantoAccentActionText(fallback: .blue))
+                    .frame(width: 26, height: 26)
+                    .background(Color.accentColor.opacity(scheme == .dark ? 0.20 : 0.11),
+                                in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityHidden(true)
+                Text(title).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ReviewPalette.ink(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                ElephantoDisclosureIcon(expanded: expanded, pointsUpWhenExpanded: true)
+                    .foregroundStyle(ElephantoAccentActionText(fallback: .blue))
+                    .frame(width: 15, height: 15)
+                    .transaction { $0.animation = nil; $0.disablesAnimations = true }
+                    .accessibilityHidden(true)
+                    .overlay(NativeLayoutMarker("cache-cleanup-details-disclosure-layout").allowsHitTesting(false))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(ElephantoRecoveryGlass(radius: 9, surface: .control))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .elephantoKeyboardFocusable()
+        .keyboardControlLabel(title)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .background(NativeLayoutMarker("cache-cleanup-details-control").allowsHitTesting(false))
+    }
+}
+
+private struct CacheCleanupGuidance: View {
+    var text: String?
+    var symbol = "trash"
+    var recreationNote: String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if text != nil || recreationNote != nil {
+            VStack(alignment: .leading, spacing: 5) {
+                if let text { row(text, symbol: symbol) }
+                if let recreationNote { row(recreationNote, symbol: "arrow.clockwise.circle") }
+            }
+            .padding(.horizontal, 9).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.accentColor.opacity(scheme == .dark ? 0.065 : 0.04),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .elephantoBalancedGlass(radius: 8, surface: .band)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ElephantoCardBorder.color(for: scheme))
+                .allowsHitTesting(false).accessibilityHidden(true))
+            .background(NativeLayoutMarker("cache-cleanup-guidance-card").allowsHitTesting(false))
+        }
+    }
+
+    private func row(_ text: String, symbol: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ElephantoAccentActionText(fallback: .blue))
+                .frame(width: 17, height: 17)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(ElephantoSecondaryText.color(for: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .background(NativeLayoutMarker("cache-cleanup-guidance-" + symbol).allowsHitTesting(false))
+    }
+}
+
 /// Shared attention banner for Cache Review and Explorer cleanup results.
 private struct CleanupAttentionHeader: View {
     let title: String
@@ -5162,7 +5860,9 @@ private struct CleanupAttentionHeader: View {
     let scanAccessibilityLabel: String
     var scanning = false
     var scanAgain: (() -> Void)? = nil
+    var enclosed = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var warning: Color { ReviewPalette.review(scheme) }
     private var heading: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -5191,8 +5891,13 @@ private struct CleanupAttentionHeader: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(warning.opacity(0.09))
-        .overlay(alignment: .top) { Divider().overlay(warning.opacity(scheme == .dark ? 0.28 : 0.2)) }
+        .background {
+            if enclosed {
+                ElephantoInlineNoticeSeverity.caution.fill(for: scheme, solid: reduceTransparency)
+            } else {
+                Color.clear.elephantoInlineNoticeSurface(.caution, radius: 8)
+            }
+        }
     }
 }
 
@@ -5248,6 +5953,13 @@ private struct CleanupCompletionBodyHeight: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+private struct CacheCleanupFixedSectionsHeight: PreferenceKey {
+    static let defaultValue: [Bool: CGFloat] = [:]
+    static func reduce(value: inout [Bool: CGFloat], nextValue: () -> [Bool: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: max)
+    }
+}
+
 private struct CompactCleanupReceipt: View {
     let completion: ExplorerTrashCompletion
     let returnsToDashboard: Bool
@@ -5257,20 +5969,41 @@ private struct CompactCleanupReceipt: View {
     let dismiss: () -> Void
     @State private var expanded = false
     @State private var bodyHeight: CGFloat = 0
+    @State private var fixedSectionsHeight: [Bool: CGFloat] = [:]
+    @State private var movedCheck = ElephantoCheckmarkCue(expiresAfter: nil)
     @Environment(\.colorScheme) private var scheme
     private var tint: Color { statusTint }
     private var statusBadge: ElephantoAlertBadge {
         if completion.failedCount > 0 { return completion.hasRemovedContents ? .warning : .failure }
-        return completion.hasRemovedContents ? .success : .information
+        guard completion.hasRemovedContents else { return .information }
+        return completion.canDrawCleanupSuccess ? .success : .warning
     }
     private var statusSymbol: String { statusBadge.symbol }
     private var statusTint: Color { Color(nsColor: statusBadge.color) }
+    private var bodyBudget: CGFloat { max(1, (maximumHeight ?? 112) - 112) }
+    // Keep the native scroller at the surface edge. Only the document and
+    // pinned controls get horizontal padding, not the scroll view itself.
+    private let horizontalInset: CGFloat = 20
+    private var cacheContentInset: CGFloat { completion.isCacheCleanup ? horizontalInset : 0 }
+    private var availableForDetails: CGFloat {
+        bodyBudget - (fixedSectionsHeight[true] ?? 0) - (fixedSectionsHeight[false] ?? 0)
+            - (expanded ? 28 : 14)
+    }
+    private var cacheNeedsOuterScroll: Bool {
+        fixedSectionsHeight.count < 2 || availableForDetails < (expanded ? 68 : 0)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ElephantoInlineAlertWindowControls(close: dismiss).frame(width: 58, height: 14)
-            if let maximumHeight {
+                .padding(.horizontal, cacheContentInset)
+            if maximumHeight != nil && completion.isCacheCleanup && !cacheNeedsOuterScroll {
+                receiptBody().scrollDisabled(false)
+                    .background(CleanupReceiptWheelBoundary(blocksBackground: true, shieldOnly: true))
+            } else if maximumHeight != nil {
                 ElephantoVerticalScrollView {
-                    receiptBody.fixedSize(horizontal: false, vertical: true)
+                    receiptBody(useOuterScroll: completion.isCacheCleanup)
+                        .padding(.horizontal, cacheContentInset)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(GeometryReader { geometry in
                             Color.clear.preference(key: CleanupCompletionBodyHeight.self, value: geometry.size.height)
@@ -5278,12 +6011,12 @@ private struct CompactCleanupReceipt: View {
                         .background(CleanupReceiptWheelBoundary(blocksBackground: true))
                 }
                 .scrollDisabled(false)
-                .frame(height: min(bodyHeight, max(1, maximumHeight - 112)))
+                .frame(height: min(bodyHeight, bodyBudget))
                 .onPreferenceChange(CleanupCompletionBodyHeight.self) { height in
                     if height.isFinite, height > 0, abs(bodyHeight - height) > 0.5 { bodyHeight = height }
                 }
                 .overlay(NativeLayoutMarker("cleanup-completion-card-viewport").allowsHitTesting(false))
-            } else { receiptBody }
+            } else { receiptBody() }
             HStack {
                 Spacer(minLength: 0)
                 ElephantoDialogAction(kind: .done,
@@ -5292,109 +6025,165 @@ private struct CompactCleanupReceipt: View {
                     .keyboardControlLabel(returnsToDashboard ? "Back to Dashboard" : completion.dismissalLabel)
                     .overlay(NativeLayoutMarker("cleanup-completion-return-action").allowsHitTesting(false))
             }
+            .padding(.horizontal, cacheContentInset)
         }
-        .foregroundStyle(ReviewPalette.ink(scheme)).padding(20).frame(maxWidth: 468)
+        .foregroundStyle(ReviewPalette.ink(scheme))
+        .padding(.vertical, 20)
+        .padding(.horizontal, completion.isCacheCleanup ? 0 : horizontalInset)
+        .frame(maxWidth: 468)
         .background(ElephantoInlineAlertSurface(cornerRadius: 18))
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(tint.opacity(0.25)).allowsHitTesting(false))
+        .onPreferenceChange(CacheCleanupFixedSectionsHeight.self) { height in
+            if height.count == 2, height.values.allSatisfy({ $0.isFinite && $0 > 0 }), height != fixedSectionsHeight {
+                fixedSectionsHeight = height
+            }
+        }
         .opacity(maximumHeight == nil || bodyHeight > 0 ? 1 : 0)
         .overlay(NativeLayoutMarker("cleanup-completion-surface").allowsHitTesting(false))
         .keyboardNavigationScope(onEscape: dismiss)
         .accessibilityIdentifier("explorer-trash-completion")
     }
-    private var receiptBody: some View {
+    private func receiptBody(useOuterScroll: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                StorageAlertAppIcon()
-                    .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: statusSymbol)
-                            .font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 24, height: 24).background(statusTint, in: Circle())
-                            .overlay(NativeLayoutMarker("cleanup-completion-status-badge"))
-                            .overlay(NativeLayoutMarker("cleanup-completion-status-" + statusSymbol))
-                            .offset(x: 6, y: 6)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                    .overlay(NativeLayoutMarker("cleanup-completion-app-icon").allowsHitTesting(false))
-                    .overlay(NativeLayoutMarker("cleanup-completion-icon").allowsHitTesting(false))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(completion.title).font(.system(size: 17, weight: .semibold))
-                        .overlay(NativeLayoutMarker("cleanup-completion-heading").allowsHitTesting(false))
-                    Text(completion.itemText).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
-                    if let label = completion.cacheOutcome?.timing?.confirmedLabel {
-                        (Text("Crushing time: ") + Text(label).bold())
-                            .font(.system(size: 12)).monospacedDigit()
-                            .foregroundStyle(ElephantoSecondaryText.color(for: scheme))
-                            .accessibilityIdentifier("cache-trash-completion-seconds")
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text((completion.sizeIsPartial ? "At least " : "") + completion.sizeText)
-                    .font(.system(size: 28, weight: .bold, design: .rounded)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.65)
-                if completion.hasRemovedContents {
-                    Label("Moved to Trash", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(ReviewPalette.safe(scheme))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(ReviewPalette.safe(scheme).opacity(0.12), in: Capsule())
-                        .overlay(NativeLayoutMarker("cleanup-removed-label-layout").allowsHitTesting(false))
-                }
-            }
-            if let estimate = completion.selectedEstimateBytes, estimate != completion.movedBytes || completion.sizeIsPartial {
-                Text("Confirmed estimate: " + ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file))
-                    .font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
-            }
-            if let outcome {
-                HStack(alignment: .top, spacing: 8) {
-                    metric(outcome.cleanedFolders, outcome.includedUnfinishedDownloads ? "items finished" : "cache finished", symbol: "checkmark.circle.fill", tint: ReviewPalette.safe(scheme))
-                    metric(outcome.skippedFolders, "skipped", symbol: "forward.end", tint: outcome.skippedFolders > 0 ? ReviewPalette.review(scheme) : ReviewPalette.mute(scheme))
-                    metric(outcome.incompleteFolders, "not fully cleaned", symbol: "exclamationmark.triangle", tint: outcome.incompleteFolders > 0 ? ReviewPalette.review(scheme) : ReviewPalette.mute(scheme))
-                }
-            }
-            if let warning = outcome?.savingsWarning {
-                Label(warning, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("cache-savings-warning")
-            }
-            if completion.failedCount > 0 {
-                if !completion.isCacheCleanup {
-                    HStack(spacing: 8) {
-                        metric(completion.movedCount, "moved to Trash", symbol: "checkmark.circle.fill", tint: ReviewPalette.safe(scheme))
-                        metric(completion.failedCount, "not moved", symbol: "exclamationmark.triangle", tint: tint)
-                    }
-                }
-                KeyboardButton(expanded ? "Hide cleanup details" : "Show cleanup details",
-                    systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
-                    .elephantoPlainGlassButton().font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ElephantoAccentActionText(fallback: .blue)).elephantoKeyboardFocusable()
-                    .keyboardControlLabel(expanded ? "Hide cleanup details" : "Show cleanup details")
-                if expanded {
-                    BoundedCleanupReceiptDetails {
-                        if let outcome {
-                            CacheCleanupSessionView(outcome: outcome, expanded: .constant(true), compact: true,
-                                scanAgain: { dismiss(); scanAgain?() })
-                        } else {
-                            ExplorerCleanupFailureDetails(failures: completion.failures,
-                                scanAgain: scanAgain.map { scan in { dismiss(); scan() } })
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    StorageAlertAppIcon()
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: statusSymbol)
+                                .font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                                .frame(width: 24, height: 24).background(statusTint, in: Circle())
+                                .overlay(NativeLayoutMarker("cleanup-completion-status-badge"))
+                                .overlay(NativeLayoutMarker("cleanup-completion-status-" + statusSymbol))
+                                .offset(x: 6, y: 6)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                        .overlay(NativeLayoutMarker("cleanup-completion-app-icon").allowsHitTesting(false))
+                        .overlay(NativeLayoutMarker("cleanup-completion-icon").allowsHitTesting(false))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(completion.title).font(.system(size: 17, weight: .semibold))
+                            .overlay(NativeLayoutMarker("cleanup-completion-heading").allowsHitTesting(false))
+                        Text(completion.itemText).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
+                        if let label = completion.cacheOutcome?.timing?.confirmedLabel {
+                            (Text("Crushing time: ") + Text(label).bold())
+                                .font(.system(size: 12)).monospacedDigit()
+                                .foregroundStyle(ElephantoSecondaryText.color(for: scheme))
+                                .accessibilityIdentifier("cache-trash-completion-seconds")
                         }
                     }
+                    Spacer(minLength: 0)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text((completion.sizeIsPartial ? "At least " : "") + completion.sizeText)
+                        .font(.system(size: 28, weight: .bold, design: .rounded)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                    if completion.hasRemovedContents {
+                        Label {
+                            Text("Moved to Trash")
+                        } icon: {
+                            if completion.canDrawCleanupSuccess {
+                                ElephantoDrawnCheckmark(size: 12, ink: ReviewPalette.safe(scheme), cue: movedCheck)
+                            } else {
+                                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                            }
+                        }
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(statusTint)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(statusTint.opacity(0.12), in: Capsule())
+                            .overlay(NativeLayoutMarker("cleanup-removed-label-layout").allowsHitTesting(false))
+                    }
+                }
+                if let estimate = completion.selectedEstimateBytes, estimate != completion.movedBytes || completion.sizeIsPartial {
+                    Text("Confirmed estimate: " + ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file))
+                        .font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
+                }
+                if let outcome {
+                    HStack(alignment: .top, spacing: 8) {
+                        metric(outcome.cleanedFolders, outcome.includedUnfinishedDownloads ? "items finished" : "cache finished", symbol: "checkmark.circle.fill", tint: ReviewPalette.safe(scheme))
+                        metric(outcome.skippedFolders, "skipped", symbol: "forward.end", tint: outcome.skippedFolders > 0 ? ReviewPalette.review(scheme) : ReviewPalette.mute(scheme))
+                        metric(outcome.incompleteFolders, "not fully cleaned", symbol: "exclamationmark.triangle", tint: outcome.incompleteFolders > 0 ? ReviewPalette.review(scheme) : ReviewPalette.mute(scheme))
+                    }
+                }
+                if let warning = outcome?.savingsWarning {
+                    ElephantoInlineNoticeMessage(message: warning, severity: .caution, font: .system(size: 11))
+                        .accessibilityIdentifier("cache-savings-warning")
+                }
+                if completion.failedCount > 0 {
+                    if !completion.isCacheCleanup {
+                        HStack(spacing: 8) {
+                            metric(completion.movedCount, "moved to Trash", symbol: "checkmark.circle.fill", tint: ReviewPalette.safe(scheme))
+                            metric(completion.failedCount, "not moved", symbol: "exclamationmark.triangle", tint: tint)
+                        }
+                    }
+                    if completion.isCacheCleanup {
+                        CacheCleanupDetailsDisclosure(expanded: expanded) { expanded.toggle() }
+                    } else {
+                        KeyboardButton(expanded ? "Hide cleanup details" : "Show cleanup details",
+                            systemImage: expanded ? "chevron.up" : "chevron.down") { expanded.toggle() }
+                            .elephantoPlainGlassButton().font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(ElephantoAccentActionText(fallback: .blue)).elephantoKeyboardFocusable()
+                            .keyboardControlLabel(expanded ? "Hide cleanup details" : "Show cleanup details")
+                    }
                 }
             }
-            Text(completion.hasRemovedContents
-                ? (completion.includesUnfinishedDownloads ? "Selected unfinished downloads are whole items in Trash and may no longer be resumable. Empty Trash separately to release space." : completion.isCacheCleanup ? "Files are in Trash. Empty Trash to release space."
-                    : "Files are in Trash. Empty Trash to release space.")
-                : "No contents were moved. Review the details, then scan again.")
-                .font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
-                .fixedSize(horizontal: false, vertical: true)
-            if let note = completion.cacheOutcome?.cacheRecreationNote {
-                Text(note).font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
-                    .fixedSize(horizontal: false, vertical: true)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, useOuterScroll ? 0 : cacheContentInset)
+            .background(fixedSectionHeight(isSummary: true))
+
+            if completion.failedCount > 0 && expanded {
+                if useOuterScroll {
+                    cleanupDetails
+                } else {
+                    BoundedCleanupReceiptDetails(
+                        maximumHeight: maximumHeight != nil && completion.isCacheCleanup
+                            ? min(140, max(1, availableForDetails)) : 140,
+                        horizontalContentInset: cacheContentInset
+                    ) { cleanupDetails }
+                }
             }
+
+            VStack(alignment: .leading, spacing: 14) {
+                let guidance = completion.hasRemovedContents
+                    ? (completion.includesUnfinishedDownloads
+                        ? "Selected unfinished downloads are whole items in Trash and may no longer be resumable. Empty Trash separately to release space."
+                        : "Files are in Trash. Empty Trash to release space.")
+                    : "No contents were moved. Review the details, then scan again."
+                if completion.isCacheCleanup {
+                    CacheCleanupGuidance(text: guidance, symbol: completion.hasRemovedContents ? "trash" : "info.circle",
+                        recreationNote: outcome?.cacheRecreationNote)
+                } else {
+                    Text(guidance).font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let note = completion.cacheOutcome?.cacheRecreationNote {
+                        Text(note).font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText.color(for: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, useOuterScroll ? 0 : cacheContentInset)
+            .background(fixedSectionHeight(isSummary: false))
         }
     }
+
+    @ViewBuilder private var cleanupDetails: some View {
+        if let outcome {
+            CacheCleanupSessionView(outcome: outcome, expanded: .constant(true), compact: true,
+                scanAgain: { dismiss(); scanAgain?() })
+        } else {
+            ExplorerCleanupFailureDetails(failures: completion.failures,
+                scanAgain: scanAgain.map { scan in { dismiss(); scan() } })
+        }
+    }
+
+    @ViewBuilder private func fixedSectionHeight(isSummary: Bool) -> some View {
+        if completion.isCacheCleanup && maximumHeight != nil {
+            GeometryReader { geometry in
+                Color.clear.preference(key: CacheCleanupFixedSectionsHeight.self, value: [isSummary: geometry.size.height])
+            }.allowsHitTesting(false)
+        }
+    }
+
     private func metric(_ count: Int, _ title: String, symbol: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
@@ -5409,6 +6198,7 @@ private struct CompactCleanupReceipt: View {
             Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(2).frame(height: 28, alignment: .topLeading)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
             .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+            .elephantoBalancedGlass(tint: tint, radius: 9, surface: .row)
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(tint.opacity(0.20)))
     }
 }
@@ -5547,6 +6337,28 @@ private struct DuplicateFooterButtonStyle: ButtonStyle {
     }
 }
 
+/// Like the Plan mode pill, move only the fill and the corresponding ink
+/// mask, never the list, accessibility target or toolbar geometry.
+struct ExplorerPresentationPillArtwork<Paint: View>: View {
+    static var width: CGFloat { 36 }
+    static var height: CGFloat { 30 }
+    let thumbnails: Bool
+    @ViewBuilder let paint: () -> Paint
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        paint().frame(width: Self.width, height: Self.height)
+            .padding(.leading, thumbnails ? Self.width : 0)
+            .animation(motion.enabled ? .spring(response: 0.24, dampingFraction: 1) : nil, value: thumbnails)
+            // Retained results may suppress layout animation. Restore animation
+            // only for this passive artwork and its tint mask.
+            .transaction { if motion.enabled { $0.disablesAnimations = false } }
+            .id(motion.enabled)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct DuplicateCopyActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.82 : 1)
@@ -5591,10 +6403,13 @@ private struct DuplicateQuickLookEye: View {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.storageWorkspaceIsVisible) private var visible
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var theme
     static let captionWidth: CGFloat = 74
 
     var body: some View {
         let width = enabled && visible ? reveal : 0
+        let accent = StorageWorkspacePalette.explorerAccent(theme, scheme)
+        let emphasis = min(width / 16, 1)
         HStack(spacing: 0) {
             Image(systemName: "eye")
                 .font(.system(size: thumbnail ? 11 : 13, weight: thumbnail ? .semibold : .medium))
@@ -5602,10 +6417,14 @@ private struct DuplicateQuickLookEye: View {
                 .layoutPriority(1)
             ExplorerSlideCaption(text: "Quick Look", width: width, height: 22, marker: "duplicate-quick-look-label")
         }
-        .foregroundStyle(thumbnail || width > 0 ? Color.white : ElephantoReadableTint.color(.accentColor, for: scheme))
+        .foregroundStyle(thumbnail && width == 0 ? Color.white : accent)
         .background {
-            Capsule(style: .circular)
-                .fill(Color.black.opacity(thumbnail ? 0.74 : 0.92 * min(width / 16, 1)))
+            let shape = Capsule(style: .circular)
+            shape.fill(thumbnail
+                       ? (width > 0 ? StorageWorkspacePalette.surface(scheme) : Color.black.opacity(0.74))
+                       : Color.clear)
+                .overlay(shape.fill(accent.opacity(0.12 * emphasis)))
+                .overlay(shape.strokeBorder(accent.opacity(0.55 * emphasis), lineWidth: 1))
                 .padding(.leading, thumbnail ? 0 : -5)
         }
         .background(StorageIntroHoverRegion(identifier: "duplicate-quick-look-hover", enabled: enabled && visible) {
@@ -5614,6 +6433,93 @@ private struct DuplicateQuickLookEye: View {
         .accessibilityHidden(true)
         .onChange(of: enabled && visible) { if !$0 { expanded = false } }
         .onDisappear { expanded = false }
+    }
+}
+
+private struct ExplorerThumbnailSelectionBadge: View {
+    let symbol: String
+    let fileID: String
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var theme
+    @State private var hovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 4)
+        let tint = StorageWorkspacePalette.explorerAccent(theme, scheme)
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+            .frame(width: 19, height: 19)
+            .background {
+                shape.fill(Color.black.opacity(0.74))
+                    .overlay {
+                        if hovered && enabled && visible {
+                            shape.fill(tint.opacity(0.45))
+                                .overlay(shape.strokeBorder(tint.opacity(0.85)))
+                                .background(NativeLayoutMarker("large-thumbnail-checkbox-hover-fill-" + fileID))
+                        }
+                    }
+                    .allowsHitTesting(false)
+            }
+            .overlay(NativeLayoutMarker("large-thumbnail-checkbox-glyph-" + fileID).allowsHitTesting(false))
+            .frame(width: 27, height: 27, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .background(StorageIntroHoverRegion(identifier: "large-thumbnail-checkbox-hover-" + fileID,
+                enabled: enabled && visible) { hovered = $0 != nil })
+            .onChange(of: enabled && visible) { if !$0 { hovered = false } }
+            .onDisappear { hovered = false }
+    }
+}
+
+private struct LargeFileThumbnailQuickLookButton: View {
+    let fileName: String
+    let fileID: String
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var theme
+    @State private var hovered = false
+    private var motion = ElephantoMotion()
+
+    var body: some View {
+        let expanded = hovered && enabled && visible
+        let tint = StorageWorkspacePalette.explorerAccent(theme, scheme)
+        return DuplicateQuickLookSlide(animatableData: expanded ? 72 : 0) { reveal in
+            KeyboardButton(action: action) {
+                let shape = Capsule()
+                let emphasis = min(reveal / 12, 1)
+                HStack(spacing: 0) {
+                    Image(systemName: "eye")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 20)
+                        .background(NativeLayoutMarker("large-thumbnail-quick-look-eye-" + fileID).allowsHitTesting(false))
+                    ExplorerSlideCaption(text: "Quick Look", width: reveal, height: 20,
+                        marker: "large-thumbnail-quick-look-caption-" + fileID)
+                }
+                .fixedSize()
+                .foregroundStyle(reveal > 0 ? tint : StorageWorkspacePalette.ink(scheme))
+                .background {
+                    shape.fill(StorageWorkspacePalette.surface(scheme).opacity(emphasis))
+                        .overlay(shape.fill(tint.opacity(0.10 * emphasis)))
+                        .overlay(shape.strokeBorder(tint.opacity(0.55 * emphasis)))
+                }
+                .frame(height: 22)
+                .contentShape(Rectangle())
+            }
+            .customHoverHighlight()
+            .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 10)
+            .elephantoKeyboardFocusable()
+            .keyboardControlLabel("Quick Look " + fileName)
+            .overlay(NativeLayoutMarker("large-thumbnail-quick-look-hit-" + fileID).allowsHitTesting(false))
+            .background(StorageIntroHoverRegion(identifier: "large-thumbnail-quick-look-hover-" + fileID,
+                enabled: enabled && visible) { hovered = $0 != nil })
+        }
+        .layoutPriority(1)
+        .animation(motion.feedback, value: expanded)
+        .onChange(of: enabled && visible) { if !$0 { hovered = false } }
+        .onDisappear { hovered = false }
     }
 }
 
@@ -5643,6 +6549,9 @@ private struct DuplicateCopyPreviewButton<Label: View>: View {
     var body: some View {
         DuplicateQuickLookSlide(animatableData: expanded ? DuplicateQuickLookEye.captionWidth : 0) { reveal in
             KeyboardButton(action: openPreview) { label($expanded, reveal) }
+                // The eye capsule owns the revealed hover paint. Keep the
+                // thumbnail's ordinary preview hover outside the eye.
+                .customHoverHighlight(when: listRow || expanded || reveal > 0)
                 .pointerHighlightAspectRatio(pointerAspectRatio)
                 .buttonStyle(DuplicateCopyActionStyle())
                 .elephantoClickableShape(cornerRadius: clickableRadius)
@@ -6028,6 +6937,30 @@ private enum DuplicateVerificationStage: Int, CaseIterable, Identifiable {
     }
 }
 
+private struct DuplicateStageGlyph: View {
+    let symbol: String
+    let complete: Bool
+    let tint: Color
+    let stroke: Color
+    @State private var cue: ElephantoCheckmarkCue?
+
+    var body: some View {
+        Group {
+            if complete {
+                ElephantoDrawnCheckmark(size: 15, ink: stroke, fill: tint, cue: cue)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+        }
+        .onChange(of: complete) { done in
+            // Merely opening a progress view on an already-complete stage is static.
+            cue = done ? ElephantoCheckmarkCue() : nil
+        }
+    }
+}
+
 private struct DuplicateVerificationStages: View {
     let active: DuplicateVerificationStage?
     let comparisonSkipped: Bool
@@ -6064,9 +6997,9 @@ private struct DuplicateVerificationStages: View {
                 let accent = ElephantoReadableTint.color(.accentColor, for: scheme)
                 let secondary = StorageWorkspacePalette.secondary(scheme)
                 VStack(spacing: 4) {
-                    Image(systemName: state.symbol)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(state == .active || state == .complete ? accent : secondary)
+                    DuplicateStageGlyph(symbol: state.symbol, complete: state == .complete,
+                        tint: state == .active || state == .complete ? accent : secondary,
+                        stroke: StorageWorkspacePalette.raised(scheme))
                         .frame(width: 20, height: 18)
                         .background(StorageWorkspacePalette.raised(scheme), in: Circle())
                         .background(NativeLayoutMarker("explorer-duplicate-verification-glyph-\(stage.id)-\(state.symbol)")
@@ -6138,10 +7071,11 @@ struct DuplicateResultsPresentation: Sendable {
         var allSuggested = DuplicateSelectionTotals()
         var selectableExtraCount = 0
         var correctedOverrides: [String: Bool]?
+        let minimum = StorageReviewSizeOptions.matchingMinimum(request.minimum)
         for group in review.groups {
             try Task.checkCancellation()
             guard group.copies.contains(where: { file in
-                guard file.bytes >= request.minimum else { return false }
+                guard file.bytes >= minimum else { return false }
                 guard !tokens.isEmpty else { return true }
                 let path = file.path
                 let relative = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
@@ -6280,17 +7214,37 @@ struct DuplicatePaginationScrollIntent {
     }
 }
 
-/// Observes and returns the original event. It never scrolls, activates a window,
-/// captures input, or requests another page from onAppear/bounds/layout callbacks.
+private struct ExplorerLargeFilesDefaultsKey: EnvironmentKey {
+    static let defaultValue: UserDefaults? = nil
+}
+
+extension EnvironmentValues {
+    var explorerLargeFilesDefaults: UserDefaults? {
+        get { self[ExplorerLargeFilesDefaultsKey.self] }
+        set { self[ExplorerLargeFilesDefaultsKey.self] = newValue }
+    }
+}
+
+private struct ExplorerLivePaginationScope: Equatable {
+    let scan: UUID
+    let kind: StorageReviewKind
+    let minimum: Int64
+    let order: PersonalCacheSortOrder
+    let thumbnails: Bool
+}
+
+/// Observes and returns the original event. Only owned user intent can append;
+/// an active Large Files scan may satisfy one outstanding intent on a later batch.
 private struct DuplicateScrollPaginationObserver: NSViewRepresentable {
     let request: LargeFolderDisplayRequest
     let enabled: Bool
     let hasMore: Bool
+    var liveScope: ExplorerLivePaginationScope? = nil
     let append: () -> Void
 
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ view: Anchor, context: Context) {
-        view.update(request: request, enabled: enabled, hasMore: hasMore, append: append)
+        view.update(request: request, enabled: enabled, hasMore: hasMore, liveScope: liveScope, append: append)
     }
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stop() }
 
@@ -6303,32 +7257,80 @@ private struct DuplicateScrollPaginationObserver: NSViewRepresentable {
         private var intent = DuplicatePaginationScrollIntent()
         private var queued = false
         private var pendingToken: UInt64?
+        private var liveScope: ExplorerLivePaginationScope?
+        private var awaitingLivePage = false
+        private var deferredQueued = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func isAccessibilityElement() -> Bool { false }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown]) { [weak self] event in
                 self?.observe(event)
                 return event
             }
         }
 
-        func update(request: LargeFolderDisplayRequest, enabled: Bool, hasMore: Bool, append: @escaping () -> Void) {
-            if self.request != request || self.enabled != enabled || !enabled {
-                intent.reset(); pendingToken = nil
+        func update(request: LargeFolderDisplayRequest, enabled: Bool, hasMore: Bool,
+                    liveScope: ExplorerLivePaginationScope?, append: @escaping () -> Void) {
+            let sameLiveScan = liveScope != nil && self.liveScope == liveScope
+            if self.liveScope != liveScope || (!sameLiveScan && (self.request != request || self.enabled != enabled || !enabled)) {
+                intent.reset(); pendingToken = nil; awaitingLivePage = false
+            } else if self.request != request {
+                // Do not replay a queued wheel event on a newer index. A
+                // previously consumed near-end intent can wait for that index.
+                pendingToken = nil
             }
-            self.request = request; self.enabled = enabled; self.hasMore = hasMore; self.append = append
+            self.request = request; self.enabled = enabled; self.hasMore = hasMore
+            self.liveScope = liveScope; self.append = append
+            guard enabled, hasMore, awaitingLivePage, !deferredQueued, let liveScope else { return }
+            deferredQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.deferredQueued = false
+                guard self.liveScope == liveScope, self.enabled, self.hasMore,
+                      self.awaitingLivePage, let scroll = self.enclosingScrollView else { return }
+                self.awaitingLivePage = false
+                if self.nearEnd(scroll) { self.append() }
+            }
+        }
+
+        private func nearEnd(_ scroll: NSScrollView) -> Bool {
+            guard let document = scroll.documentView else { return false }
+            let visible = scroll.documentVisibleRect
+            let remaining = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
+            return remaining <= max(24, min(96, visible.height * 0.15))
+        }
+
+        private func revealOrWait() {
+            if hasMore { awaitingLivePage = false; append() }
+            else if liveScope != nil { awaitingLivePage = true }
         }
 
         private func observe(_ event: NSEvent) {
-            guard enabled, hasMore, let window, window.isVisible, event.window === window,
+            guard enabled, hasMore || liveScope != nil, let window, window.isVisible, event.window === window,
                   !isHiddenOrHasHiddenAncestor, let scroll = enclosingScrollView,
                   !scroll.isHiddenOrHasHiddenAncestor, scroll.documentView != nil else { return }
+            if event.type == .leftMouseDown {
+                // Native scroller interactions are handled by AppKit; inspect the
+                // result after tracking, never from arbitrary layout callbacks.
+                guard let liveScope, let scroller = scroll.verticalScroller, !scroller.isHiddenOrHasHiddenAncestor,
+                      scroller.bounds.contains(scroller.convert(event.locationInWindow, from: nil)) else { return }
+                let before = scroll.documentVisibleRect.minY
+                DispatchQueue.main.async { [weak self, weak scroll] in
+                    guard let self, let scroll, self.liveScope == liveScope, self.enabled,
+                          let document = scroll.documentView else { return }
+                    let delta = scroll.documentVisibleRect.minY - before
+                    if (document.isFlipped ? delta : -delta) > 0, self.nearEnd(scroll) { self.revealOrWait() }
+                    else if delta != 0 { self.awaitingLivePage = false }
+                }
+                return
+            }
             let inside = scroll.bounds.intersection(scroll.visibleRect)
                 .contains(scroll.convert(event.locationInWindow, from: nil))
             let downward = event.scrollingDeltaY < 0 && abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX)
+            if inside && event.scrollingDeltaY > abs(event.scrollingDeltaX) { awaitingLivePage = false }
             guard let token = intent.observe(phase: event.phase, momentum: event.momentumPhase,
                 inside: inside, downward: downward) else { return }
             pendingToken = token
@@ -6341,21 +7343,112 @@ private struct DuplicateScrollPaginationObserver: NSViewRepresentable {
                 self.queued = false
                 guard let token = self.pendingToken else { return }
                 self.pendingToken = nil
-                guard self.enabled, self.hasMore, let scroll = self.enclosingScrollView,
-                      let document = scroll.documentView else { return }
-                let visible = scroll.documentVisibleRect
-                let remaining = document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
-                let threshold = max(24, min(96, visible.height * 0.15))
-                guard remaining <= threshold, self.intent.consume(token) else { return }
-                self.append()
+                guard self.enabled, self.hasMore || self.liveScope != nil,
+                      let scroll = self.enclosingScrollView, self.nearEnd(scroll), self.intent.consume(token) else { return }
+                self.revealOrWait()
             }
         }
 
         func stop() {
             if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil; pendingToken = nil; intent.reset()
+            monitor = nil; pendingToken = nil; awaitingLivePage = false; intent.reset()
         }
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+
+private final class CacheScrollPageRegistry {
+    let footers = NSHashTable<CacheScrollPageFooter.Anchor>.weakObjects()
+}
+
+/// Page only when an explicit forward scroll reaches a measured section footer.
+private struct CacheScrollPageFooter: NSViewRepresentable {
+    let registry: CacheScrollPageRegistry
+    let append: () -> Void
+
+    func makeNSView(context: Context) -> Anchor {
+        let view = Anchor()
+        registry.footers.add(view)
+        return view
+    }
+
+    func updateNSView(_ view: Anchor, context: Context) { view.append = append }
+    static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.append = nil }
+
+    final class Anchor: NSView {
+        var append: (() -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+    }
+}
+
+private struct CacheScrollPageObserver: NSViewRepresentable {
+    let registry: CacheScrollPageRegistry
+    let enabled: Bool
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.registry = registry
+        if !enabled { view.intent.reset() }
+        view.enabled = enabled
+    }
+    static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stop() }
+
+    final class Anchor: NSView {
+        var registry: CacheScrollPageRegistry?
+        var enabled = false
+        var intent = DuplicatePaginationScrollIntent()
+        private var monitor: Any?
+        private var pending: UInt64?
+        private var queued = false
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.observe(event)
+                return event
+            }
+        }
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil; pending = nil; intent.reset()
+        }
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+
+        private func observe(_ event: NSEvent) {
+            guard enabled, let window, window.isVisible, event.window === window,
+                  !isHiddenOrHasHiddenAncestor, let scroll = enclosingScrollView else { return }
+            let point = scroll.convert(event.locationInWindow, from: nil)
+            let inside = scroll.bounds.intersection(scroll.visibleRect).contains(point)
+            let downward = event.scrollingDeltaY < 0 && abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX)
+            guard let token = intent.observe(phase: event.phase, momentum: event.momentumPhase,
+                                             inside: inside, downward: downward) else { return }
+            pending = token
+            guard !queued else { return }
+            queued = true
+            DispatchQueue.main.async { [weak self, weak scroll] in
+                guard let self else { return }
+                self.queued = false
+                guard self.enabled, let scroll, let token = self.pending else { return }
+                self.pending = nil
+                let clip = scroll.contentView
+                let bounds = clip.bounds
+                let boundary = clip.isFlipped ? bounds.maxY : bounds.minY
+                let band = max(22, min(72, bounds.height * 0.12))
+                let target = self.registry?.footers.allObjects.compactMap { view -> (CacheScrollPageFooter.Anchor, CGFloat)? in
+                    guard view.window === window, view.append != nil, !view.isHiddenOrHasHiddenAncestor,
+                          view.enclosingScrollView === scroll else { return nil }
+                    let rect = view.convert(view.bounds, to: clip)
+                    let delta = abs(rect.midY - boundary)
+                    return delta <= band ? (view, delta) : nil
+                }.min { $0.1 < $1.1 }?.0
+                guard let target, self.intent.consume(token) else { return }
+                target.append?()
+            }
+        }
     }
 }
 
@@ -6441,6 +7534,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         let frame: CGRect
         let color: Color
     }
+    @Environment(\.measuredBarHoverSession) private var hoverSession
     @Environment(\.isEnabled) private var enabled
     @Environment(\.elephantoQuickHelpEnabled) private var helpEnabled
     @Environment(\.elephantoPointerHoverOwner) private var pointerOwner
@@ -6454,7 +7548,9 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         private var orderedIdentities: [Identity] = []
         private var renderedEntries: [Entry] = []
         private var renderedSpacing: CGFloat = 0
-        let sharedHelp = QuickHelpTrackingNSView(text: "", delay: 0)
+        let sharedHelp = QuickHelpTrackingNSView(text: "", delay: MeasuredBarHoverTiming.calloutDelay)
+        private let standaloneHoverSession = MeasuredBarHoverSession()
+        private var isEmbeddedInHoverSession = false
         var onZoom: ((Zoom?) -> Void)?
         private(set) var zoom: Zoom? {
             didSet {
@@ -6492,6 +7588,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
 
         override init(frame: NSRect) {
             super.init(frame: frame)
+            sharedHelp.measuredBarSession = standaloneHoverSession
             sharedHelp.autoresizingMask = [.width, .height]
             addSubview(sharedHelp)
         }
@@ -6521,7 +7618,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         override func mouseExited(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
             if bounds.contains(point) { routeHover(at: point) }
-            else { clearHoverHelp() }
+            else { clearHoverHelp(resetSession: !isEmbeddedInHoverSession) }
         }
         private func refreshHoverFromPointer() {
             guard helpContextEnabled, let window,
@@ -6531,12 +7628,19 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
             routeHover(at: convert(window.convertPoint(fromScreen: sharedHelp.pointerLocation), from: nil), pointerEvent: false)
         }
         private func routeHover(at point: NSPoint, pointerEvent: Bool = true) {
-            guard helpContextEnabled, acceptsActions, bounds.contains(point), let window,
+            guard bounds.contains(point) else {
+                clearHoverHelp(resetSession: !isEmbeddedInHoverSession)
+                return
+            }
+            guard helpContextEnabled, acceptsActions, let window,
                   sharedHelp.applicationIsActiveProvider(), sharedHelp.windowIsVisibleProvider(window),
-                  helpPointerRegistration.acceptsPointer(at: convert(point, to: nil), owner: helpPointerOwner),
-                  let segment = orderedIdentities.lazy.compactMap({ self.segments[$0] }).first(where: { $0.frame.contains(point) }),
-                  segment.enabled, let help = segment.accessibilityHelp(), !help.isEmpty else {
+                  helpPointerRegistration.acceptsPointer(at: convert(point, to: nil), owner: helpPointerOwner) else {
                 clearHoverHelp(); return
+            }
+            guard let segment = orderedIdentities.lazy.compactMap({ self.segments[$0] }).first(where: { $0.frame.contains(point) }),
+                  segment.enabled, let help = segment.accessibilityHelp(), !help.isEmpty else {
+                // A separator clears stale text, not the bar's hover session.
+                clearHoverHelp(resetSession: false); return
             }
             if hoveredIdentity != segment.identity {
                 sharedHelp.setHovered(false)
@@ -6556,7 +7660,8 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
             helpPointerRegistration.entered()
             sharedHelp.setHovered(true)
         }
-        private func clearHoverHelp() {
+        private func clearHoverHelp(resetSession: Bool = true) {
+            if resetSession { sharedHelp.measuredBarSession?.reset() }
             zoom = nil
             hoveredIdentity = nil
             helpPointerRegistration.exited()
@@ -6567,9 +7672,15 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
 
         func update(scope: Scope, entries: [Entry], spacing: CGFloat, active: Bool, hiddenForPreparation: Bool = false, enabled: Bool,
                     helpEnabled: Bool, pointerOwner: UUID?, soundOnActivation: Bool,
-                    onActivate: @escaping (String) -> Void) {
+                    hoverSession: MeasuredBarHoverSession? = nil, onActivate: @escaping (String) -> Void) {
             self.onActivate = onActivate; self.soundOnActivation = soundOnActivation
             let interactive = active && enabled && !hiddenForPreparation
+            let session = hoverSession ?? standaloneHoverSession
+            if self.scope != scope || helpPointerOwner != pointerOwner || sharedHelp.measuredBarSession !== session {
+                clearHoverHelp()
+            }
+            sharedHelp.measuredBarSession = session
+            isEmbeddedInHoverSession = hoverSession != nil
             helpContextEnabled = interactive && helpEnabled
             // Search text and selection updates can leave every segment intact.
             // Keep live actions and hover routing current without rebuilding the
@@ -6700,7 +7811,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         view.onZoom = onZoom
         view.update(scope: scope, entries: entries, spacing: spacing, active: active, hiddenForPreparation: hiddenForPreparation, enabled: enabled,
             helpEnabled: helpEnabled, pointerOwner: pointerOwner, soundOnActivation: soundOnActivation,
-            onActivate: onActivate)
+            hoverSession: hoverSession, onActivate: onActivate)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Host, context: Context) -> CGSize? {
         CGSize(width: entries.enumerated().reduce(0) {
@@ -6825,6 +7936,7 @@ private struct StorageExplorerFolderChangeOrigin: Sendable {
     let root: URL
     let modelMode: Bool
     let mailMode: Bool
+    let appUninstaller: Bool
     let result: LargestStorageFolders.Result?
     let selected: Set<String>
     let expanded: Set<String>
@@ -6902,6 +8014,7 @@ struct LargestStorageFoldersView: View {
     private let openPage: (() -> Void)?
     @State private var storageMap = StorageMapNode(id: "empty", name: "Storage", bytes: 0)
     @State private var buildingStorageMap = false
+    @State private var explorerCloseSearch: ExplorerCloseSearchPublication?
     private var mapSearchResults: StorageMapSearchResults? {
         get { workingSet.mapSearchResults }
         nonmutating set { workingSet.mapSearchResults = newValue }
@@ -6912,6 +8025,7 @@ struct LargestStorageFoldersView: View {
     private var duplicateFileTypes: DuplicateFileTypeSelection { .init(rawValue: duplicateFileTypesRawValue) }
     @State private var duplicateVerifiedFileTypesRawValue = "all"
     @State private var explorerResultsExpanded = false
+    @State private var scopedLargeFilesResultsExpanded = false
     @State private var expansionHovered = false
     private var expansionMotion = ElephantoMotion()
     @State private var explorerResultsWidth: CGFloat?
@@ -6934,6 +8048,7 @@ struct LargestStorageFoldersView: View {
     @State private var root: URL
     private let initialReviewRoot: URL
     private let session: StorageExplorerSession?
+    private let explorerHomeRequest: Int
     @State private var request = UUID()
     @State private var requested = false
     @State private var overview: StorageOverviewMeasurement?
@@ -6955,7 +8070,17 @@ struct LargestStorageFoldersView: View {
     }
     @State private var lastScanSummary: String?
     @State private var scanMeasuredBytes: Int64 = 0
+    @State private var explorerTraversalActivity: LargestStorageFolders.ExplorerTraversalActivity?
+    @State private var modelScanFoldersChecked: Int?
     @State private var retainedRescanBreakdown: RetainedCompositionBreakdown?
+    @State private var retainedRescanPageRequest: LargeFolderDisplayRequest?
+    @Environment(\.explorerLargeFilesDefaults) private var largeFilesDefaults
+    @State private var observedLargeFilesExclusions: [String]?
+    private var largeFilesExcludedPaths: [String] {
+        _ = observedLargeFilesExclusions
+        return ExplorerLargeFilePreferences.decodedPaths(
+            (largeFilesDefaults ?? .standard).data(forKey: ExplorerLargeFilePreferences.exclusionsKey) ?? Data())
+    }
     @State private var scanPreviewStrip: ScanPreviewStrip?
     @State private var lastSettledComposition: OrdinaryCompositionSnapshot?
     @State private var ordinaryRowsScope: OrdinaryPresentationScope?
@@ -6971,10 +8096,14 @@ struct LargestStorageFoldersView: View {
     @State private var presented = false
     @State private var query = ""
     @State private var searchDraft = ""
+    @State private var explorerSearchWaitsForSubmit = false
+    @State private var visibleFinalSearchMessage: LargeFolderDisplayRequest?
     @State private var stagedExplorerSearch: StorageReviewSearchDraft?
     @State private var minimumBytes: Int64 = 0
     @State private var kind = StorageReviewKind.defaultKind
     @State private var queuedDuplicateFilter: UUID?
+    @State private var homeDuplicateRequest: UUID?
+    @State private var finderReturnMeasurement: UUID?
     private var duplicateReview: LargeStorageDuplicateReview? {
         get { workingSet.duplicateReview }
         nonmutating set {
@@ -6986,7 +8115,13 @@ struct LargestStorageFoldersView: View {
         get { workingSet.duplicatePresentation }
         nonmutating set { workingSet.duplicatePresentation = newValue }
     }
-    @State private var duplicateThumbnails = false
+    @AppStorage("explorerDuplicatesThumbnails") private var duplicateThumbnails = false
+    @State private var largestFilesRoute = false
+    @State private var scopedLargeFilesScanTask: Task<Void, Never>?
+    @State private var appUninstallerRoute = false
+    @AppStorage("explorerLargestFilesThumbnails") private var largestFilesThumbnails = false
+    @AppStorage("explorerAppUninstallerThumbnails") private var appUninstallerThumbnails = false
+    @State private var largestPreviewChanged = false
     @State private var duplicateSelected = DuplicateSelectionTotals()
     @State private var duplicateSelectedByGroup: [String: DuplicateSelectionTotals] = [:]
     @State private var duplicateRevision = -1
@@ -7004,6 +8139,7 @@ struct LargestStorageFoldersView: View {
     @State private var duplicatePreparationActivity: UUID?
     @State private var duplicateRescanIssue: String?
     @State private var duplicateRescanFinished = false
+    @State private var duplicateFinishCheck: ElephantoCheckmarkCue?
     @State private var duplicateProgress: LargeStorageDuplicateReview.Progress?
     @State private var duplicateSelection = DuplicateCopySelection()
     @State private var duplicatePreparedSelectionID: UUID?
@@ -7074,9 +8210,11 @@ struct LargestStorageFoldersView: View {
     @State private var mapFocusFeedback: UInt64 = 0
     @State private var explorerResetToken = UUID()
     @State private var listRevealRequest: StorageExplorerListReveal?
+    @State private var searchClearRevealRequest: LargeFolderDisplayRequest?
     @State private var hoveredFolder: String?
     private static let resultsPerBatch = StorageExplorerResultsPagination.batchSize
     @State private var visibleRowLimit = resultsPerBatch
+    @State private var preparedLivePageScope: ExplorerLivePaginationScope?
     @State private var duplicateVisibleGroupLimit = DuplicateResultsPagination.groupBatchSize
     private var expandedFolders: Set<String> {
         get { workingSet.expandedFolders }
@@ -7120,11 +8258,13 @@ struct LargestStorageFoldersView: View {
          trashOperation: (@Sendable ([LargestStorageFolders.Folder], URL, LargeReviewTrash.Identity) -> LargeReviewTrash.Outcome)? = nil,
          trashConfirmation: (@MainActor ([LargestStorageFolders.Folder]) -> Bool)? = nil,
          folderChooser: ((URL) -> URL?)? = nil, session: StorageExplorerSession? = nil,
+         explorerHomeRequest: Int = 0,
          applicationDirectories: [URL] = StorageExplorerApplicationRemoval.applicationDirectories,
          duplicateProtectedPaths: @escaping @Sendable () throws -> [String] = { try LargeStorageDuplicateReview.savedProtectionPaths() },
          duplicateVerificationObserver: (@Sendable (LargeStorageDuplicateReview.Progress) -> Void)? = nil) {
         _cleanupReceipt = StateObject(wrappedValue: cleanupReceipt ?? StorageCleanupReceiptPresentation())
         self.session = session
+        self.explorerHomeRequest = explorerHomeRequest
         self.applicationDirectories = applicationDirectories
         self.modelScanner = modelScanner
         let initialWorkingSet = LargeStorageReviewWorkingSet()
@@ -7150,7 +8290,13 @@ struct LargestStorageFoldersView: View {
         _presented = State(initialValue: embedsReview || dashboardSummary)
         let restoringModels = session?.snapshot?.modelInventory != nil
         let restoringMail = session?.snapshot?.mailAttachmentsOnly == true
-        let startingKind: StorageReviewKind = restoringMail ? .files : initialKind
+        let cutoff = session?.snapshot?.largeFilesCutoff
+        _largestFilesRoute = State(initialValue: cutoff != nil)
+        // A preseeded snapshot skips the later empty-result restore path.
+        _appUninstallerRoute = State(initialValue: fullPage && session?.snapshot != nil
+            && session?.appUninstaller == true)
+        _minimumBytes = State(initialValue: cutoff ?? 0)
+        let startingKind: StorageReviewKind = restoringMail || cutoff != nil ? .files : initialKind
         _kind = State(initialValue: ExplorerFileTypePolicy.normalized(startingKind,
             applications: StorageExplorerApplicationRemoval.isApplicationLocation(chosenRoot, directories: applicationDirectories),
             models: restoringModels, mail: restoringMail))
@@ -7247,6 +8393,11 @@ struct LargestStorageFoldersView: View {
                 consumeMapRefresh()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            guard fullPage else { return }
+            let paths = largeFilesExcludedPaths
+            if observedLargeFilesExclusions != paths { observedLargeFilesExclusions = paths }
+        }
         .onChange(of: workspaceIsVisible) { visible in
             guard fullPage else { return }
             if !visible {
@@ -7297,7 +8448,7 @@ struct LargestStorageFoldersView: View {
                 restoreMeasuredSnapshotIfAvailable()
             }
         }
-        .background { if requested { scanWorker } }
+        .background { if requested && scopedLargeFilesScanTask == nil { scanWorker } }
     }
 
     private var selectionPreparationKey: String {
@@ -7336,6 +8487,14 @@ struct LargestStorageFoldersView: View {
             .task(id: StorageWorkspaceVisibilityInput(request: coverageRequest, visible: !fullPage || workspaceIsVisible)) {
                 await prepareMatchingCoverage()
             }
+            .task(id: explorerCloseSearchRequest) { await prepareCloseSearch() }
+            .task(id: explorerFinalSearchMessageCandidate) {
+                visibleFinalSearchMessage = nil
+                guard let candidate = explorerFinalSearchMessageCandidate else { return }
+                do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+                guard !Task.isCancelled, explorerFinalSearchMessageCandidate == candidate else { return }
+                visibleFinalSearchMessage = candidate
+            }
             .onChange(of: displayRequest) { _ in cancelDuplicateTrashPreparation() }
             .onChange(of: duplicateFileTypesRawValue) { _ in
                 // A changed scope cannot leave old results or Trash choices live.
@@ -7358,6 +8517,16 @@ struct LargestStorageFoldersView: View {
                     return
                 }
                 if newKind != .duplicates {
+                    // Only the explicit footer return may reuse this exact
+                    // scoped measurement. A filter or reset still needs full data.
+                    let returningToFinder = newKind == .folders && finderReturnMeasurement == result?.measurementID
+                    finderReturnMeasurement = nil
+                    if result?.homeDuplicateScope == true, !busy, !returningToFinder {
+                        result = nil
+                        queuedDuplicateFilter = nil
+                        resetExplorerSearchDisplay()
+                        startScan()
+                    }
                     cancelDuplicateRescan()
                     if duplicateSelection.suggestsExtras { duplicateSelection = DuplicateCopySelection() }
                     duplicateCopyLimits.removeAll()
@@ -7448,7 +8617,8 @@ struct LargestStorageFoldersView: View {
                 do {
                     inventory = try LargestStorageFolders.scanDuplicateFiles(folder, measuredRoot: measuredRoot,
                         protectedPaths: protected, modelProtection: modelProtection, personalHome: personalHome,
-                        fileTypes: fileTypes, mailAttachmentsOnly: mailAttachmentsOnly) { discovery in
+                        fileTypes: fileTypes, mailAttachmentsOnly: mailAttachmentsOnly,
+                        homeDuplicateScope: snapshot.homeDuplicateScope) { discovery in
                             discoveryChecks.withLock { $0 = discovery.filesFound }
                             publish(.init(phase: .inventory, completed: discovery.filesFound, total: 0, bytesRead: 0, sampledBytes: 0,
                                 stage1CompletedChecks: discovery.filesFound))
@@ -7547,6 +8717,30 @@ struct LargestStorageFoldersView: View {
         // completed snapshot for cancellation and identity checks, but must
         // not materialize that full index again beside the incoming scan.
         guard presented, displayPreparationIsAllowed, !currentRequest.searchPausedByScan else { return }
+        if fullPage, !busy, !modelMode, !mailMode, currentRequest.kind == .folders,
+           currentRequest.query.isEmpty, currentRequest.minimum == 0,
+           !currentRequest.order.isDateOpened, settledDisplayRequest?.kind == .duplicates,
+           let snapshot = result {
+            // Finder's full hierarchy can take time to rebuild after grouped
+            // Duplicates clears it. Paint one read-only, measured root page
+            // before waiting on release or constructing the full index.
+            let rootPath = root.path
+            let preview = Task.detached(priority: .userInitiated) {
+                try DuplicateFinderReturnPreview.index(snapshot, root: rootPath, order: currentRequest.order)
+            }
+            let index = try? await withTaskCancellationHandler { try await preview.value }
+                onCancel: { preview.cancel() }
+            guard presented, !Task.isCancelled, displayRequest == currentRequest,
+                  result?.measurementID == snapshot.measurementID else { return }
+            if let index, !index.roots.isEmpty {
+                reviewIndex = index
+                ordinaryRowsScope = OrdinaryPresentationScope(root: rootPath, measurementID: snapshot.measurementID)
+                visibleRowLimit = Self.resultsPerBatch
+                // Do not settle membership, totals, selection, or file actions
+                // on a partial page. Existing stale-row gating keeps it inert.
+                listRevealRequest = StorageExplorerListReveal(path: "storage-review-results-start", top: true)
+            }
+        }
         await resourceReleaseTask?.value
         guard presented, !Task.isCancelled, displayRequest == currentRequest else { return }
         guard settledDisplayRequest != currentRequest else { return }
@@ -7609,7 +8803,7 @@ struct LargestStorageFoldersView: View {
             ? duplicateScanDiagnostics : nil
         let diagnosticPreparationRun = UUID()
         diagnostics?.beginPreparation(diagnosticPreparationRun)
-        let needsMapSearch = !fullPage || !hideExplorerPageMap
+        let needsMapSearch = !fullPage || !hideExplorerPageMap && !isLargeFilesShortcut
         let lookup = Task.detached(priority: .userInitiated) { () async throws -> LargeFolderDisplayPreparation in
             diagnostics?.begin(.preparation, preparation: diagnosticPreparationRun)
             defer { diagnostics?.begin(.publicationWait, preparation: diagnosticPreparationRun) }
@@ -7766,6 +8960,7 @@ struct LargestStorageFoldersView: View {
               let review = duplicateReview, !review.protectionUnavailable, review.inventoryFailure == nil else { return }
         duplicateCheckReceipt = DuplicateCheckReceipt(run: run, request: request,
             duration: max(0, ProcessInfo.processInfo.systemUptime - timing.started))
+        duplicateFinishCheck = review.canDrawCompletionSuccess ? ElephantoCheckmarkCue() : nil
         duplicateCheckTiming = nil // Filters and sort prepare again without starting another clock.
     }
 
@@ -7864,134 +9059,215 @@ struct LargestStorageFoldersView: View {
 
     private var scanWorker: some View {
         Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
-        .task(id: request) {
-            guard requested, !Task.isCancelled else { return }
-            let run = request
-            let refreshingAfterTrash = trashRefreshingTotals
-            busy = true
-            if !refreshingAfterTrash { error = nil }
-            mailRootAccessDenied = false
-            let folder = root
-            let scan = scanner
-            let summaryScan = dashboardScan
-            let scanWithProgress = progressScanner
-            let scanningModels = modelMode
-            let scanningMail = mailMode
-            let scanningDuplicates = kind == .duplicates
-            let appDirectories = applicationDirectories
-            let personalHome = initialReviewRoot
-            let scanModels = modelScanner
-            let publish: @Sendable (LargestStorageFolders.Result) -> Void = { partial in
-                Task { @MainActor in
-                    guard presented, busy, requested, request == run, root == folder else { return }
-                    if summaryScan != nil {
-                        guard result == nil else { return }
-                        dashboardPreview = partial
-                        resultRevision += 1
-                        return
-                    }
-                    if scanningModels, showingScanPreview, let current = result?.modelInventory,
-                       let incoming = partial.modelInventory, current.hasSameMeasurement(as: incoming) {
-                        // A phase tick updates status without restarting the index or map.
-                        if current.phase != incoming.phase { result?.modelInventory?.phase = incoming.phase }
-                        return
-                    }
-                    retainScanPreviewStrip()
-                    scanMeasuredBytes = max(scanMeasuredBytes, partial.rootMeasuredBytes ?? PersonalCacheReviewAccounting.total(partial.items.map(\.bytes)))
-                    guard scanningModels || result == nil || showingScanPreview else { return }
-                    // Publish live scan measurements. Layout below Search must
-                    // stay independent of whether this preview's index has settled.
-                    result = partial
-                    showingScanPreview = true
+        .task(id: request) { await performScan(run: request, scopedLargeFiles: false) }
+    }
+
+    @MainActor private func performScan(run: UUID, scopedLargeFiles: Bool,
+                                        activatedAt: TimeInterval? = nil) async {
+        guard requested, request == run, !Task.isCancelled else { return }
+        defer {
+            if scopedLargeFiles, request == run { scopedLargeFilesScanTask = nil }
+        }
+        let refreshingAfterTrash = trashRefreshingTotals
+        busy = true
+        if !refreshingAfterTrash { error = nil }
+        mailRootAccessDenied = false
+        let folder = root
+        let scan = scanner
+        let summaryScan = dashboardScan
+        let scanWithProgress = progressScanner
+        let scanningModels = modelMode
+        let scanningMail = mailMode
+        let scanningDuplicates = kind == .duplicates || queuedDuplicateFilter == run
+        let useHomeDuplicateScope = kind == .duplicates && !scanningModels && !scanningMail
+            && (homeDuplicateRequest == run || result?.homeDuplicateScope == true)
+        let adaptiveReviewLookahead = !scanningDuplicates
+        let largeFilesCutoff = isLargeFilesShortcut ? StorageExplorerHomeShortcut.largestFiles.minimumBytes : nil
+        explorerTraversalActivity = nil
+        modelScanFoldersChecked = nil
+        #if ELEPHANTO_DEV_LARGE_FILES_READY
+        // The app target defines this only in Development. Use 0 for ordered QA.
+        let readyFolders = largeFilesCutoff != nil && !scanningDuplicates && !scanningMail && !scanningModels
+            && (ProcessInfo.processInfo.environment["ELEPHANTO_LARGE_FILES_READY_FOLDERS"] ?? "1") == "1"
+        #else
+        let readyFolders = false
+        #endif
+        #if ELEPHANTO_DEV_EXPLORER_STALL_PREFETCH
+        let earlyOrderedLookahead = !scanningDuplicates && !scanningMail && !scanningModels
+            && (ProcessInfo.processInfo.environment["ELEPHANTO_EXPLORER_STALL_PREFETCH"] ?? "1") == "1"
+        #else
+        let earlyOrderedLookahead = false
+        #endif
+        let traversal: @Sendable (LargestStorageFolders.ExplorerTraversalActivity) -> Void = { value in
+            Task { @MainActor in
+                guard presented, busy, requested, request == run, root == folder else { return }
+                explorerTraversalActivity = value
+            }
+        }
+        let exclusions = largeFilesCutoff != nil ? largeFilesExcludedPaths : []
+        if let cutoff = largeFilesCutoff, minimumBytes == result?.largeFilesCutoff || minimumBytes < cutoff {
+            minimumBytes = cutoff
+        }
+        let appDirectories = applicationDirectories
+        let personalHome = initialReviewRoot
+        let scanModels = modelScanner
+        let startupLog = Logger(subsystem: "com.elephanto.storage-performance",
+                                category: "large-files-start")
+        let publish: @Sendable (LargestStorageFolders.Result) -> Void = { partial in
+            // The running view already shows the empty scan state. Do not
+            // create and index a second empty snapshot before the first match.
+            if scopedLargeFiles && partial.files.isEmpty { return }
+            Task { @MainActor in
+                guard presented, busy, requested, request == run, root == folder else { return }
+                if let activatedAt, scanMeasuredBytes == 0, !partial.files.isEmpty {
+                    let ms = Int((ProcessInfo.processInfo.systemUptime - activatedAt) * 1000)
+                    startupLog.notice("activationToFirstPublishedMatchMs=\(ms, privacy: .public)")
+                }
+                if summaryScan != nil {
+                    guard result == nil else { return }
+                    dashboardPreview = partial
                     resultRevision += 1
-                }
-            }
-            let previous = result, selectedIDs = selected, expandedIDs = expandedFolders
-            await displayCache.invalidate()
-            guard !Task.isCancelled, request == run, requested else { return }
-            let lookup = Task.detached(priority: .utility) {
-                if scanningDuplicates {
-                    try LargeStorageDuplicateReview.verifyFolder(folder, applicationDirectories: appDirectories, personalHome: personalHome)
-                }
-                guard LargeStorageSourceAvailability.isAvailable(folder) else { throw LargeStorageSourceAvailability.Unavailable() }
-                let measured: LargestStorageFolders.Result
-                if scanningModels {
-                    let progressModels: @Sendable (AIModelInventory.Snapshot) -> Void = { snapshot in
-                        publish(AIModelInventory.explorerResult(snapshot, complete: false))
-                    }
-                    let models = try scanModels?(folder, progressModels)
-                        ?? AIModelInventory.scan(home: folder, progress: progressModels)
-                    measured = AIModelInventory.explorerResult(models)
-                }
-                else if let summaryScan { measured = try await summaryScan.value(preview: publish) }
-                else if let scanWithProgress { measured = try scanWithProgress(folder, publish) }
-                else if let scan { measured = try scan(folder) }
-                else { measured = try LargestStorageFolders.scanForReview(folder, mailAttachmentsOnly: scanningMail, personalHome: personalHome, progress: publish) }
-                try Task.checkCancellation()
-                guard LargeStorageSourceAvailability.isAvailable(folder, identity: measured.rootIdentity) else {
-                    throw LargeStorageSourceAvailability.Unavailable()
-                }
-                let retained = LargestStorageFolders.preservingSelection(selectedIDs,
-                    from: previous?.selectedItems(selectedIDs) ?? [], after: measured.selectedItems(selectedIDs))
-                let expanded = expandedIDs.intersection(Set(measured.folders.map(\.id)))
-                return (measured, retained, expanded)
-            }
-            do {
-                let (measured, retained, expanded) = try await withTaskCancellationHandler { try await lookup.value }
-                    onCancel: { lookup.cancel() }
-                guard !Task.isCancelled, request == run, requested, root == folder else { return }
-                retainScanPreviewStrip()
-                selected = retained
-                if !dashboardSummary { lastScanSummary = summary(for: measured) }
-                result = presented ? measured : nil
-                showingScanPreview = false
-                // A queued filter may use only this scan's accepted, eligible inventory.
-                if queuedDuplicateFilter == run, presented {
-                    if canOfferDuplicates { kind = .duplicates }
-                    else { error = "Choose a writable local folder to check for duplicates." }
-                }
-                let committedOrigin = folderChangeOrigin
-                folderChangeOrigin = nil
-                resourceReleaseTask = StorageReviewMemoryRelease.retire(committedOrigin, after: resourceReleaseTask)
-                if !dashboardSummary && !scanningModels && !scanningMail { LargeStorageScanMemory.shared.record(measured, for: folder) }
-                expandedFolders = expanded
-                resultRevision += 1
-            } catch {
-                guard !Task.isCancelled, request == run, requested, root == folder else { return }
-                if folderChangeOrigin != nil {
-                    cancelScan()
-                    self.error = error is LargeStorageDuplicateReview.IneligibleFolder ? error.localizedDescription
-                        : "\(folder.lastPathComponent) could not be measured. Your previous view is kept."
                     return
                 }
-                let available = await Task.detached(priority: .utility) {
-                    LargeStorageSourceAvailability.isAvailable(folder, identity: previous?.rootIdentity)
-                }.value
-                guard !Task.isCancelled, request == run, requested, root == folder else { return }
-                if StorageReviewKind.isMailAccessLocation(folder.path, personalHome: initialReviewRoot) && StorageReviewKind.isPermissionFailure(error) {
-                    mailRootAccessDenied = true
-                    result = nil; showingScanPreview = false; resultRevision += 1
-                    self.error = StorageReviewKind.mailAccessBlockedMessage
-                } else if error is LargeStorageSourceAvailability.Unavailable || !available { markSourceUnavailable() }
-                else if refreshingAfterTrash {
-                    result?.complete = false; resultRevision += 1
-                    if let result { LargeStorageScanMemory.shared.record(result, for: folder) }
-                    self.error = (self.error.map { $0 + " " } ?? "")
-                        + "Storage totals could not be refreshed. Showing remaining measured items. Scan again to retry."
+                if scanningModels, showingScanPreview, let current = result?.modelInventory,
+                   let incoming = partial.modelInventory, current.hasSameMeasurement(as: incoming) {
+                    // A phase tick updates status without restarting the index or map.
+                    if current.phase != incoming.phase { result?.modelInventory?.phase = incoming.phase }
+                    return
+                }
+                retainScanPreviewStrip()
+                scanMeasuredBytes = max(scanMeasuredBytes, partial.rootMeasuredBytes ?? PersonalCacheReviewAccounting.total(partial.items.map(\.bytes)))
+                guard scanningModels || result == nil || showingScanPreview else { return }
+                // Publish live scan measurements. Layout below Search must
+                // stay independent of whether this preview's index has settled.
+                result = partial
+                showingScanPreview = true
+                resultRevision += 1
+            }
+        }
+        let previous = result, selectedIDs = selected, expandedIDs = expandedFolders
+        // The Large Files scan can open the folder while old presentation data is
+        // being released. The awaited cache reset still gates final commit.
+        async let cacheReset: Void = displayCache.invalidate()
+        if !scopedLargeFiles { await cacheReset }
+        guard !Task.isCancelled, request == run, requested else { return }
+        let lookup = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            if let activatedAt {
+                let ms = Int((ProcessInfo.processInfo.systemUptime - activatedAt) * 1000)
+                startupLog.notice("activationToWorkerMs=\(ms, privacy: .public)")
+            }
+            if scanningDuplicates {
+                try LargeStorageDuplicateReview.verifyFolder(folder, applicationDirectories: appDirectories, personalHome: personalHome)
+            }
+            guard LargeStorageSourceAvailability.isAvailable(folder) else { throw LargeStorageSourceAvailability.Unavailable() }
+            let measured: LargestStorageFolders.Result
+            if scanningModels {
+                let progressModels: @Sendable (AIModelInventory.Snapshot) -> Void = { snapshot in
+                    publish(AIModelInventory.explorerResult(snapshot, complete: false))
+                }
+                let models = try scanModels?(folder, progressModels)
+                    ?? AIModelInventory.scan(home: folder, onFolderProgress: { checked in
+                        Task { @MainActor in
+                            guard presented, busy, requested, request == run, root == folder else { return }
+                            modelScanFoldersChecked = checked
+                        }
+                    }, progress: progressModels)
+                measured = AIModelInventory.explorerResult(models)
+            }
+            else if let summaryScan { measured = try await summaryScan.value(preview: publish) }
+            else if let scanWithProgress { measured = try scanWithProgress(folder, publish) }
+            else if let scan { measured = try scan(folder) }
+            else if let cutoff = largeFilesCutoff {
+                measured = try LargestStorageFolders.scanLargeFiles(folder, over: cutoff,
+                    personalHome: personalHome, excludedPaths: exclusions, adaptiveLookahead: true,
+                    readyFolders: readyFolders, readOnlyProgress: true, activity: traversal, progress: publish)
+            }
+            else { measured = try LargestStorageFolders.scanForReview(folder, mailAttachmentsOnly: scanningMail,
+                adaptiveLookahead: adaptiveReviewLookahead, earlyOrderedLookahead: earlyOrderedLookahead,
+                personalHome: personalHome, homeDuplicateScope: useHomeDuplicateScope,
+                readOnlyProgress: true, activity: traversal, progress: publish) }
+            try Task.checkCancellation()
+            guard LargeStorageSourceAvailability.isAvailable(folder, identity: measured.rootIdentity) else {
+                throw LargeStorageSourceAvailability.Unavailable()
+            }
+            let retained = LargestStorageFolders.preservingSelection(selectedIDs,
+                from: previous?.selectedItems(selectedIDs) ?? [], after: measured.selectedItems(selectedIDs))
+            let expanded = expandedIDs.intersection(Set(measured.folders.map(\.id)))
+            return (measured, retained, expanded)
+        }
+        do {
+            let (measured, retained, expanded) = try await withTaskCancellationHandler { try await lookup.value }
+                onCancel: { lookup.cancel() }
+            await cacheReset
+            guard !Task.isCancelled, request == run, requested, root == folder else { return }
+            if homeDuplicateRequest == run, !allowsDuplicateReview(identity: measured.rootIdentity) {
+                throw LargeStorageDuplicateReview.IneligibleFolder()
+            }
+            retainScanPreviewStrip()
+            selected = retained
+            if !dashboardSummary { lastScanSummary = summary(for: measured) }
+            result = presented ? measured : nil
+            if largeFilesCutoff == nil { largestFilesRoute = false }
+            showingScanPreview = false
+            // A queued filter may use only this scan's accepted, eligible inventory.
+            if queuedDuplicateFilter == run, presented {
+                if canOfferDuplicates { kind = .duplicates }
+                else { error = "Choose a writable local folder to check for duplicates." }
+            }
+            homeDuplicateRequest = nil
+            let committedOrigin = folderChangeOrigin
+            folderChangeOrigin = nil
+            resourceReleaseTask = StorageReviewMemoryRelease.retire(committedOrigin, after: resourceReleaseTask)
+            if !dashboardSummary && !scanningModels && !scanningMail { LargeStorageScanMemory.shared.record(measured, for: folder) }
+            expandedFolders = expanded
+            resultRevision += 1
+        } catch {
+            await cacheReset
+            guard !Task.isCancelled, request == run, requested, root == folder else { return }
+            if folderChangeOrigin != nil {
+                cancelScan()
+                self.error = error is LargeStorageDuplicateReview.IneligibleFolder ? error.localizedDescription
+                    : "\(folder.lastPathComponent) could not be measured. Your previous view is kept."
+                return
+            }
+            let available = await Task.detached(priority: .utility) {
+                LargeStorageSourceAvailability.isAvailable(folder, identity: previous?.rootIdentity)
+            }.value
+            guard !Task.isCancelled, request == run, requested, root == folder else { return }
+            abandonHomeDuplicateRequest()
+            if StorageReviewKind.isMailAccessLocation(folder.path, personalHome: initialReviewRoot) && StorageReviewKind.isPermissionFailure(error) {
+                mailRootAccessDenied = true
+                result = nil; showingScanPreview = false; resultRevision += 1
+                self.error = StorageReviewKind.mailAccessBlockedMessage
+            } else if error is LargeStorageSourceAvailability.Unavailable || !available { markSourceUnavailable() }
+            else if refreshingAfterTrash {
+                result?.complete = false; resultRevision += 1
+                if let result { LargeStorageScanMemory.shared.record(result, for: folder) }
+                self.error = (self.error.map { $0 + " " } ?? "")
+                    + "Storage totals could not be refreshed. Showing remaining measured items. Scan again to retry."
+            } else {
+                if showingScanPreview { result = nil; showingScanPreview = false }
+                if error is LargestStorageFolders.LargeFilesRootExcluded {
+                    cancelScan()
+                    returnToExplorerHome()
+                    return
+                } else if error is LargeStorageDuplicateReview.IneligibleFolder {
+                    self.error = "Choose a writable local folder to check for duplicates."
                 } else {
-                    if showingScanPreview { result = nil; showingScanPreview = false }
                     self.error = error is StorageExplorerTrashLocations.AlreadyTrashed ? error.localizedDescription
                         : "This folder could not be measured. Choose another folder or check access."
-                    // A fast failure can coalesce busy's true/false transitions.
-                    // Restart preparation for the retained measurement even then.
-                    resultRevision += 1
                 }
+                // A fast failure can coalesce busy's true/false transitions.
+                // Restart preparation for the retained measurement even then.
+                resultRevision += 1
             }
-            dashboardScan = nil; dashboardPreview = nil
-            queuedDuplicateFilter = nil
-            if needsMapRefresh { consumeMapRefresh() }
-            busy = false; trashRefreshingTotals = false; requested = false
         }
+        dashboardScan = nil; dashboardPreview = nil
+        queuedDuplicateFilter = nil
+        if needsMapRefresh { consumeMapRefresh() }
+        busy = false; trashRefreshingTotals = false; requested = false
+        retainedRescanPageRequest = nil
     }
 
     private func scheduleSourceCheck() {
@@ -8016,6 +9292,7 @@ struct LargestStorageFoldersView: View {
         session.selected = selected
         guard !showingScanPreview else { return }
         session.snapshot = result
+        session.appUninstaller = result != nil && appUninstallerRoute
         session.preparedMap = result.flatMap { snapshot in
             storageMap.id == root.path && storageMap.measurementID == snapshot.measurementID ? storageMap : nil
         }
@@ -8025,9 +9302,16 @@ struct LargestStorageFoldersView: View {
         guard result == nil, !returnedToHome else { return }
         if fullPage, let saved = session?.root, let snapshot = session?.snapshot {
             root = saved
+            appUninstallerRoute = session?.appUninstaller == true
             modelMode = snapshot.modelInventory != nil
             mailMode = snapshot.mailAttachmentsOnly
             if mailMode { kind = .files }
+            if snapshot.homeDuplicateScope { kind = .duplicates }
+            if let cutoff = snapshot.largeFilesCutoff {
+                largestFilesRoute = true
+                if !kind.fileOnly || kind == .duplicates { kind = .files }
+                minimumBytes = max(minimumBytes, cutoff)
+            }
             kind = normalizedExplorerKind(kind)
             result = snapshot; selected = session?.selected ?? []
             if let map = session?.map(for: snapshot, path: saved.path) {
@@ -8095,6 +9379,9 @@ struct LargestStorageFoldersView: View {
     }
 
     private func summary(for result: LargestStorageFolders.Result) -> String {
+        if result.largeFilesCutoff != nil {
+            return "Last scan found \(formatted(result.measuredBytes)) in large files." + (result.complete ? "" : " Measurement is partial.")
+        }
         return "Last scan found \(formatted(result.measuredBytes)) in \(result.topLevelFolderCount) top-level \(result.topLevelFolderCount == 1 ? "folder" : "folders")\(result.topLevelFileBytes > 0 ? " and loose files" : "") worth reviewing.\(result.complete ? "" : " Measurement is partial.")"
     }
 
@@ -8213,8 +9500,12 @@ struct LargestStorageFoldersView: View {
         }
     }
 
-    private func startScan() {
-        guard !trashing, !confirmTrash, !confirmFolderChange, !folderPicker.isPresented else { return }
+    private func startScan(activatedAt: TimeInterval? = nil) {
+        guard homeDuplicateRequest != request, !trashing, !confirmTrash, !confirmFolderChange, !folderPicker.isPresented else { return }
+        if isLargeFilesShortcut, LargestStorageFolders.largeFilesRootExclusion(for: root, excludedPaths: largeFilesExcludedPaths) != nil {
+            returnToExplorerHome()
+            return
+        }
         if returnedToHome {
             returnedToHome = false; session?.returnedToHome = false
             overviewError = nil
@@ -8225,7 +9516,8 @@ struct LargestStorageFoldersView: View {
                 breakdown: frozenComposition())
         }
         if modelMode || mailMode, folderChangeOrigin == nil, result != nil {
-            folderChangeOrigin = StorageExplorerFolderChangeOrigin(root: root, modelMode: modelMode, mailMode: mailMode, result: result,
+            folderChangeOrigin = StorageExplorerFolderChangeOrigin(root: root, modelMode: modelMode, mailMode: mailMode,
+                appUninstaller: appUninstallerRoute, result: result,
                 selected: selected, expanded: expandedFolders, highlighted: highlightedFolder,
                 query: query, searchDraft: searchDraft, minimumBytes: minimumBytes, kind: kind,
                 duplicateSelection: duplicateSelection, duplicateCopyLimits: duplicateCopyLimits, order: order,
@@ -8233,15 +9525,23 @@ struct LargestStorageFoldersView: View {
                 overviewError: overviewError, lastSummary: lastScanSummary, error: error)
         }
         cancelOverview()
-        // Keep the measured snapshot for cancellation and identity validation,
-        // but release millions of derived paths/rows before building a new one.
+        // Keep only the existing presentation index for same-scope read-only
+        // paging while a manual rescan measures a replacement. Release other
+        // derived indexes and do not build another presentation during this scan.
+        let keepsRescanPage = !busy && !showingScanPreview && result != nil
+            && folderChangeOrigin == nil && !trashRefreshingTotals && ordinaryLivePageScope != nil
+            && settledDisplayRequest == displayRequest && reviewIndex != nil
+            && ordinaryRowsScope?.root == root.path
+            && ordinaryRowsScope?.measurementID == result?.measurementID
         cancelSelectionUpdate()
         cancelDuplicateTrashPreparation()
         discardDuplicatePresentation()
-        let retired = (displayed, reviewIndex, matchingIDs, matchingSummary, selectionIndex, duplicateReview)
+        let retired = (displayed, keepsRescanPage ? nil : reviewIndex, matchingIDs, matchingSummary, selectionIndex, duplicateReview)
         let page = reviewIndex?.visible(expanded: expandedFolders, limit: Self.resultsPerBatch).map(\.folder) ?? []
         displayed = page
-        reviewIndex = try? LargeFolderReviewIndex(page, root: root.path, flat: true)
+        if !keepsRescanPage {
+            reviewIndex = try? LargeFolderReviewIndex(page, root: root.path, flat: true)
+        }
         matchingIDs = .empty; matchingSummary = nil; duplicateReview = nil
         selectionIndex = nil; selectionIndexRevision = -1
         resourceReleaseTask = StorageReviewMemoryRelease.retire(retired, after: resourceReleaseTask)
@@ -8259,7 +9559,17 @@ struct LargestStorageFoldersView: View {
                 return try LargestStorageFolders.scan(folder)
             }
         }
+        scopedLargeFilesScanTask?.cancel(); scopedLargeFilesScanTask = nil
         busy = true; requested = true; request = UUID()
+        retainedRescanPageRequest = keepsRescanPage ? displayRequest : nil
+        if keepsRescanPage { preparedLivePageScope = ordinaryLivePageScope }
+        if isLargeFilesShortcut {
+            let run = request
+            let began = activatedAt ?? ProcessInfo.processInfo.systemUptime
+            scopedLargeFilesScanTask = Task {
+                await performScan(run: run, scopedLargeFiles: true, activatedAt: began)
+            }
+        }
     }
     private func markSourceUnavailable() {
         cancelDuplicateRescan()
@@ -8282,13 +9592,16 @@ struct LargestStorageFoldersView: View {
         error = LargeStorageSourceAvailability.message
     }
     private func cancelScan() {
+        scopedLargeFilesScanTask?.cancel(); scopedLargeFilesScanTask = nil
         // The completion or cancellation can precede the preference observer.
         if (busy || requested) && needsMapRefresh { consumeMapRefresh() }
         scanPreviewStrip = nil
         cancelSelectionUpdate()
+        abandonHomeDuplicateRequest()
         queuedDuplicateFilter = nil
         dashboardScan = nil; dashboardPreview = nil
         requested = false; request = UUID(); busy = false; trashRefreshingTotals = false
+        retainedRescanPageRequest = nil
         if let origin = folderChangeOrigin {
             folderChangeOrigin = nil
             restoreFolderChangeOrigin(origin)
@@ -8304,6 +9617,7 @@ struct LargestStorageFoldersView: View {
         discardDuplicatePresentation()
         let retired = (result, displayed, reviewIndex, matchingIDs, matchingSummary, selectionIndex, duplicateReview)
         root = origin.root; modelMode = origin.modelMode; mailMode = origin.mailMode
+        appUninstallerRoute = origin.appUninstaller
         result = origin.result
         selected = origin.selected; expandedFolders = origin.expanded; highlightedFolder = origin.highlighted
         query = origin.query; searchDraft = origin.searchDraft; minimumBytes = origin.minimumBytes
@@ -8350,6 +9664,10 @@ struct LargestStorageFoldersView: View {
             && (settledDisplayRequest == nil || settledDisplayRequest?.kind == kind)
     }
 
+    private var usesFinderMatchingFileTotal: Bool {
+        kind == .folders && minimumBytes > 0 && !modelMode && !mailMode
+    }
+
     private var compositionStripBytes: Int64 {
         if kind == .duplicates { return duplicateMeasurementAvailable ? duplicatePresentation?.allBytes ?? 0 : 0 }
         if trashing { return max(0, trashSummaryBytes - trashMovedBytes) }
@@ -8389,21 +9707,16 @@ struct LargestStorageFoldersView: View {
         scanStartedWithMeasurement ? "Rescan in Progress" : "Scan in Progress"
     }
 
-    private var scanStatusMessage: String {
-        (ordinaryScanActive ? scanActivityTitle : "Scan in progress") + " · Preparing results"
-    }
+    private var scanStatusMessage: String { "Scanning…" }
 
     private var preparationLabel: String {
-        if !busy && firstPageRequest == displayRequest { return "Preparing full index…" }
-        if fullPage && busy && kind == .duplicates {
-            return scanStartedWithMeasurement ? "Rescanning…" : "Measuring files and folders…"
-        }
-        if fullPage && busy { return scanStartedWithMeasurement ? "Rescanning… · Previous results" : "Scanning… · Measuring files and folders" }
-        if kind == .duplicates && !busy {
+        if busy { return scanStatusMessage }
+        if firstPageRequest == displayRequest { return "Preparing full index…" }
+        if kind == .duplicates {
             if retainedDuplicateRescanID != nil { return "Rescanning duplicates…" }
             return duplicateRevision == resultRevision ? "Preparing results…" : "Checking duplicates…"
         }
-        return busy ? scanStatusMessage : hasSearchText ? "Searching…" : "Preparing measured results…"
+        return hasSearchText ? "Searching…" : "Preparing measured results…"
     }
 
     private func applySelection(_ summary: LargeStorageSelectionIndex.Summary) {
@@ -8526,11 +9839,44 @@ struct LargestStorageFoldersView: View {
     private var presentsExplorerScanStart: Bool { fullPage && result == nil && !busy && (loadOverviewOnEntry || error == nil) }
     private var explorerMapHasMeasurement: Bool {
         guard let result else { return false }
-        return storageMap.bytes > 0 || result.measuredBytes == 0
+        return storageMap.bytes > 0 || (!busy && result.measuredBytes == 0)
+    }
+
+    private var isLargeFilesShortcut: Bool {
+        fullPage && largestFilesRoute && isDefaultExplorerRoot && !modelMode && !mailMode
+    }
+
+    private var offersLargestFileThumbnails: Bool {
+        isLargeFilesShortcut && kind.fileOnly && kind != .duplicates
+    }
+
+    private var isAppUninstallerShortcut: Bool {
+        fullPage && appUninstallerRoute && applicationReviewLocation && !modelMode && !mailMode
+    }
+
+    private var usesCompactShortcutToolbar: Bool { offersLargestFileThumbnails || isAppUninstallerShortcut }
+    private var showsExplorerHeaderBack: Bool {
+        fullPage && (kind != .duplicates || bulkSelectionReady && duplicateRescanID == nil)
+            && !presentsExplorerScanStart && workspaceIsVisible && canReturnToExplorerHome
+    }
+
+    private var showsLargestFileThumbnails: Bool { offersLargestFileThumbnails && largestFilesThumbnails }
+    private var showsAppUninstallerThumbnails: Bool { isAppUninstallerShortcut && appUninstallerThumbnails }
+    private var showsFileOrAppGrid: Bool { showsLargestFileThumbnails || showsAppUninstallerThumbnails }
+
+    private var hasScopedLargeFilesMeasurement: Bool {
+        result?.largeFilesCutoff != nil
+    }
+
+    private var resultsFillExplorerWidth: Bool {
+        (isLargeFilesShortcut || hasScopedLargeFilesMeasurement) ? scopedLargeFilesResultsExpanded : explorerResultsExpanded
     }
 
     private var showsExplorerPageMap: Bool {
-        kind != .duplicates && !hideExplorerPageMap && !explorerResultsExpanded
+        guard kind != .duplicates, !hideExplorerPageMap, !resultsFillExplorerWidth, !showsFileOrAppGrid else { return false }
+        // Keep the pane mounted from scan start. Its existing progress snapshots
+        // contain only measured qualifying files, never a full Home inventory.
+        return !(isLargeFilesShortcut || hasScopedLargeFilesMeasurement) || offersLargestFileThumbnails
     }
 
     private func noteHiddenExplorerMap() {
@@ -8584,6 +9930,12 @@ struct LargestStorageFoldersView: View {
         session?.hiddenPaletteMeasurementID = snapshot.measurementID
     }
 
+    private var settledSearchClearRevealRequest: LargeFolderDisplayRequest? {
+        guard let clear = searchClearRevealRequest, settledDisplayRequest == clear,
+              displayRequest == clear, bulkSelectionReady, !hasSearchText else { return nil }
+        return clear
+    }
+
     private var popupContent: some View {
         ScrollViewReader { proxy in
             Group {
@@ -8592,11 +9944,23 @@ struct LargestStorageFoldersView: View {
                         VStack(spacing: 12) {
                             pageExplorerHeading
                             if presentsExplorerScanStart {
+                                let homeRequest = request
+                                let blocked = LargestStorageFolders.largeFilesRootExclusion(for: initialReviewRoot,
+                                    excludedPaths: largeFilesExcludedPaths)
                                 StorageWorkspaceScanStart(scanEnabled: !trashing && !confirmTrash && !folderPicker.isPresented,
-                                    onScan: { startScan() }, locationName: StorageExplorerLocationLabel.name(for: root),
+                                    onScan: { startScan() },
+                                    onHomeShortcut: { startHomeScan($0, from: homeRequest) },
+                                    onOpenApplications: {
+                                        guard request == homeRequest else { return }
+                                        activateExplorerHomeQuickLocation(.applications, appUninstaller: true)
+                                    },
+                                    applicationsAvailable: explorerHomeQuickLocationIsAvailable(
+                                        appUninstallerLocation),
+                                    locationName: StorageExplorerLocationLabel.name(for: root),
                                     overview: overviewAccessValidated ? overview : launchPreview,
                                     overviewLoading: overviewLoading || (!overviewAccessValidated && overviewError == nil && error == nil),
-                                    overviewError: overviewError ?? displayedScanError)
+                                    overviewError: overviewError ?? displayedScanError,
+                                    largeFilesBlockingExclusion: blocked.map { ($0.path as NSString).abbreviatingWithTildeInPath })
                             } else {
                                 // Specialize the heavy results and toolbar views
                                 // only once the user enters the measured workspace.
@@ -8609,6 +9973,10 @@ struct LargestStorageFoldersView: View {
                                         .accessibilityHidden(!compositionReady)
                                         .disabled(!compositionReady)
                                         .padding(.bottom, -7) // Centered 18 pt bar in 40 pt row + 5 pt spacing leaves 16 pt.
+                                }
+                                if usesCompactShortcutToolbar && showsExplorerPageMap {
+                                    pageExplorerToolbar
+                                        .modifier(StorageWorkspacePanel(explorer: true))
                                 }
                                 AnyView(explorerPagePanes(size: geometry.size, proxy: proxy))
                                     .transition(.identity)
@@ -8644,6 +10012,21 @@ struct LargestStorageFoldersView: View {
                 guard !Task.isCancelled else { return }
                 proxy.scrollTo(request.path, anchor: request.top ? .top : .center)
             }
+            .onChange(of: displayRequest) { [previous = displayRequest] current in
+                // Clear/Escape (or deleting the query) keeps the existing measurement.
+                // A shorter result set or its pagination footer can leave the
+                // scroll view at an offset that has no rows in the restored view.
+                searchClearRevealRequest = result != nil &&
+                    current.restoresExplorerList(afterClearing: previous) ? current : nil
+            }
+            .task(id: settledSearchClearRevealRequest) {
+                guard let clear = settledSearchClearRevealRequest else { return }
+                await Task.yield()
+                guard !Task.isCancelled, presented, !fullPage || workspaceIsVisible,
+                      settledSearchClearRevealRequest == clear else { return }
+                proxy.scrollTo("storage-review-results-start", anchor: .top)
+                searchClearRevealRequest = nil
+            }
             .task(id: duplicatePresentedInventoryID) {
                 // Only a successful guarded replacement changes this identity.
                 // Its first page must not inherit an old long-list scroll offset.
@@ -8659,13 +10042,22 @@ struct LargestStorageFoldersView: View {
                     retainedRescanBreakdown = nil
                     if !hasPartialCategoryPreview { scanPreviewStrip = nil }
                 }
-                visibleRowLimit = Self.resultsPerBatch
+                // Incoming snapshots from the same scan keep the visited page
+                // and highlighted row. Changed scope/order or a new scan does not inherit it.
+                let sameLivePage = ordinaryLivePageScope != nil && preparedLivePageScope == ordinaryLivePageScope
+                let keepLivePage = isLargeFilesShortcut || sameLivePage
+                if !keepLivePage { visibleRowLimit = Self.resultsPerBatch }
+                if showingScanPreview { preparedLivePageScope = ordinaryLivePageScope }
                 if let id = pendingMapReveal { pendingMapReveal = nil; revealMapItem(id) }
-                else { highlightedFolder = nil }
+                else if !keepLivePage { highlightedFolder = nil }
             }
         }
         .modifier(StorageReviewFrame(fullPage: fullPage))
         .preference(key: StorageWorkspaceOperationKey.self, value: trashing || confirmTrash || confirmFolderChange || folderPicker.isPresented)
+        .preference(key: ExplorerHeaderHomeKey.self, value: showsExplorerHeaderBack)
+        .onChange(of: explorerHomeRequest) { _ in
+            if showsExplorerHeaderBack { returnToExplorerHome() }
+        }
         .task(id: pageMapRequest) {
             guard fullPage, !Task.isCancelled else { return }
             guard workspaceIsVisible else { buildingStorageMap = false; return }
@@ -8704,7 +10096,7 @@ struct LargestStorageFoldersView: View {
                 storageMap = map; storageMapColors = StorageMapColor.index(map); buildingStorageMap = false
                 return
             }
-            if !modelMode, !mailMode, !busy, !showingScanPreview,
+            if snapshot.largeFilesCutoff == nil, !modelMode, !mailMode, !busy, !showingScanPreview,
                let prepared = LargeStorageScanMemory.shared.preparedMap(for: root, palette: settings.palette),
                prepared.node.measurementID == snapshot.measurementID {
                 storageMap = prepared.node; storageMapColors = prepared.colors
@@ -8724,7 +10116,7 @@ struct LargestStorageFoldersView: View {
                   root.path == path, result?.measurementID == snapshot.measurementID, let map else { return }
             storageMapColors = StorageMapColor.index(map)
             storageMap = map
-            if !busy, !showingScanPreview, !modelMode, !mailMode {
+            if snapshot.largeFilesCutoff == nil, !busy, !showingScanPreview, !modelMode, !mailMode {
                 LargeStorageScanMemory.shared.recordPreparedMap(map, colors: storageMapColors, for: root, generation: generation)
             }
         }
@@ -8734,9 +10126,10 @@ struct LargestStorageFoldersView: View {
             if confirmTrash || cleanupCompletion != nil { AnyView(explorerInteractionOverlay) }
         }
         .quickLookPreview($duplicatePreviewURL)
-        .onChange(of: canPreviewDuplicate) { available in
+        .onChange(of: canPreviewDuplicate || canPreviewLargestFile) { available in
             if !available { duplicatePreviewURL = nil }
         }
+        .onChange(of: showsLargestFileThumbnails) { _ in duplicatePreviewURL = nil }
         .onDisappear { duplicatePreviewURL = nil }
         .interactiveDismissDisabled(trashing || confirmTrash || confirmFolderChange || folderPicker.isPresented)
         .modifier(StorageReviewKeyboardScope(fullPage: fullPage, onEscape: {
@@ -8748,6 +10141,9 @@ struct LargestStorageFoldersView: View {
             .frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true))
         .elephantoAlert("Copy no longer matches", isPresented: $duplicatePreviewChanged,
             detail: "This copy has changed or is unavailable. Rescan to preview it.",
+            primaryButtonTitle: "OK", badge: .failure, owningWindowAnchor: explorerReviewWindowAnchor)
+        .elephantoAlert("File no longer matches", isPresented: $largestPreviewChanged,
+            detail: "This file has changed or is unavailable. Rescan to preview it.",
             primaryButtonTitle: "OK", badge: .failure, owningWindowAnchor: explorerReviewWindowAnchor)
         .elephantoAlert("Application selection needs attention", isPresented: Binding(
             get: { applicationRemovalMessage != nil },
@@ -8890,13 +10286,44 @@ struct LargestStorageFoldersView: View {
 
     private func rememberHomeOverview() {
         guard isDefaultExplorerRoot else { return }
-        if let result, !showingScanPreview, result.modelInventory == nil, !result.mailAttachmentsOnly,
+        if let result, !showingScanPreview, result.largeFilesCutoff == nil, !result.homeDuplicateScope,
+           result.modelInventory == nil, !result.mailAttachmentsOnly,
            storageMap.id == initialReviewRoot.path, storageMap.measurementID == result.measurementID,
            result.complete || result.measuredBytes > 0 {
             overview = StorageOverviewMeasurement(root: storageMap, complete: result.complete,
                 accessDeniedCount: result.accessDeniedCount, rootIdentity: result.rootIdentity)
         }
         if overview?.root.id == initialReviewRoot.path { session?.overview = overview }
+    }
+
+    private func startHomeScan(_ shortcut: StorageExplorerHomeShortcut, from homeRequest: UUID) {
+        guard presented, workspaceIsVisible, presentsExplorerScanStart, request == homeRequest,
+              !requested, !trashing, !confirmTrash, !confirmFolderChange, !folderPicker.isPresented,
+              !trashRefreshingTotals, cleanupCompletion == nil, duplicateTrashPreparation == nil else { return }
+        if shortcut == .largestFiles, LargestStorageFolders.largeFilesRootExclusion(for: initialReviewRoot,
+            excludedPaths: largeFilesExcludedPaths) != nil { return }
+        let activatedAt = ProcessInfo.processInfo.systemUptime
+        // The landing page may remember a custom location. Use the same reset as
+        // Return to Home, including cancellation of stale overview and source checks.
+        retireExplorerResultsForHome()
+        duplicateInventoryMeasurementID = nil; duplicatePresentedInventoryID = nil
+        largestFilesRoute = shortcut == .largestFiles
+        minimumBytes = shortcut.minimumBytes
+        // Enter the chosen workspace before the first scan frame. Duplicates
+        // verifies the accepted Home inventory only after measurement finishes.
+        kind = shortcut.kind
+        startScan(activatedAt: activatedAt)
+        if shortcut.kind == .duplicates, requested {
+            homeDuplicateRequest = request
+        }
+    }
+
+    private func abandonHomeDuplicateRequest() {
+        guard homeDuplicateRequest == request else { return }
+        homeDuplicateRequest = nil
+        clearReviewFilters()
+        resetExplorerSearchDisplay()
+        order = .size
     }
 
     private func returnToExplorerHome() {
@@ -8907,6 +10334,9 @@ struct LargestStorageFoldersView: View {
     }
 
     private func retireExplorerResultsForHome() {
+        largestFilesRoute = false
+        scopedLargeFilesResultsExpanded = false
+        appUninstallerRoute = false
         cancelOverview()
         rememberHomeOverview()
         // Retire the page's indexes and pending work as on detach, while
@@ -9033,9 +10463,11 @@ struct LargestStorageFoldersView: View {
             scanStatus: busy ? (scanStartedWithMeasurement ? "Rescanning…" : "Scanning…") : buildingStorageMap ? "Preparing map…" : nil,
             accessDeniedCount: result?.accessDeniedCount ?? 0, scanEnabled: !trashing && !confirmTrash && !folderPicker.isPresented,
             onScan: { startScan() }, onCancelScan: { cancelScan() }, selectedPaths: selected, searchResults: mapSearchResults,
+            searchPending: holdsExplorerSearchMessage,
+            closeSearchHint: showsCloseSearch ? (applicationReviewLocation ? "storage-map-close-app-matches" : "storage-map-close-matches") : nil,
             followsFocusedPath: false, focusFeedbackTrigger: mapFocusFeedback, resetToken: explorerResetToken,
             resetEnabled: canResetExplorer, onReset: resetExplorerView,
-            onExplorerHome: returnToExplorerHome, explorerHomeEnabled: canReturnToExplorerHome,
+            usesExplorerNavigationControls: true,
             onBack: collapseMapBranch, focusBinding: $highlightedFolder,
             onAddToSearch: stageExplorerMapSearch, loadChildren: loadMapChildren, onColorsChanged: mergeMapColors, onSelect: selectMapItem,
             onReveal: highlightMapItem)
@@ -9044,10 +10476,16 @@ struct LargestStorageFoldersView: View {
             .overlay(NativeLayoutMarker("explorer-map-pane-layout").allowsHitTesting(false))
     }
 
+    private var pageExplorerToolbar: some View {
+        pageExplorerFilters.padding(EdgeInsets(top: 12, leading: 12, bottom: 6, trailing: 12))
+    }
+
     private func pageExplorerList(proxy: ScrollViewProxy, width: CGFloat? = nil) -> some View {
         VStack(spacing: 0) {
-            explorerFilters.padding(EdgeInsets(top: 12, leading: 12, bottom: 6, trailing: 12))
-            if kind == .duplicates {
+            if !(usesCompactShortcutToolbar && showsExplorerPageMap) {
+                pageExplorerToolbar
+            }
+            if kind == .duplicates || showsFileOrAppGrid {
                 StorageWorkspacePalette.line(colorScheme).frame(height: 1)
                     .overlay(NativeLayoutMarker("explorer-duplicate-toolbar-divider").allowsHitTesting(false))
                     .accessibilityHidden(true)
@@ -9055,6 +10493,10 @@ struct LargestStorageFoldersView: View {
                 pageExplorerTableHeading
             }
             reviewResults(proxy: proxy)
+                .frame(maxHeight: .infinity)
+                .disabled(holdsExplorerSearchMessage)
+                .allowsHitTesting(!holdsExplorerSearchMessage)
+                .accessibilityHidden(holdsExplorerSearchMessage)
                 .transaction { $0.animation = nil }
                 .overlay {
                     if showsDuplicateVerificationOverlay {
@@ -9067,6 +10509,13 @@ struct LargestStorageFoldersView: View {
                             .allowsHitTesting(false)
                             // Install and remove the solid cover with the progress content.
                             // A dissolve would allow both progress and file rows to show at once.
+                            .transition(.identity)
+                    } else if holdsExplorerSearchMessage {
+                        ElephantoSearchProgress(
+                            tint: ElephantoReadableTint.color(.accentColor, for: colorScheme),
+                            titleColor: StorageWorkspacePalette.ink(colorScheme), marker: "explorer-search-pending")
+                            .background(StorageWorkspacePalette.surface(colorScheme))
+                            .allowsHitTesting(false)
                             .transition(.identity)
                     }
                 }
@@ -9096,19 +10545,21 @@ struct LargestStorageFoldersView: View {
             .disabled(modelMode || busy || trashing || !selectionReady || !bulkSelectionReady || !coverageReady || matchingIDs.isEmpty)
             explorerSortHeading("Name", first: .name, second: .nameDescending)
             Spacer(minLength: 8)
-            if busy || !visibleResultsReady {
-                // AI Models publishes live inventory rows before its scan completes.
-                let scanRows = showingScanPreview ? "Live results" : "Previous results"
-                Text(ordinaryRescanActive ? scanRows : preparationLabel)
+            if holdsExplorerSearchMessage {
+                // The centered progress view is the only search status.
+                Color.clear.frame(width: 0, height: 14).accessibilityHidden(true)
+            } else if busy || !visibleResultsReady {
+                Text(preparationLabel)
                     .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
+                    .background(NativeLayoutMarker("explorer-table-phase-" + preparationLabel).allowsHitTesting(false))
             }
             else if result != nil {
+                // The measured total is the sole owner of scan details on the Explorer page.
                 explorerTableCount
-                explorerResultsHelp
             }
             explorerSortHeading("Size", first: .size, second: .smallest)
                 .frame(width: expansionHovered ? 48 : 78, alignment: .trailing)
-            if result != nil && !hideExplorerPageMap {
+            if result != nil, !hideExplorerPageMap, !hasScopedLargeFilesMeasurement || offersLargestFileThumbnails {
                 explorerResultsExpansionButton
             }
         }
@@ -9127,26 +10578,30 @@ struct LargestStorageFoldersView: View {
         // The heading describes top-level matches. The inclusive total in
         // scan details also counts items inside these folders.
         let count = grouped.map { $0.folders + $0.files } ?? visibleResultCount
-        let shortCount = preview ? "First \(min(displayed.count, visibleRowLimit).formatted())" : count.formatted()
+        let shownCount = preview ? min(displayed.count, visibleRowLimit) : count
+        let shortCount = preview ? "First \(shownCount.formatted())" : count.formatted()
         return ViewThatFits(in: .horizontal) {
-            Text(label).fixedSize(horizontal: true, vertical: false)
+            Text(label).elephantoOdometer(Double(shownCount)).fixedSize(horizontal: true, vertical: false)
             if let grouped, grouped.folders > 0 || grouped.files > 0 {
                 HStack(spacing: 3) {
                     if grouped.folders > 0 {
                         Image(systemName: "folder")
-                        Text(grouped.folders.formatted())
+                            .elephantoIconHoverFeedback().elephantoIconEntrance()
+                        Text(grouped.folders.formatted()).elephantoOdometer(Double(grouped.folders))
                     }
                     if grouped.files > 0 {
                         Image(systemName: "doc")
-                        Text(grouped.files.formatted())
+                            .elephantoIconHoverFeedback().elephantoIconEntrance()
+                        Text(grouped.files.formatted()).elephantoOdometer(Double(grouped.files))
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
             } else {
                 Text(preview ? shortCount : "\(shortCount) \(resultCountNoun)")
+                    .elephantoOdometer(Double(shownCount))
                     .fixedSize(horizontal: true, vertical: false)
             }
-            Text(shortCount).minimumScaleFactor(0.75)
+            Text(shortCount).elephantoOdometer(Double(shownCount)).minimumScaleFactor(0.75)
                 .fixedSize(horizontal: expansionHovered, vertical: false)
             if expansionHovered {
                 // A clipped number is misleading. Details and the accessibility
@@ -9157,24 +10612,25 @@ struct LargestStorageFoldersView: View {
         .font(.system(size: 11)).lineLimit(1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(label))
-        .quickHelp(matchingItemsLabel)
     }
 
     private var explorerResultsExpansionButton: some View {
-        let label = explorerResultsExpanded ? "Restore split view" : "Expand results"
+        let expandedResults = resultsFillExplorerWidth
+        let label = expandedResults ? "Restore split view" : "Expand results"
         let split = "rectangle.split.2x1"
         let expanded = "rectangle.lefthalf.inset.filled"
-        let symbol = explorerResultsExpanded || NSImage(systemSymbolName: expanded, accessibilityDescription: nil) == nil
+        let symbol = expandedResults || NSImage(systemSymbolName: expanded, accessibilityDescription: nil) == nil
             ? split : expanded
         let available = !trashing && !confirmTrash && workspaceIsVisible
         return KeyboardButton {
             expansionHovered = false
-            explorerResultsExpanded.toggle()
+            if hasScopedLargeFilesMeasurement { scopedLargeFilesResultsExpanded.toggle() }
+            else { explorerResultsExpanded.toggle() }
         } label: {
             HStack(spacing: 0) {
                 Image(systemName: symbol)
                     .font(.system(size: 13, weight: .medium)).frame(width: 26, height: 24)
-                ExplorerSlideCaption(text: label, width: expansionHovered ? (explorerResultsExpanded ? 108 : 90) : 0,
+                ExplorerSlideCaption(text: label, width: expansionHovered ? (expandedResults ? 108 : 90) : 0,
                                      height: 24, marker: "explorer-expand-results-label")
             }
             .elephantoBalancedGlass(radius: 6)
@@ -9244,7 +10700,14 @@ struct LargestStorageFoldersView: View {
                 .frame(width: 36, height: 36).elephantoBalancedGlass(tint: .blue, radius: 10, surface: .band)
                 .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 4) {
-                Text(modelMode || mailMode ? "Selected location" : isDefaultExplorerRoot ? "Selected Default Folder" : "Selected folder").font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                if result?.homeDuplicateScope == true, kind == .folders {
+                    Text("Home excluding Library and Applications")
+                        .font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background(NativeLayoutMarker("explorer-scoped-home-finder"))
+                } else {
+                    Text(modelMode || mailMode ? "Selected location" : isDefaultExplorerRoot ? "Selected Default Folder" : "Selected folder").font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                }
                 HStack(spacing: 5) {
                     KeyboardButton(action: resetExplorerView) {
                         HStack(spacing: 6) {
@@ -9307,14 +10770,10 @@ struct LargestStorageFoldersView: View {
                     ForEach(StorageExplorerQuickLocation.initialShortcuts) { choice in
                         let location = choice.url(relativeTo: initialReviewRoot)
                         let selected = choice == .aiModels ? modelMode : choice == .mailAttachments ? mailMode : !modelMode && !mailMode && location.path == root.path
-                        let available = (try? location.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map {
-                            $0.isDirectory == true && $0.isSymbolicLink != true
-                        } ?? false
+                        let available = explorerHomeQuickLocationIsAvailable(location)
                         StorageQuickLocationChip(title: choice.rawValue, selected: selected, symbol: choice.symbol,
                                                  fillsAvailableWidth: true) {
-                            guard presentsExplorerScanStart, workspaceIsVisible, !selected,
-                                  !trashing, !confirmTrash, !folderPicker.isPresented else { return }
-                            changeReviewFolder(to: location, models: choice == .aiModels, mail: choice == .mailAttachments)
+                            activateExplorerHomeQuickLocation(choice)
                         }
                         .quickHelp(choice == .aiModels ? "Scan common local AI model stores and other recognized model files. A scan does not change files." : choice == .mailAttachments ? "Scan Apple Mail attachments, Mail Downloads and Trash messages. A scan does not change files." : available ? "Scan " + location.path + ". A scan does not change files." : choice.rawValue + " is unavailable in this location.")
                         .disabled(!available || !workspaceIsVisible || trashing || confirmTrash || folderPicker.isPresented)
@@ -9330,6 +10789,27 @@ struct LargestStorageFoldersView: View {
             transaction.animation = nil
             if scanStartedWithMeasurement { transaction.disablesAnimations = true }
         }
+    }
+
+    private func explorerHomeQuickLocationIsAvailable(_ location: URL) -> Bool {
+        (try? location.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map {
+            $0.isDirectory == true && $0.isSymbolicLink != true
+        } ?? false
+    }
+
+    private var appUninstallerLocation: URL {
+        applicationDirectories.first ?? StorageExplorerQuickLocation.applications.url(relativeTo: initialReviewRoot)
+    }
+
+    private func activateExplorerHomeQuickLocation(_ choice: StorageExplorerQuickLocation, appUninstaller: Bool = false) {
+        let location = appUninstaller ? appUninstallerLocation : choice.url(relativeTo: initialReviewRoot)
+        let selected = choice == .aiModels ? modelMode : choice == .mailAttachments ? mailMode
+            : !modelMode && !mailMode && location.path == root.path
+        guard presentsExplorerScanStart, workspaceIsVisible, !selected,
+              !trashing, !confirmTrash, !folderPicker.isPresented,
+              explorerHomeQuickLocationIsAvailable(location) else { return }
+        changeReviewFolder(to: location, models: choice == .aiModels, mail: choice == .mailAttachments,
+            appUninstaller: appUninstaller)
     }
 
     private var explorerQuickLocationsMenu: some View {
@@ -9379,7 +10859,7 @@ struct LargestStorageFoldersView: View {
     }
 
     private func pageFilterLabel(_ title: String, symbol: String, chevron: Bool = false) -> some View {
-        let compact = !showsExplorerPageMap
+        let compact = !showsExplorerPageMap || usesCompactShortcutToolbar
         return HStack(spacing: 7) {
             Image(systemName: symbol).font(.system(size: 14))
             Text(title).font(ElephantoTypography.rowTitle).lineLimit(1)
@@ -9391,17 +10871,23 @@ struct LargestStorageFoldersView: View {
     }
 
     private var pageExplorerFilters: some View {
-        let controlsLayout = showsExplorerPageMap ? AnyLayout(StorageQuickLocationsLayout(spacing: 10))
-            : AnyLayout(HStackLayout(spacing: 10))
-        return ExplorerResultsToolbarLayout(allowsInline: !showsExplorerPageMap, searchLast: kind == .duplicates) {
+        let compact = kind == .duplicates || usesCompactShortcutToolbar
+        let controlsLayout = showsExplorerPageMap || usesCompactShortcutToolbar
+            ? AnyLayout(StorageQuickLocationsLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return ExplorerResultsToolbarLayout(allowsInline: !showsExplorerPageMap || compact, searchLast: compact) {
             CacheSearchField(query: $query, disabled: trashing || confirmTrash,
-                placeholder: "Search files, folders or paths", controlLabel: "Search large files and folders",
-                workspace: true, onDraftChange: { searchDraft = $0 }, resetToken: $explorerResetToken,
-                stagedSearch: stagedExplorerSearch, submitLabel: "Search Explorer", debounceMilliseconds: 65)
+                placeholder: isAppUninstallerShortcut ? "Search apps or paths"
+                    : kind == .duplicates ? "Search duplicate names or paths"
+                    : modelMode ? "Search model names or paths" : "Search files, folders or paths",
+                controlLabel: "Search large files and folders",
+                workspace: true, onDraftChange: { searchDraft = $0 },
+                onSubmitStateChange: { explorerSearchWaitsForSubmit = $0 }, resetToken: $explorerResetToken,
+                stagedSearch: stagedExplorerSearch, submitLabel: "Search Explorer",
+                feedbackScope: explorerSearchFeedbackScope, settledEmpty: explorerSearchSettledEmpty)
                 .overlay(NativeLayoutMarker("explorer-filter-search-layout").allowsHitTesting(false))
             controlsLayout {
-                let types = explorerTypeChoices.filter { $0 != .duplicates }
-                let choices = canOfferDuplicates
+                let types = explorerTypeChoices.filter { $0 != .duplicates && (!isLargeFilesShortcut || $0.fileOnly) }
+                let choices = !isLargeFilesShortcut && canOfferDuplicates
                     ? types.flatMap { $0 == .files ? [$0, .duplicates] : [$0] } : types
                 let waiting = queuedDuplicateFilter == request
                 let filter = waiting ? StorageReviewKind.duplicates : kind
@@ -9410,6 +10896,8 @@ struct LargestStorageFoldersView: View {
                         optionTitle: { $0.title }, optionIcon: { $0.systemImage },
                         controlLabel: { "Show large " + $0.rawValue.lowercased() }, optionHelp: { $0.help }) { choice in
                             guard choice != .duplicates || canOfferDuplicates else { return }
+                            if homeDuplicateRequest == request { return }
+                            homeDuplicateRequest = nil
                             if choice == .duplicates && busy {
                                 queuedDuplicateFilter = request
                             } else {
@@ -9419,32 +10907,44 @@ struct LargestStorageFoldersView: View {
                         }
                         .environment(\.elephantoQuickHelpEnabled, false)
                 } label: {
-                    pageFilterLabel(filter == .folders ? "Finder" : filter.title, symbol: waiting ? "hourglass" : filter.systemImage)
+                    let title = explorerTypeButtonTitle(filter)
+                    pageFilterLabel(title, symbol: waiting ? "hourglass"
+                        : isAppUninstallerShortcut && filter == .folders ? "app.dashed" : filter.systemImage)
                 }
                 .keyboardControlLabel("Filter large items by type")
                 .accessibilityValue(waiting ? "Duplicates, waiting for scan to finish" : pageFilterTypeAccessibilityValue)
                 .accessibilityHint(Text(filter.help))
                 KeyboardMenu(customLabel: true, popoverWidth: 310, fitsContent: true) {
-                    StorageReviewChoiceList(title: "Minimum file size", choices: StorageReviewSizeOptions.values, selected: minimumBytes,
+                    let sizeChoices = isLargeFilesShortcut
+                        ? StorageReviewSizeOptions.values.filter { $0 >= (result?.largeFilesCutoff ?? StorageExplorerHomeShortcut.largestFiles.minimumBytes) }
+                        : StorageReviewSizeOptions.values
+                    StorageReviewChoiceList(title: "Minimum file size", choices: sizeChoices, selected: minimumBytes,
                         optionTitle: StorageReviewSizeOptions.title, optionIcon: StorageReviewSizeOptions.systemImage,
                         controlLabel: StorageReviewSizeOptions.title) { minimumBytes = $0 }
                 } label: { pageFilterLabel(StorageReviewSizeOptions.title(minimumBytes), symbol: "slider.horizontal.3") }
                 .keyboardControlLabel("Filter large items by size")
                 .accessibilityValue(StorageReviewSizeOptions.title(minimumBytes))
-                KeyboardMenu(customLabel: true, popoverWidth: 310, fitsContent: true) {
-                    StorageReviewChoiceList(title: "Sort", choices: kind == .duplicates ? PersonalCacheSortOrder.cacheChoices : PersonalCacheSortOrder.explorerChoices, selected: order,
+                KeyboardMenu(customLabel: true, popoverWidth: 310, fitsContent: true, alignsScrollerToTrailingEdge: true) {
+                    StorageReviewChoiceList(title: "Sort", choices: pageSortChoices, selected: order,
                         optionTitle: { $0.optionTitle }, optionIcon: { $0 == .name ? "textformat.abc" : "arrow.up.arrow.down" },
                         controlLabel: { $0.optionTitle }, optionHelp: { kind == .duplicates ? "" : ($0.explorerDateHelp ?? "") }) { order = $0 }
-                } label: { pageFilterLabel(order.toolbarTitle(hasSizeHeading: kind != .duplicates),
+                } label: { pageFilterLabel(order.toolbarTitle(hasSizeHeading: !compact),
                     symbol: "arrow.up.arrow.down", chevron: true) }
                 .keyboardControlLabel("Sort large files and folders")
                 .accessibilityValue(order.optionTitle)
                 .quickHelp(kind == .duplicates ? order.optionTitle :
                     (order.explorerDateHelp.map { order.optionTitle + ". " + $0 } ?? order.optionTitle))
-                if kind == .duplicates {
+                if kind == .duplicates || usesCompactShortcutToolbar {
+                    let duplicates = kind == .duplicates
                     HStack(spacing: 0) {
-                        duplicateViewButton(thumbnails: false)
-                        duplicateViewButton(thumbnails: true)
+                        resultViewButton(thumbnails: false, duplicates: duplicates)
+                        resultViewButton(thumbnails: true, duplicates: duplicates)
+                    }
+                    .background(alignment: .leading) {
+                        ExplorerPresentationPillArtwork(thumbnails: showsThumbnails(duplicates: duplicates)) {
+                            RoundedRectangle(cornerRadius: 7).fill(accentTheme.fill(for: colorScheme))
+                                .background(NativeLayoutMarker("explorer-result-view-selection").allowsHitTesting(false))
+                        }
                     }
                     .padding(1)
                     .background(ReviewPalette.surface(colorScheme), in: RoundedRectangle(cornerRadius: 8))
@@ -9460,20 +10960,41 @@ struct LargestStorageFoldersView: View {
         }
     }
 
-    private func duplicateViewButton(thumbnails: Bool) -> some View {
-        let selected = duplicateThumbnails == thumbnails
-        let title = thumbnails ? "Show duplicates as thumbnails" : "Show duplicates as list"
-        let identifier = thumbnails ? "explorer-duplicate-view-icons" : "explorer-duplicate-view-list"
-        return KeyboardButton { duplicateThumbnails = thumbnails } label: {
-            Image(systemName: thumbnails ? "square.grid.2x2" : "list.bullet")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(selected ? accentTheme.onFill(for: colorScheme) : ReviewPalette.ink(colorScheme))
-                .frame(width: 36, height: 30)
+    private var pageSortChoices: [PersonalCacheSortOrder] {
+        if kind == .duplicates { return PersonalCacheSortOrder.cacheChoices }
+        let other = PersonalCacheSortOrder.explorerChoices.filter { $0 != .size && $0 != .smallest }
+        return usesCompactShortcutToolbar ? [.size, .smallest] + other : PersonalCacheSortOrder.explorerChoices
+    }
+
+    private func showsThumbnails(duplicates: Bool) -> Bool {
+        duplicates ? duplicateThumbnails
+            : isAppUninstallerShortcut ? appUninstallerThumbnails : largestFilesThumbnails
+    }
+
+    private func resultViewButton(thumbnails: Bool, duplicates: Bool) -> some View {
+        let usesThumbnails = showsThumbnails(duplicates: duplicates)
+        let selected = usesThumbnails == thumbnails
+        let title = "Show \(duplicates ? "duplicates" : isAppUninstallerShortcut ? "apps" : "largest files") as \(thumbnails ? "thumbnails" : "list")"
+        let prefix = duplicates ? "explorer-duplicate-view-" : isAppUninstallerShortcut ? "explorer-app-view-" : "explorer-largest-view-"
+        let identifier = prefix + (thumbnails ? "icons" : "list")
+        return KeyboardButton { setResultsPresentation(thumbnails: thumbnails, duplicates: duplicates) } label: {
+            ReviewPalette.ink(colorScheme)
+                .frame(width: ExplorerPresentationPillArtwork<Color>.width, height: ExplorerPresentationPillArtwork<Color>.height)
+                .overlay(alignment: .leading) {
+                    ExplorerPresentationPillArtwork(thumbnails: usesThumbnails) {
+                        RoundedRectangle(cornerRadius: 7).fill(accentTheme.onFill(for: colorScheme))
+                    }
+                    .frame(width: 2 * ExplorerPresentationPillArtwork<Color>.width, alignment: .leading)
+                    .padding(.leading, thumbnails ? -ExplorerPresentationPillArtwork<Color>.width : 0)
+                }
+                .mask {
+                    Image(systemName: thumbnails ? "square.grid.2x2" : "list.bullet")
+                        .font(.system(size: 14, weight: .semibold))
+                }
                 .elephantoBalancedGlass(tint: accentTheme.fill(for: colorScheme), radius: 7)
-                .background(selected ? accentTheme.fill(for: colorScheme) : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
-        .onHorizontalMove { duplicateThumbnails = $0 > 0 }
+        .onHorizontalMove { setResultsPresentation(thumbnails: $0 > 0, duplicates: duplicates) }
         .buttonStyle(DuplicateCopyActionStyle())
         .elephantoClickableShape(cornerRadius: 7)
         .elephantoKeyboardFocusable()
@@ -9485,8 +11006,29 @@ struct LargestStorageFoldersView: View {
         .overlay(NativeLayoutMarker(identifier).allowsHitTesting(false))
     }
 
+    private func setResultsPresentation(thumbnails: Bool, duplicates: Bool) {
+        if duplicates { duplicateThumbnails = thumbnails; return }
+        if isAppUninstallerShortcut {
+            guard appUninstallerThumbnails != thumbnails else { return }
+            appUninstallerThumbnails = thumbnails
+        } else {
+            guard largestFilesThumbnails != thumbnails else { return }
+            largestFilesThumbnails = thumbnails
+        }
+        listRevealRequest = StorageExplorerListReveal(path: highlightedFolder ?? "storage-review-results-start",
+            top: highlightedFolder == nil)
+    }
+
+    private func explorerTypeButtonTitle(_ filter: StorageReviewKind) -> String {
+        if filter == .folders { return isAppUninstallerShortcut ? "App Uninstaller" : "Finder" }
+        if filter == .files && offersLargestFileThumbnails { return "Large Files" }
+        return filter.title
+    }
+
     private var pageFilterTypeAccessibilityValue: String {
-        guard kind == .duplicates else { return kind.title }
+        guard kind == .duplicates else {
+            return isAppUninstallerShortcut || offersLargestFileThumbnails ? explorerTypeButtonTitle(kind) : kind.title
+        }
         if retainedDuplicateRescanID != nil || (!busy && visibleResultsReady && result != nil) {
             return kind.title + ", " + resultCountLabel
         }
@@ -9549,10 +11091,172 @@ struct LargestStorageFoldersView: View {
         }
     }
 
+    private var explorerSearchFeedbackScope: String {
+        "\(root.path):\(resultRevision):\(kind):\(minimumBytes)"
+    }
+
+    private var explorerExactSearchEmpty: Bool {
+        guard !busy, !trashing, error == nil, result != nil, settledDisplayRequest == displayRequest else { return false }
+        if kind == .duplicates { return duplicateMeasurementAvailable && duplicateGroups.isEmpty }
+        return displayed.isEmpty
+    }
+
+    private var explorerCloseSearchRequest: ExplorerCloseSearchRequest? {
+        guard fullPage, presented, workspaceIsVisible, !sourceCheckPending, !confirmTrash,
+              explorerExactSearchEmpty, bulkSelectionReady, let result,
+              ElephantoCloseNameMatcher(query, minimumLength: 4) != nil else { return nil }
+        return .init(root: root.path, appOnly: applicationReviewLocation && !modelMode && !mailMode,
+            measurement: result.measurementID, display: displayRequest)
+    }
+
+    private var currentCloseSearch: ExplorerCloseSearchPublication? {
+        guard let request = explorerCloseSearchRequest, explorerCloseSearch?.request == request else { return nil }
+        return explorerCloseSearch
+    }
+
+    private var showsCloseSearch: Bool { currentCloseSearch?.result.names.isEmpty == false }
+    private var checkingCloseSearch: Bool { explorerCloseSearchRequest != nil && currentCloseSearch == nil }
+    private var blocksCloseSearchCleanup: Bool { checkingCloseSearch || showsCloseSearch }
+
+    private var explorerSearchInputIsPending: Bool {
+        !explorerSearchWaitsForSubmit
+            && searchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                != query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var explorerFinalSearchMessageCandidate: LargeFolderDisplayRequest? {
+        guard fullPage, presented, workspaceIsVisible, !confirmTrash, hasSearchText,
+              !sourceCheckPending, !explorerSearchInputIsPending, explorerExactSearchEmpty,
+              bulkSelectionReady, !checkingCloseSearch else { return nil }
+        return displayRequest
+    }
+
+    private var holdsExplorerSearchMessage: Bool {
+        guard fullPage, presented, workspaceIsVisible, !busy, !trashing, !confirmTrash,
+              result != nil, error == nil, hasSearchText || explorerSearchInputIsPending else { return false }
+        if explorerSearchInputIsPending || waitingForSearchResults || checkingCloseSearch { return true }
+        guard let candidate = explorerFinalSearchMessageCandidate else { return false }
+        return visibleFinalSearchMessage != candidate
+    }
+
+    private var explorerSearchSettledEmpty: Bool {
+        guard explorerExactSearchEmpty, !sourceCheckPending,
+              !(modelMode && result?.complete == false),
+              !((mailMode || kind == .mailAttachments) && mailAccessBlocked) else { return false }
+        // Exact results are settled. Optional suggestions can delay or suppress
+        // feedback while pending or visible, but an empty bounded lookup cannot.
+        return !checkingCloseSearch && !showsCloseSearch && !holdsExplorerSearchMessage
+    }
+
+    private func prepareCloseSearch() async {
+        guard let request = explorerCloseSearchRequest, let snapshot = result else {
+            explorerCloseSearch = nil
+            return
+        }
+        guard explorerCloseSearch?.request != request else { return }
+        let duplicateGroups = duplicateReview?.groups ?? []
+        let duplicatesComplete = duplicateReview.map { $0.inventoryComplete && $0.skippedCount == 0 } == true
+        let worker = Task.detached(priority: .userInitiated) {
+            try ExplorerCloseSearch.suggestions(in: snapshot, request: request, verifiedGroups: duplicateGroups,
+                                                duplicatesComplete: duplicatesComplete)
+        }
+        guard let suggestions = try? await withTaskCancellationHandler(operation: { try await worker.value },
+            onCancel: { worker.cancel() }), !Task.isCancelled, explorerCloseSearchRequest == request else { return }
+        explorerCloseSearch = .init(request: request, result: suggestions)
+    }
+
+    private func applyCloseSearch(_ name: String, expected: ExplorerCloseSearchRequest) {
+        guard let current = currentCloseSearch, current.request == expected,
+              current.result.names.contains(name), workspaceIsVisible else { return }
+        // An explicit search refinement, not a file selection. Do not write the
+        // suggestion into session/cleanup state or invoke any row action.
+        query = name
+        searchDraft = name
+        explorerResetToken = UUID()
+    }
+
+    @ViewBuilder private var explorerCloseSearchPanel: some View {
+        if !holdsExplorerSearchMessage, let current = currentCloseSearch, !current.result.names.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Close matches")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(StorageWorkspacePalette.ink(colorScheme))
+                        .accessibilityAddTraits(.isHeader)
+                        .background(NativeLayoutMarker(current.request.appOnly ? "explorer-close-apps-caption" : "explorer-close-matches-caption"))
+                    Text("No exact matches. Choose a name to search for it.")
+                        .font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                }
+                .padding(.horizontal, StorageReviewLayout.closeSearchContentInset)
+                // This is a search-only list: its icon aligns to the heading
+                // instead of reserving Finder's selection column.
+                VStack(spacing: 0) {
+                    ForEach(current.result.suggestions) { suggestion in
+                        explorerCloseSearchRow(suggestion, request: current.request)
+                    }
+                }
+            }
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// Use Finder's visual row, not its selection, path actions or size meter.
+    private func explorerCloseSearchRow(_ suggestion: ExplorerCloseSearch.Suggestion,
+                                         request: ExplorerCloseSearchRequest) -> some View {
+        let url = suggestion.url
+        let path = url.path
+        let tint = pageItemColor(path)
+        let artwork: ExplorerNativeIconLoader.Kind? = request.appOnly ? .appBundle
+            : !suggestion.isDirectory && !modelMode && StorageAppleManagedStore.containing(path) == nil
+                ? .document : nil
+        return KeyboardButton { applyCloseSearch(suggestion.name, expected: request) } label: {
+            HStack(spacing: StorageReviewLayout.finderRowSpacing) {
+                Group {
+                    if let artwork {
+                        ExplorerNativeItemIcon(url: url, identity: suggestion.identity, kind: artwork,
+                            marker: "explorer-close-match-artwork-", width: 25, height: 30) {
+                            StorageWorkspaceFileIcon(url: url, isDirectory: suggestion.isDirectory, tint: tint)
+                        }
+                    } else {
+                        StorageWorkspaceFileIcon(url: url, isDirectory: suggestion.isDirectory, tint: tint)
+                    }
+                }
+                .overlay(NativeLayoutMarker("explorer-close-match-icon-" + path).allowsHitTesting(false))
+                Text(suggestion.name)
+                    .font(ElephantoTypography.rowTitle)
+                    .foregroundStyle(StorageWorkspacePalette.ink(colorScheme))
+                    .lineLimit(1).truncationMode(.middle)
+                    .background(NativeLayoutMarker("explorer-close-match-name-" + path).allowsHitTesting(false))
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.turn.down.left")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ElephantoReadableTint.color(.accentColor, for: colorScheme))
+                    .frame(width: StorageReviewLayout.finderControlWidth)
+                    .accessibilityHidden(true)
+                    .background(NativeLayoutMarker("explorer-close-match-arrow-" + path).allowsHitTesting(false))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, StorageReviewLayout.closeSearchContentInset)
+            .padding(.vertical, StorageReviewLayout.finderRowVertical)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).elephantoKeyboardFocusable()
+        .keyboardControlLabel("Search for " + suggestion.name)
+        .quickHelp("Use this name in Explorer search.")
+        .overlay(alignment: .bottom) {
+            StorageWorkspacePalette.line(colorScheme).opacity(0.65).frame(height: 1)
+                .background(NativeLayoutMarker("explorer-close-match-divider-" + path).allowsHitTesting(false))
+        }
+        .modifier(StorageExplorerRowHover(focused: false, checked: false, path: path))
+        .background(NativeLayoutMarker("explorer-close-match-row-" + path).allowsHitTesting(false))
+    }
+
     private var legacyExplorerSearch: some View {
         CacheSearchField(query: $query, disabled: trashing || confirmTrash,
             placeholder: "Search files, folders or paths", controlLabel: "Search large files and folders",
-            onDraftChange: { searchDraft = $0 })
+            onDraftChange: { searchDraft = $0 }, resetToken: $explorerResetToken,
+            feedbackScope: explorerSearchFeedbackScope, settledEmpty: explorerSearchSettledEmpty)
     }
 
     private var legacyExplorerFilterControls: some View {
@@ -9602,14 +11306,24 @@ struct LargestStorageFoldersView: View {
 
     private var canOfferDuplicates: Bool {
         let awaitingIdentity = busy && requested && (result == nil || showingScanPreview)
+        return allowsDuplicateReview(identity: result?.rootIdentity, awaitingIdentity: awaitingIdentity)
+    }
+
+    private func allowsDuplicateReview(identity: LargeReviewTrash.Identity?, awaitingIdentity: Bool = false) -> Bool {
         return !trashing && !modelMode && !applicationReviewLocation
-            && (result?.rootIdentity?.privateAndWritable(directory: true) ?? awaitingIdentity)
+            && (identity?.privateAndWritable(directory: true) ?? awaitingIdentity)
             && LargeStorageDuplicateReview.permitsFolderPath(root, applicationDirectories: applicationDirectories)
     }
 
     private var canModifyDuplicateCopies: Bool { !busy && canOfferDuplicates }
 
-    private func returnToExplorerFiles() {
+    private func returnToExplorerFiles(fromDuplicateFooter: Bool = false) {
+        if fromDuplicateFooter, kind == .duplicates, let result, result.homeDuplicateScope {
+            finderReturnMeasurement = result.measurementID
+        } else if result?.homeDuplicateScope == true {
+            returnToExplorerHome()
+            return
+        }
         clearReviewFilters()
         resetExplorerSearchDisplay()
     }
@@ -9722,6 +11436,7 @@ struct LargestStorageFoldersView: View {
         if !busy && (bulkSelectionReady || retainedDuplicateRescanID != nil) {
             let groups = duplicateGroups
             let firstGroupID = groups.first?.id
+            let paginationRequest = displayRequest
             if duplicateThumbnails {
                 let groupLabel = groups.count == 1 ? "DUPLICATE GROUP" : "DUPLICATE GROUPS"
                 Text("\(groups.count.formatted()) \(groupLabel)")
@@ -9751,11 +11466,11 @@ struct LargestStorageFoldersView: View {
                     Spacer(minLength: 4)
                     if !duplicateThumbnails && groups.count > duplicateVisibleGroupLimit {
                         KeyboardButton("Show more sets", systemImage: "plus.circle") {
-                            appendDuplicatePage(expected: displayRequest)
+                            appendDuplicatePage(expected: paginationRequest)
                         }
                         .elephantoPlainGlassButton().elephantoKeyboardFocusable()
                         .keyboardControlLabel("Show more duplicate sets")
-                        .disabled(retainedDuplicateRescanID != nil)
+                        .disabled(!duplicatePaginationReady)
                     }
                 }.padding(.horizontal, 8).padding(.vertical, 3)
             }
@@ -9813,14 +11528,19 @@ struct LargestStorageFoldersView: View {
         .elephantoKeyboardFocusable().keyboardControlLabel("Show more duplicate sets")
         .accessibilityIdentifier(identifier).accessibilityValue(title + " · " + estimate)
         .background(NativeLayoutMarker(identifier).allowsHitTesting(false))
-        .disabled(retainedDuplicateRescanID != nil)
+        .disabled(!duplicatePaginationReady)
         .padding(.top, 4)
     }
 
+    private var duplicatePaginationReady: Bool {
+        fullPage && kind == .duplicates && workspaceIsVisible && !busy && !trashing && !confirmTrash
+            && duplicateTrashPreparation == nil
+            && (bulkSelectionReady || retainedDuplicateRescanID != nil
+                && duplicateRevision == resultRevision && duplicatePresentation != nil)
+    }
+
     private func appendDuplicatePage(expected request: LargeFolderDisplayRequest) {
-        guard request == displayRequest, fullPage, kind == .duplicates,
-              workspaceIsVisible, bulkSelectionReady, !busy, !trashing, !confirmTrash,
-              duplicateTrashPreparation == nil, retainedDuplicateRescanID == nil else { return }
+        guard request == displayRequest, duplicatePaginationReady else { return }
         duplicateVisibleGroupLimit = min(duplicateGroups.count,
             duplicateVisibleGroupLimit + DuplicateResultsPagination.groupBatchSize)
     }
@@ -9828,7 +11548,7 @@ struct LargestStorageFoldersView: View {
     @ViewBuilder private var duplicateEmptyOverlay: some View {
         if fullPage, kind == .duplicates, !showsDuplicateVerificationOverlay, !busy,
            bulkSelectionReady || retainedDuplicateRescanID != nil,
-           let review = duplicateReview, duplicateGroups.isEmpty {
+           let review = duplicateReview, duplicateGroups.isEmpty, !checkingCloseSearch, !showsCloseSearch, !holdsExplorerSearchMessage {
             duplicateEmptyState(review)
                 .allowsHitTesting(retainedDuplicateRescanID == nil)
                 .accessibilityHidden(retainedDuplicateRescanID != nil)
@@ -9980,7 +11700,7 @@ struct LargestStorageFoldersView: View {
         let size = formatted(entry.allocationsDiffer ? file.identity.size : file.bytes)
         let sizeHelp = entry.allocationsDiffer ? "Size of file contents per copy. Space on disk varies by copy."
             : "Space on disk per copy."
-        let title = Text(entry.title)
+        let title = ElephantoSearchTyping.highlighted(entry.title, query: query)
             .font(.system(size: duplicateThumbnails ? 14.5 : 13, weight: .semibold))
             .lineLimit(1).truncationMode(.middle)
             .accessibilityIdentifier("explorer-duplicate-group-title-" + entry.id)
@@ -10103,8 +11823,11 @@ struct LargestStorageFoldersView: View {
             if let thumbnail {
                 Image(decorative: thumbnail.image, scale: 2).resizable().scaledToFill()
             } else {
-                StorageWorkspaceFileIcon(url: file.folder.url, isDirectory: false, tint: fallbackTint)
-                    .scaleEffect(size / 28)
+                ExplorerNativeItemIcon(url: file.folder.url, identity: file.identity, kind: .document,
+                    marker: "explorer-duplicate-native-icon-", width: size, height: size, scanning: busy) {
+                    StorageWorkspaceFileIcon(url: file.folder.url, isDirectory: false, tint: fallbackTint)
+                        .scaleEffect(size / 28)
+                }
             }
         }
         .frame(width: size, height: size)
@@ -10118,13 +11841,15 @@ struct LargestStorageFoldersView: View {
         let eligible = entry.group.eligiblePaths.contains(file.path)
         let url = file.folder.url
         let photo = StorageReviewKind.photos.matches(path: file.path, isDirectory: false) ? thumbnail : nil
-        return Group {
+        let video = StorageReviewKind.videos.matches(path: file.path, isDirectory: false) ? file : nil
+        return LargeFileMediaPreview(file: video, scale: displayScale,
+                                     protectedHome: initialReviewRoot, scanning: busy) { videoPreview in
             if duplicateThumbnails {
-                duplicateComparisonCopy(file, in: entry, marked: marked, eligible: eligible, thumbnail: photo,
+                duplicateComparisonCopy(file, in: entry, marked: marked, eligible: eligible, thumbnail: photo ?? videoPreview,
                                         location: location ?? file.sourceDirectory, availableHeight: comparisonHeight)
                     .background(NativeLayoutMarker("explorer-duplicate-icon-" + file.path).allowsHitTesting(false))
             } else {
-                duplicateListCopy(file, in: entry, marked: marked, eligible: eligible, thumbnail: photo)
+                duplicateListCopy(file, in: entry, marked: marked, eligible: eligible, thumbnail: photo ?? videoPreview)
             }
         }
         .overlay {
@@ -10143,7 +11868,11 @@ struct LargestStorageFoldersView: View {
 
     private func duplicateThumbnailMarker(_ file: LargestStorageFolders.SearchFile,
                                           thumbnail: PreparedReviewImage?) -> some View {
-        let prefix = thumbnail == nil ? "explorer-duplicate-file-icon-" : "explorer-duplicate-photo-thumbnail-"
+        let prefix: String
+        if thumbnail == nil { prefix = "explorer-duplicate-file-icon-" }
+        else if StorageReviewKind.videos.matches(path: file.path, isDirectory: false) {
+            prefix = "explorer-duplicate-video-thumbnail-"
+        } else { prefix = "explorer-duplicate-photo-thumbnail-" }
         return NativeLayoutMarker(prefix + file.path)
     }
 
@@ -10324,7 +12053,7 @@ struct LargestStorageFoldersView: View {
     private func duplicateCopyMetadata(_ file: LargestStorageFolders.SearchFile) -> some View {
         let path = HStack(spacing: 5) {
             duplicateFolderSymbol(file)
-            FolderPathBreadcrumbLabel(path: file.sourceDirectory, title: "Duplicate copy location")
+            FolderPathBreadcrumbLabel(path: file.sourceDirectory, title: "Duplicate copy location", searchQuery: query)
                 .lineLimit(1).truncationMode(.middle).quickHelp(file.path)
         }
         let stamp = duplicateModifiedDate(file)
@@ -10439,7 +12168,9 @@ struct LargestStorageFoldersView: View {
         let folder = root.path == initialReviewRoot.path ? "Home" : explorerLocationName
         let folderName = Text(folder).foregroundColor(folderTint)
         let title: Text
-        if busy { title = Text("Measuring \(folderName)") }
+        let measuringHome = busy && homeDuplicateRequest == request
+        if measuringHome { title = Text("Finding duplicates in \(folderName)") }
+        else if busy { title = Text("Measuring \(folderName)") }
         else if retainedDuplicateRescanID != nil { title = Text("Rescanning duplicates in \(folderName)") }
         else if active == .prepareResults { title = Text("Preparing results…") }
         else { title = Text("Finding duplicates in \(folderName)") }
@@ -10454,8 +12185,15 @@ struct LargestStorageFoldersView: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("explorer-duplicate-verification-title")
                     .overlay(NativeLayoutMarker("explorer-duplicate-verification-title-layout").allowsHitTesting(false))
+                if measuringHome {
+                    Text("Measuring files and folders…")
+                        .font(.system(size: compact ? 11 : 12, weight: .medium))
+                        .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                        .overlay(NativeLayoutMarker("explorer-home-duplicate-measurement").allowsHitTesting(false))
+                }
                 if !busy, let active {
                     Text("Stage \(active.rawValue + 1) of \(DuplicateVerificationStage.allCases.count)")
+                        .elephantoOdometer(Double(active.rawValue + 1), localInStaticLayout: true)
                         .font(.system(size: compact ? 11 : 12, weight: .medium)).monospacedDigit()
                         .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                         .accessibilityIdentifier("explorer-duplicate-verification-stage-number")
@@ -10480,12 +12218,14 @@ struct LargestStorageFoldersView: View {
             }
             if let inventoryChecks {
                 Text("\(inventoryChecks.formatted()) file checks completed")
+                    .elephantoOdometer(Double(inventoryChecks), localInStaticLayout: true)
                     .font(.system(size: compact ? 12 : 15, weight: .medium)).monospacedDigit()
                     .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                     .accessibilityIdentifier("explorer-duplicate-verification-inventory")
             }
             if busy {
                 Text("\(formatted(scanMeasuredBytes)) measured so far")
+                    .elephantoOdometer(Double(scanMeasuredBytes), localInStaticLayout: true)
                     .font(.system(size: compact ? 12 : 15, weight: .medium)).monospacedDigit()
                     .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                     .accessibilityIdentifier("explorer-duplicate-verification-measured")
@@ -10506,6 +12246,7 @@ struct LargestStorageFoldersView: View {
         return VStack(spacing: compact ? 5 : 9) {
             VStack(spacing: 1) {
                 Text(completed.formatted())
+                    .elephantoOdometer(Double(completed), localInStaticLayout: true)
                     .font(.system(size: compact ? 30 : 48, weight: .bold)).monospacedDigit()
                     .foregroundStyle(StorageWorkspacePalette.ink(colorScheme))
                     .lineLimit(1).minimumScaleFactor(0.5)
@@ -10532,6 +12273,7 @@ struct LargestStorageFoldersView: View {
                 .accessibilityIdentifier("explorer-duplicate-verification-progress")
             Text(percentage)
                 .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                .elephantoOdometer(fraction, localInStaticLayout: true)
                 .foregroundStyle(accent)
                 .accessibilityIdentifier("explorer-duplicate-verification-percentage")
         }
@@ -10595,12 +12337,12 @@ struct LargestStorageFoldersView: View {
 
     private var duplicateUtilityStrip: some View {
         let checking = !bulkSelectionReady
-        let backLabel = "Back to Explorer"
+        let backLabel = "Back to Elephanto View"
         return HStack(spacing: 10) {
             KeyboardButton {
                 if busy { cancelScan() }
                 else if duplicateRescanID != nil { cancelDuplicateRescan() }
-                else { returnToExplorerFiles() }
+                else { returnToExplorerFiles(fromDuplicateFooter: true) }
             } label: {
                 duplicateUtilityLabel(busy ? "Cancel scan" : checking ? "Cancel check" : backLabel,
                     symbol: busy || checking ? "xmark.circle" : "chevron.backward", enabled: !trashing)
@@ -10650,7 +12392,9 @@ struct LargestStorageFoldersView: View {
         guard let progress = duplicateProgress else {
             return duplicateWorkIsActive ? "Starting duplicate check…" : "Waiting for results…"
         }
-        if let counter = progress.counterDescription { return progress.phase.rawValue + " · " + counter }
+        if let counter = progress.counterDescription {
+            return [progress.phase.rawValue, counter, duplicateReadCaption].compactMap { $0 }.joined(separator: " · ")
+        }
         return progress.phase.rawValue + "…"
     }
 
@@ -10658,6 +12402,20 @@ struct LargestStorageFoldersView: View {
         if busy { return "Measuring folder" }
         if duplicatePreparationActivity != nil { return "Preparing results" }
         return duplicateProgress?.phase.rawValue ?? (duplicateWorkIsActive ? "Starting duplicate check" : "Waiting for results")
+    }
+
+    private var duplicateReadBytes: Int64? {
+        guard !busy, duplicatePreparationActivity == nil, let progress = duplicateProgress else { return nil }
+        switch progress.phase {
+        case .sampling: return progress.sampledBytes
+        case .comparing: return progress.bytesRead
+        default: return nil
+        }
+    }
+
+    private var duplicateReadCaption: String? {
+        guard let bytes = duplicateReadBytes, bytes > 0 else { return nil }
+        return formatted(bytes) + " read"
     }
 
     private var duplicateProgressCounter: String? {
@@ -10716,6 +12474,7 @@ struct LargestStorageFoldersView: View {
                 Spacer(minLength: 4)
                 if let fraction = duplicatePhaseFraction {
                     Text(fraction.formatted(.percent.precision(.fractionLength(1))) + " of this stage")
+                        .elephantoOdometer(fraction, localInStaticLayout: true)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 } else if let count = duplicateProgressCounter {
                     Text(count).lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -10746,12 +12505,24 @@ struct LargestStorageFoldersView: View {
                     Text(duplicateProgressPhase).font(.system(size: 11, weight: .semibold))
                         .lineLimit(1).foregroundStyle(tint)
                     if let counter = duplicateProgressCounter {
-                        Text(counter).font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                        Text(counter)
+                            .elephantoOdometer(duplicateProgress.map { Double($0.phase == .inventory
+                                ? ($0.stage1Checks?.completed ?? $0.completed) : $0.completed) }, localInStaticLayout: true)
+                            .font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(tint).padding(.horizontal, 6)
                             .frame(height: 15)
                             .accessibilityIdentifier("explorer-duplicate-check-counter")
                             .background(tint.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
+                    }
+                    if let read = duplicateReadCaption {
+                        Text(read)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(tint)
+                            .elephantoOdometer(duplicateReadBytes.map(Double.init), localInStaticLayout: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                            .accessibilityIdentifier("explorer-duplicate-read-bytes")
                     }
                 }
                 .frame(height: 15, alignment: .leading)
@@ -10765,11 +12536,29 @@ struct LargestStorageFoldersView: View {
                         Text("Check stopped. Previous results kept.").font(.system(size: 11))
                             .foregroundStyle(ReviewPalette.review(colorScheme)).lineLimit(1)
                         ElephantoInfoHelp(text: issue, label: "About duplicate check retry")
-                    }.accessibilityIdentifier("explorer-duplicate-rescan-issue")
+                    }
+                    .elephantoInlineNoticeSurface(.caution, radius: 4, horizontalPaintOutset: 2)
+                    .accessibilityIdentifier("explorer-duplicate-rescan-issue")
                 } else if duplicateRescanFinished {
-                    Text("Duplicate results updated").font(.system(size: 11))
-                        .foregroundStyle(ReviewPalette.mute(colorScheme))
-                        .accessibilityIdentifier("explorer-duplicate-rescan-completed")
+                    let fullyChecked = duplicateReview?.canDrawCompletionSuccess == true
+                    Label {
+                        Text(fullyChecked ? "Duplicate results updated" : "Duplicate results updated · Partial check")
+                    } icon: {
+                        if fullyChecked {
+                            ElephantoDrawnCheckmark(size: 12, ink: ReviewPalette.safe(colorScheme),
+                                cue: duplicateFinishCheck)
+                        } else {
+                            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                        }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(fullyChecked ? ReviewPalette.mute(colorScheme) : ReviewPalette.review(colorScheme))
+                    .background {
+                        if !fullyChecked {
+                            Color.clear.elephantoInlineNoticeSurface(.caution, radius: 4, horizontalPaintOutset: 2)
+                        }
+                    }
+                    .accessibilityIdentifier("explorer-duplicate-rescan-completed")
                 }
             }
         }
@@ -10789,7 +12578,7 @@ struct LargestStorageFoldersView: View {
                 discovering: duplicateVerificationRequest?.refreshesInventory == true),
             comparisonSkipped: preparing ? currentReview?.comparisonWasNeeded != true
                 : (progress?.phase == .comparing && progress?.total == 0),
-            protectionUnavailable: preparing && (currentReview?.protectionUnavailable == true || currentReview?.inventoryFailure != nil),
+            protectionUnavailable: preparing && currentReview?.canDrawCompletionSuccess != true,
             discovering: !preparing && (progress?.phase == .inventory || progress == nil && duplicateVerificationRequest?.refreshesInventory == true)
         )
     }
@@ -10802,6 +12591,10 @@ struct LargestStorageFoldersView: View {
             HStack(spacing: 6) {
                 if !showsEstimate || trashing {
                     ReviewOperationProgress(tint: .accentColor)
+                } else if completedDuplicateCheckDuration != nil && duplicateReview?.canDrawCompletionSuccess == true
+                            && !duplicateRescanFinished && duplicateRescanIssue == nil {
+                    ElephantoDrawnCheckmark(size: 12, ink: ReviewPalette.safe(colorScheme),
+                        cue: duplicateFinishCheck)
                 } else {
                     Image(systemName: "doc.on.doc").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(ReviewPalette.mute(colorScheme)).accessibilityHidden(true)
@@ -10812,9 +12605,11 @@ struct LargestStorageFoldersView: View {
             if showsEstimate {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("Up to " + formatted(duplicateSelected.bytes))
+                        .elephantoOdometer(Double(duplicateSelected.bytes), localInStaticLayout: true)
                         .font(.system(size: 18, weight: .semibold)).monospacedDigit()
                     let copyLabel = selectableExtraCount == 1 ? "duplicate" : "duplicates"
                     Text("\(duplicateSelected.count.formatted()) of \(selectableExtraCount.formatted()) \(copyLabel) selected")
+                        .elephantoOdometer(Double(duplicateSelected.count), localInStaticLayout: true)
                         .font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(countTint)
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -11006,8 +12801,9 @@ struct LargestStorageFoldersView: View {
         let sizeLabel = Text(size).bold().foregroundColor(duplicateSizeTint)
         let keepLabel = Text(keptCount).bold().foregroundColor(duplicateKeepTint)
         let trashLabel = Text(trashCount).bold().foregroundColor(duplicateTrashTint)
-        let photo = entry.group.copies.prefix(DuplicateResultsPagination.copiesPerBatch)
-            .first { StorageReviewKind.photos.matches(path: $0.path, isDirectory: false) }
+        let copies = entry.group.copies.prefix(DuplicateResultsPagination.copiesPerBatch)
+        let photo = copies.first { StorageReviewKind.photos.matches(path: $0.path, isDirectory: false) }
+        let video = photo == nil ? copies.first { StorageReviewKind.videos.matches(path: $0.path, isDirectory: false) } : nil
         let identifier = "explorer-duplicate-group-select-" + entry.id
         let revision = displayRevision
         return KeyboardButton {
@@ -11017,15 +12813,17 @@ struct LargestStorageFoldersView: View {
             DuplicateReadOnlyLabel(id: entry.id, revision: revision, kind: .group(trash: trash),
                 scheme: colorScheme, accent: accentTheme) {
                 HStack(spacing: 7) {
-                    DuplicatePhotoPreview(file: photo) { thumbnail in
-                        duplicateFileThumbnail(file, thumbnail: thumbnail, size: 32,
-                                               fallbackTint: duplicateGroupColor(entry.id))
-                            // The document glyph leaves a 5 pt inset in this tile. Photos fill it.
-                            .offset(x: thumbnail == nil ? -5 : 0)
-                            .background(NativeLayoutMarker("explorer-duplicate-group-thumbnail-" + entry.id).allowsHitTesting(false))
+                    DuplicatePhotoPreview(file: photo) { photoPreview in
+                        LargeFileMediaPreview(file: video, scale: displayScale,
+                                              protectedHome: initialReviewRoot, scanning: busy) { videoPreview in
+                            let thumbnail = photoPreview ?? videoPreview
+                            duplicateFileThumbnail(file, thumbnail: thumbnail, size: 32,
+                                                   fallbackTint: duplicateGroupColor(entry.id))
+                                .background(NativeLayoutMarker("explorer-duplicate-group-thumbnail-" + entry.id).allowsHitTesting(false))
+                        }
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.title).font(.system(size: 11.5, weight: .semibold))
+                        ElephantoSearchTyping.highlighted(entry.title, query: query).font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(ReviewPalette.ink(colorScheme))
                             .lineLimit(1).truncationMode(.middle)
                         Text("\(sizeLabel) · \(keepLabel) · \(trashLabel)")
@@ -11052,11 +12850,31 @@ struct LargestStorageFoldersView: View {
         }
     }
 
+    /// Paging only exposes already prepared rows. Bulk selection and cleanup
+    /// keep the existing generation and safety gates.
+    private var ordinaryLivePageScope: ExplorerLivePaginationScope? {
+        guard fullPage, kind != .duplicates, !modelMode, !mailMode, !hasSearchText else { return nil }
+        return .init(scan: request, kind: kind, minimum: minimumBytes, order: order, thumbnails: showsFileOrAppGrid)
+    }
+
+    private var canPageRetainedRescan: Bool {
+        ordinaryRescanActive && !showingScanPreview && ordinaryLivePageScope != nil
+            && retainedRescanPageRequest == displayRequest
+    }
+
+    private var ordinaryPaginationReady: Bool {
+        canPageRetainedRescan
+            || bulkSelectionReady && (!busy || (showingScanPreview && result != nil && ordinaryLivePageScope != nil))
+    }
+
     private func reviewResultsScroll(proxy: ScrollViewProxy) -> some View {
         let paginationRequest = displayRequest
+        let scan = request
+        let liveScope = busy && (showingScanPreview || canPageRetainedRescan) ? ordinaryLivePageScope : nil
         let rows = kind == .duplicates && fullPage ? [] : displayedRows
         return ElephantoVerticalScrollView {
-            Group {
+            VStack(spacing: 0) {
+                explorerCloseSearchPanel
                 // Short lists can use their actual height. Keep lazy rows
                 // for larger results where rendering each row is expensive.
                 if kind == .duplicates && fullPage {
@@ -11065,6 +12883,17 @@ struct LargestStorageFoldersView: View {
                     } else {
                         LazyVStack(spacing: 2) { duplicateResultRows }
                     }
+                } else if fullPage && kind != .duplicates && !modelMode && !mailMode {
+                    // Keep the scroll document and its observer stable when a
+                    // live batch crosses 32. A grid already has one lazy layout;
+                    // nesting it and the keyboard footer inside another lazy
+                    // stack can make the footer disappear at the viewport edge.
+                    if showsFileOrAppGrid {
+                        VStack(spacing: 2) { reviewResultRows(rows) }
+                    } else {
+                        LazyVStack(spacing: 2) { reviewResultRows(rows) }
+                    }
+                    ordinaryPaginationFooter(rows, expected: paginationRequest, scan: scan)
                 } else if rows.count <= StorageExplorerResultsPagination.batchSize {
                     VStack(spacing: 2) { reviewResultRows(rows) }
                 } else {
@@ -11076,15 +12905,19 @@ struct LargestStorageFoldersView: View {
                 if kind != .duplicates {
                     NativeLayoutMarker("explorer-result-window-\(min(rows.count, visibleRowLimit))-\(bulkSelectionReady ? "ready" : "preparing")")
                         .allowsHitTesting(false)
+                } else if fullPage {
+                    let count = duplicateGroups.count
+                    NativeLayoutMarker("explorer-duplicate-page-window-\(min(count, duplicateVisibleGroupLimit))-\(count)")
+                        .allowsHitTesting(false)
                 }
             }
             .background(DuplicateScrollPaginationObserver(request: paginationRequest,
-                enabled: fullPage && workspaceIsVisible && bulkSelectionReady
-                    && !busy && !trashing && !confirmTrash
-                    && (kind != .duplicates || duplicateTrashPreparation == nil && retainedDuplicateRescanID == nil),
-                hasMore: kind == .duplicates ? duplicateGroups.count > duplicateVisibleGroupLimit : rows.count > visibleRowLimit) {
+                enabled: fullPage && workspaceIsVisible && !trashing && !confirmTrash
+                    && (kind == .duplicates ? duplicatePaginationReady : ordinaryPaginationReady),
+                hasMore: kind == .duplicates ? duplicateGroups.count > duplicateVisibleGroupLimit : rows.count > visibleRowLimit,
+                liveScope: liveScope) {
                     if paginationRequest.kind == .duplicates { appendDuplicatePage(expected: paginationRequest) }
-                    else { appendExplorerPage(expected: paginationRequest) }
+                    else { appendExplorerPage(expected: paginationRequest, scan: scan) }
                 }.frame(width: 1, height: 1).allowsHitTesting(false))
             .background(KeyboardScrollEndAnchor {
                 proxy.scrollTo("storage-review-results-end", anchor: .bottom)
@@ -11093,14 +12926,28 @@ struct LargestStorageFoldersView: View {
             .padding(.trailing, fullPage ? 0 : StorageReviewLayout.rowInset).padding(.bottom, 8)
         }
         .frame(minHeight: 0)
-        .modifier(StorageWorkspaceScrollGutter(duplicates: fullPage && kind == .duplicates))
+        .modifier(StorageWorkspaceScrollGutter(duplicates: fullPage && kind == .duplicates,
+                                                balancesThumbnailInsets: showsFileOrAppGrid))
         .accessibilityIdentifier("storage-explorer-results-scroll")
     }
 
     @ViewBuilder private func reviewResultRows(_ rows: [LargeFolderReviewRow]) -> some View {
+        let paginationRequest = displayRequest
         if (!waitingForSearchResults || retainsOrdinaryRows) && result != nil {
-            ForEach(Array(rows.prefix(visibleRowLimit))) { row in
-                folderRow(row).id(row.id)
+            Group {
+                if showsFileOrAppGrid {
+                    let apps = showsAppUninstallerThumbnails
+                    LazyVGrid(columns: StorageReviewLayout.thumbnailColumns, spacing: StorageReviewLayout.thumbnailSpacing) {
+                        ForEach(rows.prefix(visibleRowLimit)) { row in
+                            resultThumbnail(row, apps: apps).id(row.id)
+                        }
+                    }
+                    .modifier(ExplorerResultsGridInsets())
+                    .background(NativeLayoutMarker(apps ? "explorer-app-thumbnail-grid"
+                        : "explorer-largest-thumbnail-grid").allowsHitTesting(false))
+                } else {
+                    ForEach(rows.prefix(visibleRowLimit)) { row in folderRow(row).id(row.id) }
+                }
             }
             .disabled(ordinaryRowsAreStale)
             .allowsHitTesting(!ordinaryRowsAreStale)
@@ -11110,7 +12957,8 @@ struct LargestStorageFoldersView: View {
                 .font(.system(size: 13)).foregroundStyle(ReviewPalette.mute(colorScheme))
                 .frame(maxWidth: .infinity).padding(24)
         }
-        if result != nil && !busy && settledDisplayRequest == displayRequest && displayed.isEmpty {
+        if result != nil && !busy && settledDisplayRequest == displayRequest && displayed.isEmpty
+            && !checkingCloseSearch && !showsCloseSearch && !holdsExplorerSearchMessage {
             VStack(spacing: 12) {
                 Text(emptyFilterMessage)
                     .background(NativeLayoutMarker("explorer-no-matches-message"))
@@ -11131,8 +12979,14 @@ struct LargestStorageFoldersView: View {
             }
             .frame(maxWidth: .infinity).padding(24)
         }
-        if fullPage && !busy && bulkSelectionReady && rows.count > visibleRowLimit {
-            KeyboardButton("Show more items", systemImage: "plus.circle") { appendExplorerPage(expected: displayRequest) }
+        if !fullPage || kind == .duplicates || modelMode || mailMode {
+            ordinaryPaginationFooter(rows, expected: paginationRequest, scan: request)
+        }
+    }
+
+    @ViewBuilder private func ordinaryPaginationFooter(_ rows: [LargeFolderReviewRow], expected request: LargeFolderDisplayRequest, scan: UUID) -> some View {
+        if fullPage && ordinaryPaginationReady && !trashing && !confirmTrash && rows.count > visibleRowLimit {
+            KeyboardButton("Show more items", systemImage: "plus.circle") { appendExplorerPage(expected: request, scan: scan) }
                 .elephantoPlainGlassButton().elephantoKeyboardFocusable()
                 .keyboardControlLabel("Show more matching large items").padding(12)
         }
@@ -11140,13 +12994,14 @@ struct LargestStorageFoldersView: View {
         Color.clear.frame(height: 1).id("storage-review-results-end")
     }
 
-    private func appendExplorerPage(expected request: LargeFolderDisplayRequest) {
+    private func appendExplorerPage(expected request: LargeFolderDisplayRequest, scan: UUID) {
         // A queued wheel event or an old button must not extend a new search,
         // filter, folder or sort. No loading is triggered by row appearance.
-        guard presented, (!fullPage || workspaceIsVisible), !busy, !trashing, !confirmTrash,
-              kind != .duplicates,
+        guard presented, (!fullPage || workspaceIsVisible), !trashing, !confirmTrash,
+              kind != .duplicates, self.request == scan,
               StorageExplorerResultsPagination.accepts(expected: request, current: displayRequest,
-                  settled: settledDisplayRequest, ready: bulkSelectionReady),
+                  settled: canPageRetainedRescan ? retainedRescanPageRequest : settledDisplayRequest,
+                  ready: ordinaryPaginationReady),
               displayedRows.count > visibleRowLimit else { return }
         visibleRowLimit = StorageExplorerResultsPagination.nextLimit(visibleRowLimit)
     }
@@ -11212,7 +13067,7 @@ struct LargestStorageFoldersView: View {
             explorerRecoveryStatus
             if result != nil && compositionPresentationReady
                 && (!waitingForSearchResults || retainsUnfilteredSummaryDuringScan)
-                && compositionStripBytes > 0 { compositionStrip(jumpTo: jumpTo) }
+                && (compositionStripBytes > 0 || usesFinderMatchingFileTotal) { compositionStrip(jumpTo: jumpTo) }
             explorerFilters
         }
         .padding(.horizontal, StorageReviewLayout.contentInset).padding(.top, 20).padding(.bottom, 6)
@@ -11221,9 +13076,8 @@ struct LargestStorageFoldersView: View {
 
     @ViewBuilder private var explorerRecoveryStatus: some View {
         if let error = displayedScanError {
-            Text(error).font(.system(size: 12.5)).foregroundStyle(ReviewPalette.mute(colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            ElephantoInlineNoticeMessage(message: error, severity: .failure, font: .system(size: 12.5))
+                .accessibilityIdentifier("explorer-scan-recovery-notice")
         }
     }
 
@@ -11245,15 +13099,18 @@ struct LargestStorageFoldersView: View {
         } else { folderPicker.choose(from: root, onChoose: select) }
     }
 
-    private func changeReviewFolder(to folder: URL, models: Bool = false, mail: Bool = false) {
+    private func changeReviewFolder(to folder: URL, models: Bool = false, mail: Bool = false,
+                                    appUninstaller: Bool = false) {
             guard presented, !trashing, !confirmTrash else { return }
-            let origin = StorageExplorerFolderChangeOrigin(root: root, modelMode: modelMode, mailMode: mailMode, result: showingScanPreview ? nil : result,
+            let origin = folderChangeOrigin ?? StorageExplorerFolderChangeOrigin(root: root, modelMode: modelMode, mailMode: mailMode,
+                appUninstaller: appUninstallerRoute, result: showingScanPreview ? nil : result,
                 selected: selected, expanded: expandedFolders, highlighted: highlightedFolder,
                 query: query, searchDraft: searchDraft, minimumBytes: minimumBytes, kind: kind,
                 duplicateSelection: duplicateSelection, duplicateCopyLimits: duplicateCopyLimits, order: order,
                 map: storageMap, colors: storageMapColors, overview: overview, overviewValidated: overviewAccessValidated,
                 overviewError: overviewError, lastSummary: lastScanSummary, error: error)
             folderChangeOrigin = origin
+            appUninstallerRoute = appUninstaller
             cancelDuplicateTrashPreparation()
             discardDuplicatePresentation()
             pendingStorageRefresh = false
@@ -11277,13 +13134,14 @@ struct LargestStorageFoldersView: View {
             storageMapColors = [:]; storageMap = StorageMapNode(id: root.path, name: root.lastPathComponent, bytes: 0)
             pendingMapReveal = nil
             resourceReleaseTask = StorageReviewMemoryRelease.retire(retired, after: resourceReleaseTask)
-            resultRevision += 1; startScan()
+            resultRevision += 1
+            startScan()
     }
 
     private func clearReviewFilters() {
         queuedDuplicateFilter = nil
-        kind = mailMode ? .files : .defaultKind
-        minimumBytes = 0
+        kind = mailMode || isLargeFilesShortcut ? .files : .defaultKind
+        minimumBytes = isLargeFilesShortcut ? (result?.largeFilesCutoff ?? StorageExplorerHomeShortcut.largestFiles.minimumBytes) : 0
         query = ""
     }
 
@@ -11313,6 +13171,8 @@ struct LargestStorageFoldersView: View {
     }
 
     private var resultCountLabel: String {
+        if holdsExplorerSearchMessage { return "Searching…" }
+        if showsCloseSearch { return "Close matches" }
         if hasPartialCategoryPreview {
             let shown = min(displayed.count, visibleRowLimit)
             return shown == 1 ? "First file" : "First \(shown.formatted()) files"
@@ -11435,12 +13295,17 @@ struct LargestStorageFoldersView: View {
         let breakdown: CompositionBreakdown
     }
 
+    private func compositionColor(_ part: StorageReviewComposition, settings: StorageMapColorSettings) -> StorageMapColor {
+        modelMode ? StorageMapColor.model(part.id, palette: settings.palette)
+            : part.color(in: storageMapColors, settings: settings)
+    }
+
     private func frozenComposition() -> CompositionBreakdown {
         let breakdown = compositionBreakdown(for: compositionStripBytes)
         let settings = mapColorSettings
         return CompositionBreakdown(bytes: breakdown.bytes, parts: breakdown.parts,
             colors: Dictionary(uniqueKeysWithValues: breakdown.parts.map {
-                ($0.id, $0.color(in: storageMapColors, settings: settings))
+                ($0.id, compositionColor($0, settings: settings))
             }))
     }
 
@@ -11527,9 +13392,10 @@ struct LargestStorageFoldersView: View {
             Spacer(minLength: 0)
             if scanMeasuredBytes > 0 {
                 ViewThatFits(in: .horizontal) {
-                    Text(amount + " measured so far").fixedSize()
-                    Text(amount + " so far").fixedSize()
-                    Text(amount).minimumScaleFactor(0.85)
+                    Text(amount + (isLargeFilesShortcut ? " in large files so far" : " measured so far"))
+                        .elephantoOdometer(Double(scanMeasuredBytes), localInStaticLayout: true).fixedSize()
+                    Text(amount + " so far").elephantoOdometer(Double(scanMeasuredBytes), localInStaticLayout: true).fixedSize()
+                    Text(amount).elephantoOdometer(Double(scanMeasuredBytes), localInStaticLayout: true).minimumScaleFactor(0.85)
                 }
                 .monospacedDigit()
             } else {
@@ -11562,8 +13428,11 @@ struct LargestStorageFoldersView: View {
         let remaining = breakdownBytes - composedBytes
         let displayOnly = fullPage && kind == .duplicates
         let measuring = preview != nil || busy && retained == nil
-        let caption = kind == .duplicates ? "duplicates" : measuring ? "measured so far"
-            : error != nil ? "last measured" : fullPage ? "measured" : "to explore"
+        let shortcutCaption = isAppUninstallerShortcut ? "App Uninstaller" : "Large Files"
+        let caption = kind == .duplicates ? "duplicates"
+            : measuring ? (isLargeFilesShortcut ? "large files found so far" : "measured so far")
+            : error != nil ? "last measured" : usesCompactShortcutToolbar ? shortcutCaption
+            : usesFinderMatchingFileTotal ? "matching size" : fullPage ? "measured" : "to explore"
         let previous = retainedOrdinaryComposition != nil || (ordinaryRescanActive && preview == nil && retained != nil)
         let passiveModelBar = modelMode && preview != nil
         let settings = mapColorSettings
@@ -11589,6 +13458,12 @@ struct LargestStorageFoldersView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(previous ? (ordinaryRescanActive ? "Last scan" : "previous") : caption))
                     .overlay(NativeLayoutMarker("explorer-measured-label").allowsHitTesting(false))
+                    .background {
+                        if usesCompactShortcutToolbar && !measuring && !previous && error == nil {
+                            NativeLayoutMarker(isAppUninstallerShortcut ? "explorer-app-uninstaller-summary-caption"
+                                : "explorer-large-files-summary-caption").allowsHitTesting(false)
+                        }
+                    }
                 if fullPage {
                     ZStack {
                         if busy && !showsExplorerPageMap && !ordinaryRescanActive {
@@ -11626,7 +13501,7 @@ struct LargestStorageFoldersView: View {
                                 StorageReviewMeasuredBar.Entry(id: folder.id, targetID: folder.targetID,
                                     label: folder.label, details: .measurement(bytes: folder.bytes, total: breakdownBytes),
                                     width: width * CGFloat(Double(folder.bytes) / total),
-                                    color: (breakdown.colors[folder.id] ?? folder.color(in: storageMapColors, settings: settings)).color,
+                                    color: (breakdown.colors[folder.id] ?? compositionColor(folder, settings: settings)).color,
                                     disabled: !showsExplorerPageMap
                                         && (busy || trashing || confirmTrash || !matchingIDs.contains(folder.targetID)),
                                     leadingGap: ordinaryGaps[index])
@@ -11643,7 +13518,7 @@ struct LargestStorageFoldersView: View {
                             let share = Double(folder.bytes) / total
                             let segmentWidth = width * CGFloat(share)
                             let segmentColor = fullPage
-                                ? (breakdown.colors[folder.id] ?? folder.color(in: storageMapColors, settings: settings)).color
+                                ? (breakdown.colors[folder.id] ?? compositionColor(folder, settings: settings)).color
                                 : ReviewPalette.item(index, colorScheme)
                             let callout = MeasuredBarCallout(label: folder.label, size: formatted(folder.bytes),
                                 share: StorageWorkspaceShare.label(bytes: folder.bytes, total: breakdownBytes), color: segmentColor)
@@ -11699,21 +13574,31 @@ struct LargestStorageFoldersView: View {
                         if remaining > 0 {
                             let share = Double(remaining) / total
                             let segmentWidth = width * CGFloat(share)
-                            let aggregateName = displayOnly ? "Other duplicate sets" : modelMode ? "Shared or other model data" : "Other measured contents"
+                            let largeFilesRemainder = isLargeFilesShortcut && !parts.isEmpty
+                            let aggregateName = largeFilesRemainder ? "Other large files"
+                                : displayOnly ? "Other duplicate sets" : modelMode ? "Shared or other model data" : "Other measured contents"
+                            let aggregateColor = largeFilesRemainder ? Color(white: colorScheme == .dark ? 0.58 : 0.42)
+                                : displayOnly || (fullPage && !modelMode) ? accentTheme.fill(for: colorScheme) : ReviewPalette.line(colorScheme)
                             let callout = MeasuredBarCallout(label: aggregateName, size: formatted(remaining),
-                                share: StorageWorkspaceShare.label(bytes: remaining, total: breakdownBytes),
-                                color: displayOnly || (fullPage && !modelMode) ? accentTheme.fill(for: colorScheme) : ReviewPalette.line(colorScheme))
+                                share: StorageWorkspaceShare.label(bytes: remaining, total: breakdownBytes), color: aggregateColor)
                             let shareLabel = "\(aggregateName) · \(callout.size) · \(callout.share)"
-                            let aggregateLabel = displayOnly && segmentWidth >= 72
+                            let aggregateLabel = largeFilesRemainder && segmentWidth >= 98 ? aggregateName
+                                : displayOnly && segmentWidth >= 72
                                 ? (segmentWidth >= 150 ? "Other sets · " + StorageWorkspaceShare.label(bytes: remaining, total: breakdownBytes) : "Other sets")
                                 : !fullPage && share >= 0.09 && segmentWidth >= 64 ? (modelMode ? "Other model data" : "Other items") : ""
+                            let aggregateInk = largeFilesRemainder ? (colorScheme == .dark ? Color.black : .white)
+                                : displayOnly ? accentTheme.onFill(for: colorScheme) : ReviewPalette.mute(colorScheme)
                             let segment = Text(aggregateLabel)
-                                .font(.system(size: displayOnly ? 11 : 12, weight: displayOnly ? .semibold : .regular))
-                                .foregroundStyle(displayOnly ? accentTheme.onFill(for: colorScheme) : ReviewPalette.mute(colorScheme))
+                                .font(.system(size: displayOnly || largeFilesRemainder ? 11 : 12,
+                                              weight: displayOnly || largeFilesRemainder ? .semibold : .regular))
+                                .foregroundStyle(aggregateInk)
                                 .lineLimit(1).truncationMode(.middle).padding(.horizontal, 8)
                                 .frame(width: segmentWidth, height: fullPage ? 18 : 34, alignment: .leading)
                                 .background(callout.color).clipped()
-                                .background { if displayOnly { NativeLayoutMarker("explorer-duplicate-other-sets-label").allowsHitTesting(false) } }
+                                .background {
+                                    if displayOnly { NativeLayoutMarker("explorer-duplicate-other-sets-label").allowsHitTesting(false) }
+                                    if largeFilesRemainder { NativeLayoutMarker("explorer-large-files-other-segment").allowsHitTesting(false) }
+                                }
                             if displayOnly {
                                 segment.accessibilityElement(children: .ignore).accessibilityLabel(shareLabel)
                                     .accessibilityIdentifier("explorer-duplicate-other-sets-segment")
@@ -11726,7 +13611,8 @@ struct LargestStorageFoldersView: View {
                                     StorageMapAggregateExplanation(name: aggregateName, bytes: remaining, total: breakdownBytes)
                                     ElephantoDialogAction(kind: .done) {}.keyboardControlLabel("Close measured contents details")
                                 } label: { segment }
-                                .keyboardControlLabel(modelMode ? "Explain shared or other model data in storage bar" : "Explain other measured contents in storage bar")
+                                .keyboardControlLabel(largeFilesRemainder ? "Explain other large files in storage bar"
+                                    : modelMode ? "Explain shared or other model data in storage bar" : "Explain other measured contents in storage bar")
                                 .measuredBarHelp(shareLabel + ". Show details.", segment: callout, active: presented && workspaceIsVisible)
                                 .padding(.leading, ordinaryBar ? ordinaryGaps.last ?? 0 : 0)
                             }
@@ -11736,7 +13622,9 @@ struct LargestStorageFoldersView: View {
                 .frame(height: fullPage ? 18 : 34)
                 .background { if breakdownBytes == 0 { ReviewPalette.line(colorScheme) } }
                 .clipShape(RoundedRectangle(cornerRadius: 9))
-                .modifier(MeasuredBarZoomModifier())
+                .modifier(MeasuredBarZoomModifier(scope: AnyHashable(StorageReviewMeasuredBar.Scope(
+                    owner: ObjectIdentifier(workingSet), root: root.path, refreshID: refreshID, scanRequest: request,
+                    measurementID: preview?.measurementID ?? result?.measurementID))))
                 .overlay(NativeLayoutMarker("explorer-summary-bar-layout").allowsHitTesting(false))
                 .overlay(alignment: .top) {
                     if ordinaryRescanActive && workspaceIsVisible {
@@ -11761,7 +13649,7 @@ struct LargestStorageFoldersView: View {
             : "Share of measured size. Folder contents are counted once.")
     }
 
-    private var explorerResultsHelp: some View {
+    private var compactExplorerResultsHelp: some View {
         KeyboardMenu(customLabel: true, popoverWidth: 350, choiceSpacing: 6, fitsContent: true) {
             scanResultsSummary(compact: true)
             scanDetailsGuidance
@@ -11777,6 +13665,12 @@ struct LargestStorageFoldersView: View {
         KeyboardMenu(customLabel: true, popoverWidth: 350, choiceSpacing: 6, fitsContent: true) {
             if partialScanGuidance == nil {
                 Text("Totals include measured contents only.").font(.system(size: 12))
+                    .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if usesFinderMatchingFileTotal, !busy, let result {
+                Text("Matching files are shown above. Full scan: " + formatted(result.measuredBytes))
+                    .font(.system(size: 12))
                     .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -11811,10 +13705,12 @@ struct LargestStorageFoldersView: View {
             } else {
                 Text(resultCountLabel)
                     .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    .elephantoOdometer(Double(visibleResultCount))
                     .foregroundStyle(ReviewPalette.ink(colorScheme))
                 if presentsCopyTotals {
                     let bytes = duplicatePresentation?.allBytes ?? 0
                     Text(formatted(bytes) + " across all copies")
+                        .elephantoOdometer(Double(bytes))
                         .font(.system(size: 12))
                         .foregroundStyle(ReviewPalette.mute(colorScheme))
                         .accessibilityIdentifier("explorer-duplicate-details-total")
@@ -11863,15 +13759,17 @@ struct LargestStorageFoldersView: View {
     }
 
     private var popupListControls: some View {
-        HStack(spacing: 12) {
+        let paginationRequest = displayRequest
+        let scan = request
+        return HStack(spacing: 12) {
             HStack(spacing: 5) {
                 scanResultsSummary()
-                if result != nil && !busy { explorerResultsHelp }
+                if result != nil && !busy { compactExplorerResultsHelp }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Spacer(minLength: 8)
             if result != nil && !busy && bulkSelectionReady && displayedRows.count > visibleRowLimit {
-                KeyboardButton { appendExplorerPage(expected: displayRequest) } label: {
+                KeyboardButton { appendExplorerPage(expected: paginationRequest, scan: scan) } label: {
                     ElephantoIconLabel(title: "Show More", systemImage: "plus.circle")
                 }
                     .buttonStyle(ElephantoUtilityButtonStyle(tint: .accentColor, textSize: 12.5))
@@ -11917,7 +13815,14 @@ struct LargestStorageFoldersView: View {
                     Text(busy ? explorerScanStatus(result?.modelInventory?.phase ?? "Checking model stores…") : "Models stay outside cache cleanup. Manage removal in the owning app.")
                         .font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                 }
-                Spacer()
+                if busy, let checked = modelScanFoldersChecked {
+                    Text(checked == 1 ? "1 folder checked" : "\(checked.formatted()) folders checked")
+                        .elephantoOdometer(Double(checked), localInStaticLayout: true)
+                        .font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText())
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                        .accessibilityIdentifier("explorer-model-folders-checked")
+                }
+                Spacer(minLength: 4)
                 KeyboardButton { if let highlightedFolder { revealRowInFinder(URL(fileURLWithPath: highlightedFolder)) } } label: {
                     Label("Show in Finder", systemImage: "folder")
                 }.customHoverHighlight().buttonStyle(ExplorerActionStyle()).modifier(ExplorerActionFocus())
@@ -11944,6 +13849,14 @@ struct LargestStorageFoldersView: View {
                 Text(ordinaryFooterTitle)
                     .font(.system(size: 12.5)).foregroundStyle(scanCaptionColor)
                     .lineLimit(1)
+                if ordinaryScanActive, let activity = explorerTraversalActivity {
+                    Text(activity.caption)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ElephantoSecondaryText())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                        .accessibilityIdentifier(isLargeFilesShortcut ? "large-files-live-traversal" : "explorer-live-traversal")
+                }
             }
             .accessibilityElement(children: .combine)
             .frame(height: 16, alignment: .leading)
@@ -11952,7 +13865,8 @@ struct LargestStorageFoldersView: View {
                 : "A selected folder includes its contents. The count and estimated size reflect independent selected items without counting their contents twice.")
             Group {
                 if ordinaryScanActive {
-                    Text(scanMeasuredBytes > 0 ? formatted(scanMeasuredBytes) + " so far" : "Measuring…")
+                    Text(scanMeasuredBytes > 0 ? formatted(scanMeasuredBytes) + " so far" : scanStatusMessage)
+                        .elephantoOdometer(scanMeasuredBytes > 0 ? Double(scanMeasuredBytes) : nil, localInStaticLayout: true)
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .overlay {
                             if ordinaryRescanActive {
@@ -11960,11 +13874,54 @@ struct LargestStorageFoldersView: View {
                             }
                         }
                 } else {
-                    Text(selected.isEmpty ? "0 KB" : formatted(chosenBytes))
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(selected.isEmpty ? "0 KB" : formatted(chosenBytes))
+                            .elephantoOdometer(Double(selected.isEmpty ? 0 : chosenBytes))
+                        if let current = currentCloseSearch, !current.result.names.isEmpty {
+                            let count = current.result.names.count
+                            Text(count == 1 ? "1 close match" : "\(count.formatted()) close matches")
+                                .elephantoOdometer(Double(count))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ElephantoReadableTint.color(.accentColor, for: colorScheme))
+                                .background(NativeLayoutMarker(current.request.appOnly ? "explorer-close-apps-count" : "explorer-close-matches-count"))
+                        } else if isAppUninstallerShortcut || showsLargeFilesFooterCount,
+                                  !busy, !trashing, result != nil, bulkSelectionReady {
+                            ordinaryFooterResultCount
+                        }
+                    }
                 }
             }
             .font(.system(size: fullPage ? 20 : 18, weight: .bold)).monospacedDigit()
         }
+    }
+
+    private var showsLargeFilesFooterCount: Bool {
+        fullPage && kind == .files && !modelMode && !mailMode
+            && (isLargeFilesShortcut || hasScopedLargeFilesMeasurement)
+    }
+
+    private var ordinaryFooterResultCount: some View {
+        let label: String
+        let count = isAppUninstallerShortcut ? groupedResultCounts.map { $0.folders + $0.files } ?? visibleResultCount : visibleResultCount
+        if isAppUninstallerShortcut {
+            let noun = count == 1 ? "item" : "items"
+            label = hasSearchText ? "\(count.formatted()) matching \(noun)" : "\(count.formatted()) \(noun) found"
+        } else {
+            label = resultCountLabel
+        }
+        let identifier = isAppUninstallerShortcut ? "explorer-app-footer-count" : "explorer-large-files-footer-count"
+        let tint = ElephantoReadableTint.color(.accentColor, for: colorScheme)
+        return Text(label)
+            .elephantoOdometer(Double(count))
+            .font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(tint.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 1))
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .offset(y: -2)
+            .accessibilityIdentifier(identifier)
+            .background(NativeLayoutMarker(identifier + ":" + label).allowsHitTesting(false))
     }
 
     private var ordinaryPopupFooter: some View {
@@ -11996,6 +13953,7 @@ struct LargestStorageFoldersView: View {
             .elephantoKeyboardFocusable().keyboardControlLabel("Open selected files and folders in Finder")
             .disabled(busy || trashing || chosen.isEmpty)
             KeyboardButton {
+                guard !blocksCloseSearchCleanup else { return }
                 if applicationReviewLocation {
                     guard validateSelectedApplicationsForTrash() else { return }
                 }
@@ -12007,7 +13965,7 @@ struct LargestStorageFoldersView: View {
             } label: {
                 ElephantoWorkingActionLabel(title: trashing && !trashRefreshingTotals
                     ? "Moving to Trash…"
-                    : "Clear selected",
+                    : showsLargestFileThumbnails ? "Review for Trash…" : "Clear selected",
                     systemImage: "trash", working: trashing && !trashRefreshingTotals)
                     .font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
@@ -12015,10 +13973,11 @@ struct LargestStorageFoldersView: View {
             .modifier(StorageWorkspaceClearButton(fullPage: fullPage))
             .environment(\.elephantoStationaryIconFeedback, true)
             .elephantoKeyboardFocusable().keyboardControlLabel("Delete selected large files and folders")
-            .disabled(busy || trashing || chosen.isEmpty || result?.rootIdentity == nil
+            .disabled(busy || trashing || blocksCloseSearchCleanup || chosen.isEmpty || result?.rootIdentity == nil
                 || (applicationReviewLocation && !StorageExplorerApplicationRemoval.hasRemovalPermission(chosen))
                 || (!applicationReviewLocation && protectedReviewLocation))
-            .quickHelp(applicationReviewLocation
+            .quickHelp(blocksCloseSearchCleanup ? "Choose an exact search before reviewing anything for Trash."
+                : applicationReviewLocation
                 ? "Move eligible selected applications to Trash after confirmation. System apps, running apps, Elephanto and items without removal permission stay protected."
                 : "Move selected items to Trash after confirmation. A selected parent includes its children.")
         }
@@ -12054,6 +14013,9 @@ struct LargestStorageFoldersView: View {
         // Model guidance keeps its original precedence even if the category is transiently Duplicates.
         let usesDuplicateCoverage = kind == .duplicates && !modelMode
         var notes = [mailScanGuidance ?? (usesDuplicateCoverage ? nil : partialScanGuidance)].compactMap { $0 }
+        if result?.homeDuplicateScope == true, kind == .folders {
+            notes.append("These results use the Home Duplicates scan. Totals exclude the Library and Applications folders directly inside Home.")
+        }
         if modelMode {
             notes.append("Ollama sizes exclude shared files when that can be verified. Custom locations and unsupported formats may be missed.")
             return notes
@@ -12066,6 +14028,9 @@ struct LargestStorageFoldersView: View {
         }
         if kind == .duplicates {
             notes.append("Checked files are marked for Trash. Each set keeps at least one copy.")
+            if result?.homeDuplicateScope == true {
+                notes.append("The Home Duplicates card skips the Library and Applications folders in Home. Choose a folder directly to review its eligible files.")
+            }
             notes.append(DuplicateProjectPolicy.guidance)
             let review = duplicateReview
             let hasCurrentProof = duplicateRevision == resultRevision
@@ -12145,6 +14110,10 @@ struct LargestStorageFoldersView: View {
                 bulkSummary: matchingSummary ?? .empty)
         } : nil
         pendingTrash = []; pendingDuplicateTrash = nil; cleanupCompletion = nil; trashing = true; trashMovedBytes = 0; trashRefreshingTotals = false
+        // One worker writes successful paths in order. Publish cumulative
+        // progress no more than ~14 times per second, never dropping a move.
+        let updates = ExplorerTrashProgressBatcher()
+        let actionTiming = Logger(subsystem: "com.elephanto.storage-performance", category: "explorer-trash")
         Task {
             defer {
                 trashing = false; confirmTrash = false; trashRefreshingTotals = false
@@ -12162,14 +14131,24 @@ struct LargestStorageFoldersView: View {
                 if let operation { return operation(items, folder, identity) }
                 return LargeReviewTrash.moveToTrash(items, root: folder, rootIdentity: identity, duplicatePlan: duplicatePlan,
                     personalHome: initialReviewRoot, progress: { url, bytes in
-                    Task { @MainActor in
-                        guard trashing, root == folder,
-                              visibleIDs.contains(url.path) || duplicatePlan?.namesExtraCopy(at: url.path) == true else { return }
-                        trashMovedBytes = PersonalCacheReviewAccounting.total([trashMovedBytes, bytes])
+                    let visible = visibleIDs.contains(url.path) || duplicatePlan?.namesExtraCopy(at: url.path) == true
+                    if let publication = updates.record(path: url.path, countedBytes: visible ? bytes : 0) {
+                        Task { @MainActor in
+                            // A late progress event must not overwrite settled results.
+                            guard trashing, cleanupCompletion == nil, root == folder else { return }
+                            hiddenTrashedAtRevision = resultRevision
+                            hiddenTrashedPaths.formUnion(publication.moved)
+                            trashMovedBytes = max(trashMovedBytes, publication.visibleBytes)
+                        }
                     }
                 })
             }.value }
+            ElephantoSoundPlayer.playTrashMoved(didMove: !outcome.moved.isEmpty)
             guard root == folder else { return }
+            if let timing = outcome.timing {
+                actionTiming.notice("validationAndOverheadSeconds=\(timing.validationAndOverhead, privacy: .public) moverSeconds=\(timing.mover, privacy: .public) succeeded=\(outcome.moved.count, privacy: .public) failed=\(outcome.failures.count, privacy: .public)")
+            }
+            let refreshStarted = ProcessInfo.processInfo.systemUptime
             cancelSelectionUpdate(); applySelection(.empty)
             hiddenTrashedPaths.formUnion(outcome.moved.map(\.path))
             hiddenTrashedAtRevision = resultRevision
@@ -12234,14 +14213,17 @@ struct LargestStorageFoldersView: View {
             expandedFolders = expandedIDs.intersection(Set(result?.folders.map(\.id) ?? []))
             await displayCache.invalidate()
             NotificationCenter.default.post(name: .dashboardStorageDidChange, object: nil)
+            let refreshSeconds = ProcessInfo.processInfo.systemUptime - refreshStarted
+            actionTiming.notice("reconcileSeconds=\(refreshSeconds, privacy: .public) succeeded=\(outcome.moved.count, privacy: .public)")
         }
     }
 
     private func pageItemColor(_ path: String) -> Color {
-        StorageMapColor.lookup(path, in: storageMapColors).color
+        modelMode ? StorageMapColor.model(path, palette: mapColorSettings.palette).color
+            : StorageMapColor.lookup(path, in: storageMapColors).color
     }
 
-    private func folderRow(_ row: LargeFolderReviewRow) -> some View {
+    @ViewBuilder private func folderRow(_ row: LargeFolderReviewRow) -> some View {
         let folder = row.folder
         let path = folder.id
         let url = URL(fileURLWithPath: path, isDirectory: folder.isDirectory)
@@ -12261,7 +14243,7 @@ struct LargestStorageFoldersView: View {
         let largest = largestDisplayedBytes
         let color = fullPage ? pageItemColor(path) : compositionFolders.firstIndex(where: { $0.id == (kind.compositionGroupForFiles ? kind.compositionGroup(path: path) : path) })
             .map { ReviewPalette.item($0, colorScheme) } ?? Color.accentColor
-        return HStack(spacing: fullPage ? 6 : 10) {
+        let content = HStack(spacing: fullPage ? StorageReviewLayout.finderRowSpacing : 10) {
             KeyboardButton {
                 toggleReviewSelection(path)
             } label: {
@@ -12269,14 +14251,55 @@ struct LargestStorageFoldersView: View {
                     .elephantoContentFeedback(value: includedBy != nil ? 3 : checked ? 2 : partial ? 1 : 0)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(checked || partial ? Color.accentColor : ReviewPalette.mute(colorScheme))
-                    .frame(width: 22, height: 30)
+                    .frame(width: StorageReviewLayout.finderControlWidth, height: 30)
             }
             .elephantoPlainGlassButton().elephantoKeyboardFocusable().disabled(modelMode || busy || trashing || !selectionReady)
             .keyboardControlLabel(selectionLabel)
             .accessibilityValue(selectionValue)
             .quickHelp(selectionHelp)
             if fullPage {
-                StorageWorkspaceFileIcon(url: url, isDirectory: folder.isDirectory, tint: color)
+                Group {
+                    // A measured app bundle can live in any Finder folder.
+                    // Keep the Applications shortcut route and removal rules separate.
+                    if folder.isDirectory, url.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+                       !modelMode, !mailMode,
+                       applicationReviewLocation || (explorerResultActionsAvailable
+                           && StorageAppleManagedStore.containing(folder.id) == nil) {
+                        ExplorerNativeItemIcon(url: url, identity: folder.identity, kind: .appBundle,
+                            marker: appUninstallerRoute ? "app-uninstaller-list-artwork-" : "finder-view-list-artwork-",
+                            width: 25, height: 30) {
+                            StorageWorkspaceFileIcon(url: url, isDirectory: true, tint: color)
+                        }
+                    } else if let media = finderViewMediaPreview(folder) {
+                        LargeFileMediaPreview(file: media, scale: displayScale, protectedHome: initialReviewRoot) { prepared in
+                            if let prepared {
+                                Image(decorative: prepared.image, scale: displayScale).resizable().scaledToFit()
+                                    .background(NativeLayoutMarker("finder-view-list-preview-" + path).allowsHitTesting(false))
+                            } else {
+                                finderViewDocumentIcon(folder, tint: color)
+                            }
+                        }
+                        .frame(width: 25, height: 30)
+                        .accessibilityHidden(true)
+                    } else if finderViewPreviewable(folder) {
+                        finderViewDocumentIcon(folder, tint: color)
+                    } else if offersLargestFileThumbnails, !folder.isDirectory {
+                        LargeFileMediaPreview(file: largestListMedia(folder), scale: displayScale,
+                                              protectedHome: initialReviewRoot, scanning: busy) { preview in
+                            if let preview {
+                                Image(decorative: preview.image, scale: displayScale).resizable().scaledToFit()
+                                    .background(NativeLayoutMarker("large-files-list-preview-" + path).allowsHitTesting(false))
+                            } else {
+                                ExplorerNativeItemIcon(url: url, identity: largestArtworkIdentity(folder), kind: .document,
+                                    marker: "large-files-list-artwork-", width: 25, height: 30, scanning: busy) {
+                                    StorageWorkspaceFileIcon(url: url, isDirectory: false, tint: color)
+                                }
+                            }
+                        }.frame(width: 25, height: 30).accessibilityHidden(true)
+                    } else {
+                        StorageWorkspaceFileIcon(url: url, isDirectory: folder.isDirectory, tint: color)
+                    }
+                }
                     .contentShape(Rectangle())
                     .onTapGesture { activateListRow(row, playControlSound: true) }
                     .simultaneousGesture(TapGesture(count: 2).onEnded { revealRowInFinder(url) })
@@ -12289,8 +14312,8 @@ struct LargestStorageFoldersView: View {
             if fullPage { pageFolderDetails(row, path: path, url: url, largest: largest, color: color, includedBy: includedBy) }
             else { compactFolderDetails(row, url: url, largest: largest, color: color, includedBy: includedBy) }
         }
-        .padding(.leading, fullPage ? 7 : 12).padding(.trailing, fullPage ? 0 : 12)
-        .padding(.vertical, fullPage ? 8 : 12)
+        .padding(.leading, fullPage ? StorageReviewLayout.finderRowLeading : 12).padding(.trailing, fullPage ? 0 : 12)
+        .padding(.vertical, fullPage ? StorageReviewLayout.finderRowVertical : 12)
         .overlay { if fullPage {
             NativeLayoutMarker("storage-explorer-row-" + path).allowsHitTesting(false)
             if highlightedFolder == path { NativeLayoutMarker("storage-explorer-highlight-" + path).allowsHitTesting(false) }
@@ -12300,7 +14323,188 @@ struct LargestStorageFoldersView: View {
         .modifier(StorageExplorerRowHover(focused: fullPage && highlightedFolder == path,
             checked: fullPage && checked, path: path))
         .contentShape(Rectangle())
-        .contextMenu { explorerResultContextActions(for: url) }
+
+        if fullPage {
+            ElephantoRowSwipeAction(id: "storage-explorer:" + path,
+                actions: [
+                    .init(id: "finder", title: "Open in Finder", symbol: "folder", action: {
+                        guard explorerResultActionsAvailable else { return }
+                        revealRowInFinder(url)
+                    }),
+                    .init(id: "copy", title: "Copy Path", symbol: "doc.on.doc", action: {
+                        guard explorerResultActionsAvailable else { return }
+                        (copyPathAction ?? CacheFolderContextActions.copyPaths)(url.path)
+                    }),
+                ],
+                enabled: explorerResultActionsAvailable,
+                surface: StorageWorkspacePalette.surface(colorScheme),
+                allowsFullSwipe: false) {
+                content
+            }
+            .contextMenu {
+                explorerResultContextActions(for: url)
+                if explorerResultActionsAvailable, finderViewPreviewable(folder) {
+                    Button("Quick Look") { previewFinderViewFile(folder) }
+                }
+            }
+        } else {
+            content.contextMenu { explorerResultContextActions(for: url) }
+        }
+    }
+
+    private func finderViewPreviewable(_ folder: LargestStorageFolders.Folder) -> Bool {
+        fullPage && kind != .duplicates && !modelMode && !isLargeFilesShortcut && !isAppUninstallerShortcut
+            && !folder.isDirectory && folder.identity != nil && StorageAppleManagedStore.containing(folder.id) == nil
+    }
+
+    private func finderViewDocumentIcon(_ folder: LargestStorageFolders.Folder, tint: Color) -> some View {
+        ExplorerNativeItemIcon(url: folder.url, identity: explorerResultActionsAvailable ? folder.identity : nil,
+            kind: .document, marker: "finder-view-list-artwork-", width: 25, height: 30) {
+            StorageWorkspaceFileIcon(url: folder.url, isDirectory: false, tint: tint)
+        }
+    }
+
+    private func finderViewMediaPreview(_ folder: LargestStorageFolders.Folder) -> LargestStorageFolders.SearchFile? {
+        guard explorerResultActionsAvailable, finderViewPreviewable(folder), let identity = folder.identity,
+              StorageReviewKind.photos.matches(path: folder.id, isDirectory: false) ||
+              StorageReviewKind.videos.matches(path: folder.id, isDirectory: false) else { return nil }
+        return LargestStorageFolders.SearchFile(path: folder.id, bytes: folder.bytes, identity: identity)
+    }
+
+    private func previewFinderViewFile(_ folder: LargestStorageFolders.Folder) {
+        guard explorerResultActionsAvailable, matchingIDs.contains(folder.id), finderViewPreviewable(folder),
+              let identity = folder.identity, StorageAppleManagedLocations(personalHome: initialReviewRoot).containing(BackupSafety.canonicalPath(folder.id)) == nil
+        else { return }
+        presentValidatedFilePreview(folder, identity: identity)
+    }
+
+    private var canPreviewLargestFile: Bool {
+        showsLargestFileThumbnails && bulkSelectionReady && explorerResultActionsAvailable
+    }
+
+    private func previewLargestFile(_ file: LargestStorageFolders.Folder) {
+        guard canPreviewLargestFile, matchingIDs.contains(file.id),
+              let identity = file.identity, !file.isDirectory else { return }
+        presentValidatedFilePreview(file, identity: identity)
+    }
+
+    private func presentValidatedFilePreview(_ file: LargestStorageFolders.Folder, identity: LargeReviewTrash.Identity) {
+        let captured = LargestStorageFolders.SearchFile(path: file.id, bytes: file.bytes, identity: identity)
+        guard LargeStorageDuplicateReview.canPreview(captured) else {
+            duplicatePreviewURL = nil
+            largestPreviewChanged = true
+            return
+        }
+        duplicatePreviewURL = file.url
+    }
+
+    private func largestArtworkIdentity(_ file: LargestStorageFolders.Folder) -> LargeReviewTrash.Identity? {
+        guard presented, workspaceIsVisible, !trashing, !ordinaryRowsAreStale, !file.isDirectory,
+              StorageAppleManagedStore.containing(file.id) == nil else { return nil }
+        return file.identity
+    }
+
+    private func largestListMedia(_ file: LargestStorageFolders.Folder) -> LargestStorageFolders.SearchFile? {
+        guard let identity = largestArtworkIdentity(file),
+              StorageReviewKind.photos.matches(path: file.id, isDirectory: false) ||
+              StorageReviewKind.videos.matches(path: file.id, isDirectory: false) else { return nil }
+        return .init(path: file.id, bytes: file.bytes, identity: identity)
+    }
+
+    private func resultThumbnail(_ row: LargeFolderReviewRow, apps: Bool) -> some View {
+        let file = row.folder
+        let tint = pageItemColor(file.id)
+        let included = ExplorerSelectionPresentation.selectedAncestor(of: file.id, in: selected)
+        let checked = included != nil || selected.contains(file.id)
+        let fileKind = [StorageReviewKind.photos, .videos, .archives, .installers]
+            .first { $0.matches(path: file.id, isDirectory: file.isDirectory) }
+        let media = apps ? nil : largestListMedia(file)
+        let fileSymbol = fileKind?.systemImage ?? "doc.fill"
+        let shape = RoundedRectangle(cornerRadius: 10)
+        return VStack(alignment: .leading, spacing: 5) {
+            ZStack(alignment: .center) {
+                RoundedRectangle(cornerRadius: 7).fill(tint.opacity(colorScheme == .dark ? 0.23 : 0.14))
+                if apps {
+                    let bundle = file.isDirectory && file.url.pathExtension.caseInsensitiveCompare("app") == .orderedSame
+                    ExplorerNativeItemIcon(url: file.url, identity: bundle ? file.identity : nil, kind: .appBundle,
+                        marker: "app-uninstaller-tile-artwork-", width: 56, height: 56) {
+                        Image(systemName: bundle ? "app.fill" : file.isDirectory ? "folder.fill" : "doc.fill")
+                            .font(.system(size: 34, weight: .medium)).foregroundStyle(ElephantoReadableTint(tint))
+                    }
+                    .allowsHitTesting(false)
+                } else {
+                    LargeFileMediaPreview(file: media, scale: displayScale,
+                                          protectedHome: initialReviewRoot, scanning: busy) { preview in
+                        if let preview {
+                            Color.clear.overlay {
+                                Image(decorative: preview.image, scale: displayScale).resizable().scaledToFill()
+                            }.clipped()
+                                .background(NativeLayoutMarker("explorer-largest-media-preview-" + file.id).allowsHitTesting(false))
+                        } else {
+                            ExplorerNativeItemIcon(url: file.url, identity: largestArtworkIdentity(file), kind: .document,
+                                marker: "large-files-tile-artwork-", width: 56, height: 56, scanning: busy) {
+                                Image(systemName: fileSymbol).font(.system(size: 26, weight: .medium))
+                                    .foregroundStyle(ElephantoReadableTint(tint))
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .frame(height: StorageReviewLayout.thumbnailPreviewHeight).clipShape(RoundedRectangle(cornerRadius: 7))
+            .overlay(alignment: .topLeading) {
+                KeyboardButton { toggleReviewSelection(file.id) } label: {
+                    ExplorerThumbnailSelectionBadge(symbol: included != nil ? "link" : checked ? "checkmark.square.fill" : "square",
+                        fileID: file.id)
+                }
+                .customHoverHighlight()
+                .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 4)
+                .elephantoKeyboardFocusable()
+                .keyboardControlLabel("\(checked ? "Deselect" : "Select") \(apps ? "application item" : "large file") \(file.name)")
+                .overlay {
+                    NativeLayoutMarker("large-thumbnail-checkbox-hit-" + file.id).allowsHitTesting(false)
+                }
+                .accessibilityValue(checked ? "Selected" : "Not selected")
+                .disabled(busy || trashing || !selectionReady)
+                .padding(5)
+            }
+            .overlay(alignment: .topTrailing) {
+                Text(rowSize(file, bytes: file.bytes))
+                    .font(.system(size: 10, weight: .bold)).monospacedDigit().lineLimit(1)
+                    .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4))
+                    .overlay {
+                        NativeLayoutMarker("large-thumbnail-size-badge-" + file.id).allowsHitTesting(false)
+                    }
+                    .padding(5)
+            }
+            HStack(spacing: 4) {
+                KeyboardButton { activateListRow(row, playControlSound: true) } label: {
+                    ElephantoSearchTyping.highlighted(file.name, query: query).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        .truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain).elephantoKeyboardFocusable().keyboardControlLabel("Highlight \(file.name)")
+                .disabled(!explorerResultActionsAvailable)
+                if !apps {
+                    LargeFileThumbnailQuickLookButton(fileName: file.name, fileID: file.id) { previewLargestFile(file) }
+                        .disabled(!canPreviewLargestFile || file.identity == nil)
+                }
+            }
+            ElephantoSearchTyping.highlighted(
+                apps && file.url.deletingLastPathComponent().path == root.path ? root.lastPathComponent
+                    : file.url.deletingLastPathComponent().path.replacingOccurrences(of: root.path + "/", with: "", options: .anchored),
+                query: query
+            )
+            .font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+        }
+        .padding(StorageReviewLayout.thumbnailPadding).frame(maxWidth: .infinity, alignment: .leading)
+        .background(StorageWorkspacePalette.raised(colorScheme), in: shape)
+        .overlay(shape.strokeBorder(checked || highlightedFolder == file.id
+            ? accentTheme.fill(for: colorScheme) : StorageWorkspacePalette.line(colorScheme)).allowsHitTesting(false))
+        .contextMenu { explorerResultContextActions(for: file.url) }
+        .background(NativeLayoutMarker((apps ? "explorer-app-thumbnail-" : "explorer-largest-thumbnail-")
+            + file.id).allowsHitTesting(false))
     }
 
     // Both row layouts use the same file-style formatter on the UI thread.
@@ -12359,7 +14563,7 @@ struct LargestStorageFoldersView: View {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
                 Spacer(minLength: 0)
-                if displayedBytes > 0 {
+                if displayedBytes > 0 && !(usesFinderMatchingFileTotal && folder.isDirectory) {
                     Text(verbatim: "\(Int(Double(folder.bytes) / Double(displayedBytes) * 100))% of measured size")
                         .font(.system(size: 12)).foregroundStyle(ReviewPalette.mute(colorScheme))
                         .fixedSize()
@@ -12429,7 +14633,7 @@ struct LargestStorageFoldersView: View {
         let name = folder.name
         let bytes = folder.bytes
         let expanded = row.hasChildren && expandedFolders.contains(path)
-        return HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: StorageReviewLayout.finderDetailsSpacing) {
             VStack(alignment: .leading, spacing: 4) {
                 if row.hasChildren {
                     KeyboardButton {
@@ -12437,7 +14641,7 @@ struct LargestStorageFoldersView: View {
                     } label: {
                         HStack(spacing: 6) {
                             ElephantoDisclosureIcon(expanded: expanded).font(.system(size: 11))
-                            Text(name).lineLimit(1).truncationMode(.middle).textSelection(.disabled).layoutPriority(1)
+                            ElephantoSearchTyping.highlighted(name, query: query).lineLimit(1).truncationMode(.middle).textSelection(.disabled).layoutPriority(1)
                             if let includedBy { includedSelectionCaption(includedBy) }
                             Spacer(minLength: 0)
                         }.contentShape(Rectangle())
@@ -12448,7 +14652,7 @@ struct LargestStorageFoldersView: View {
                 } else {
                     KeyboardButton { activateListRow(row) } label: {
                         HStack(spacing: 6) {
-                            Text(name).lineLimit(1).truncationMode(.middle).textSelection(.disabled).layoutPriority(1)
+                            ElephantoSearchTyping.highlighted(name, query: query).lineLimit(1).truncationMode(.middle).textSelection(.disabled).layoutPriority(1)
                             if let includedBy { includedSelectionCaption(includedBy) }
                             Spacer(minLength: 0)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -12460,7 +14664,7 @@ struct LargestStorageFoldersView: View {
                 if modelMode, let model = result?.modelInventory?.models.first(where: { $0.id == path }) {
                     HStack(spacing: 5) {
                         Text(model.store + " ·").fixedSize()
-                        FolderPathBreadcrumbLabel(path: model.url.deletingLastPathComponent().path, title: "Model location", tint: color)
+                        FolderPathBreadcrumbLabel(path: model.url.deletingLastPathComponent().path, title: "Model location", tint: color, searchQuery: query)
                     }
                         .font(.system(size: 11)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                         .lineLimit(1).truncationMode(.middle).quickHelp(model.note + "\n" + model.url.path)
@@ -12481,14 +14685,14 @@ struct LargestStorageFoldersView: View {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(rowSize(folder, bytes: bytes))
                     .font(.system(size: 13, weight: .semibold)).fixedSize()
-                if displayedBytes > 0 {
+                if displayedBytes > 0 && !(usesFinderMatchingFileTotal && folder.isDirectory) {
                     Text(StorageWorkspaceShare.label(bytes: bytes, total: displayedBytes))
                         .font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
                 } else if largest > 0, firstPageRequest != nil, hasPartialCategoryPreview {
                     // Reserve the share line until the category total is known.
                     Text(verbatim: "0%").font(.system(size: 12)).hidden().accessibilityHidden(true)
                 }
-            }.monospacedDigit().frame(minWidth: 60, alignment: .trailing)
+            }.monospacedDigit().frame(minWidth: StorageReviewLayout.finderSizeWidth, alignment: .trailing)
                 .overlay(NativeLayoutMarker("storage-explorer-size-" + path).allowsHitTesting(false))
         }
     }
@@ -12724,13 +14928,48 @@ struct LargeFolderDisplayContent: Sendable {
         return try (membership ?? LargeStoragePathSet(items)).uniqueItems
     }
 
+    private static func finderSizeFilterCardItems(independent: [LargestStorageFolders.Folder],
+        matches: [LargestStorageFolders.Folder], index: LargeFolderReviewIndex, hierarchical: Bool) throws
+        -> [LargestStorageFolders.Folder] {
+        func isLeaf(_ item: LargestStorageFolders.Folder) -> Bool {
+            // Finder already treats app packages below the chosen root as
+            // opaque files. Their contents never appear as separate matches.
+            !item.isDirectory || item.id.suffix(4).lowercased() == ".app"
+        }
+        if !hierarchical {
+            return try independentItems(matches.filter { try Task.checkCancellation(); return isLeaf($0) })
+        }
+        return try independent.compactMap { item in
+            try Task.checkCancellation()
+            if isLeaf(item) { return item }
+            var bytes: Int64 = 0
+            var stack = [ArraySlice(index.children[item.id] ?? [])]
+            // Stack grows with hierarchy depth, not the number of matches.
+            while let level = stack.indices.last {
+                try Task.checkCancellation()
+                guard let child = stack[level].popFirst() else { stack.removeLast(); continue }
+                if isLeaf(child) {
+                    let (sum, overflow) = bytes.addingReportingOverflow(child.bytes)
+                    bytes = overflow ? Int64.max : sum
+                } else if let contents = index.children[child.id] {
+                    stack.append(ArraySlice(contents))
+                }
+            }
+            guard bytes > 0 else { return nil }
+            return LargestStorageFolders.Folder(url: item.url, bytes: bytes,
+                                              complete: item.complete, isDirectory: true)
+        }
+    }
+
     static func build(snapshot: LargestStorageFolders.Result?, root: String,
                       request: LargeFolderDisplayRequest, duplicatePaths: Set<String>?,
                       preparedCategory: [LargestStorageFolders.Folder]? = nil,
                       stageObserver: (@Sendable (String) -> Void)? = nil) throws -> Self {
         let preparationStarted = ProcessInfo.processInfo.systemUptime
-        let finderHierarchy = request.kind == .folders && request.query.split(whereSeparator: { $0.isWhitespace }).isEmpty
-        let matches = try snapshot?.matching(query: request.query, minimum: request.minimum,
+        let finderHierarchy = snapshot?.modelInventory == nil && request.kind == .folders
+            && request.query.split(whereSeparator: { $0.isWhitespace }).isEmpty
+        let minimum = StorageReviewSizeOptions.matchingMinimum(request.minimum)
+        let matches = try snapshot?.matching(query: request.query, minimum: minimum,
             kind: request.kind, order: request.order, duplicatePaths: duplicatePaths,
             sortResults: !finderHierarchy && !request.order.isDateOpened, selectedRoot: root, preparedCategory: preparedCategory) ?? []
         var stageStarted = preparationStarted
@@ -12744,7 +14983,8 @@ struct LargeFolderDisplayContent: Sendable {
         }
         finishStage("matching-and-sort")
         let index = try LargeFolderReviewIndex(matches, root: root,
-            flat: !request.query.split(whereSeparator: { $0.isWhitespace }).isEmpty || request.kind.fileOnly,
+            flat: snapshot?.modelInventory != nil
+                || !request.query.split(whereSeparator: { $0.isWhitespace }).isEmpty || request.kind.fileOnly,
             siblingOrder: finderHierarchy && !request.order.isDateOpened ? request.order : nil)
         finishStage("review-index")
         let pathSet = try LargeStoragePathSet(matches)
@@ -12760,13 +15000,23 @@ struct LargeFolderDisplayContent: Sendable {
         try Task.checkCancellation()
         let bulk = try LargeStorageSelectionIndex.makeSummary(independent, materializePaths: independent.count <= 4096)
         finishStage("bulk-summary")
-        let composition = StorageReviewComposition.build(independent, kind: request.kind,
+        // A folder may pass the threshold based on hundreds of small files.
+        // Keep its real size and identity for browsing and Trash; project only
+        // matching leaf bytes into the card, grouped at the same jump targets.
+        let filteredFinder = request.kind == .folders && minimum > 0
+            && snapshot?.modelInventory == nil && snapshot?.mailAttachmentsOnly != true
+        let cardItems = filteredFinder
+            ? try finderSizeFilterCardItems(independent: independent, matches: matches, index: index, hierarchical: finderHierarchy)
+            : independent
+        let composition = StorageReviewComposition.build(cardItems, kind: request.kind,
             modelInventory: snapshot?.modelInventory)
         let totalBytes: Int64
         if let models = snapshot?.modelInventory,
            let recorded = StorageReviewComposition.modelBytes(independent, inventory: models,
                 allModelsIncluded: pathSet.count == models.models.count) {
             totalBytes = recorded
+        } else if filteredFinder {
+            totalBytes = PersonalCacheReviewAccounting.total(cardItems.map(\.bytes))
         } else { totalBytes = bulk.bytes }
         finishStage("composition")
         try Task.checkCancellation()
@@ -12911,11 +15161,143 @@ struct LargeFolderDisplayRequest: Equatable, Sendable {
     var duplicateInventoryID: UUID? = nil
     var duplicateFileTypesRawValue: String? = nil
 
+    func restoresExplorerList(afterClearing previous: Self) -> Bool {
+        !previous.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && revision == previous.revision && kind == previous.kind
+            && minimum == previous.minimum && order == previous.order
+            && duplicateInventoryID == previous.duplicateInventoryID
+            && duplicateFileTypesRawValue == previous.duplicateFileTypesRawValue
+    }
+
     func hasSameMembership(as other: Self) -> Bool {
         revision == other.revision && query == other.query && minimum == other.minimum
             && kind == other.kind && searchPausedByScan == other.searchPausedByScan
             && duplicateInventoryID == other.duplicateInventoryID
             && duplicateFileTypesRawValue == other.duplicateFileTypesRawValue
+    }
+}
+
+struct ExplorerCloseSearchRequest: Equatable, Sendable {
+    let root: String
+    let appOnly: Bool
+    let measurement: UUID
+    let display: LargeFolderDisplayRequest
+}
+
+private struct ExplorerCloseSearchPublication: Sendable {
+    let request: ExplorerCloseSearchRequest
+    let result: ExplorerCloseSearch.Result
+}
+
+/// Offers search refinements, not alternate eligible items. No fallback rows,
+/// map sectors, byte totals or cleanup authorizations are derived from this.
+enum ExplorerCloseSearch {
+    /// Copy bounded metadata instead of holding a measured Folder, which
+    /// can retain the entire file store behind an individual row.
+    struct Suggestion: Identifiable, Sendable {
+        let name: String
+        let url: URL
+        let identity: LargeReviewTrash.Identity?
+        let isDirectory: Bool
+        var id: String { name }
+    }
+
+    struct Result: Sendable {
+        let suggestions: [Suggestion]
+        var names: [String] { suggestions.map(\.name) }
+        let definitiveMiss: Bool
+    }
+
+    static let candidateLimit = 8_192
+    static let suggestionLimit = 6
+    static let budget: TimeInterval = 0.10
+
+    static func suggestions(in snapshot: LargestStorageFolders.Result, request: ExplorerCloseSearchRequest,
+        verifiedGroups: [LargeStorageDuplicateReview.Group] = [], duplicatesComplete: Bool = false,
+        candidateLimit: Int = ExplorerCloseSearch.candidateLimit,
+        now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        isApplication: @Sendable (LargestStorageFolders.Folder) -> Bool = { ExplorerCloseSearch.isApplication($0) }) throws -> Result {
+        guard snapshot.measurementID == request.measurement, request.root.hasPrefix("/"),
+              let matcher = ElephantoCloseNameMatcher(request.display.query, minimumLength: 4) else {
+            return Result(suggestions: [], definitiveMiss: false)
+        }
+        let started = now()
+        let kind = request.display.kind
+        let model = snapshot.modelInventory != nil
+        let minimum = StorageReviewSizeOptions.matchingMinimum(request.display.minimum)
+        let prefix = request.root == "/" ? "/" : request.root + "/"
+        var suggestions: [Suggestion] = []
+        var seen = Set<String>()
+        var examined = 0
+
+        func offer(_ item: LargestStorageFolders.Folder) throws -> Bool {
+            try Task.checkCancellation()
+            guard examined < candidateLimit, now() - started < budget, suggestions.count < suggestionLimit else { return false }
+            examined += 1
+            let path = item.id
+            let inSelectedRoot = path.hasPrefix(prefix)
+            guard (inSelectedRoot || model), path != request.root, item.bytes >= minimum else { return true }
+            guard kind == .duplicates || kind.matches(path: path, isDirectory: item.isDirectory) else { return true }
+            let relative = inSelectedRoot ? path.dropFirst(prefix.count) : Substring((path as NSString).lastPathComponent)
+            let segments = relative.split(separator: "/")
+            guard let basename = segments.last else { return true }
+            if request.appOnly {
+                guard item.isDirectory, item.identity?.isDirectory == true, segments.count == 1,
+                      basename.suffix(4).lowercased() == ".app" else { return true }
+            } else if kind == .folders, segments.dropLast().contains(where: { $0.suffix(4).lowercased() == ".app" }) {
+                return true // The exact Finder browser treats bundles as opaque.
+            }
+            let sourceName = model ? item.name : String(basename)
+            guard !sourceName.isEmpty, ElephantoSearchInputPolicy.bounded(sourceName) == sourceName,
+                  !seen.contains(sourceName), matcher.matches(item.name) || matcher.matches(sourceName) else { return true }
+            if request.appOnly, !isApplication(item) { return true }
+            suggestions.append(.init(name: sourceName, url: item.url, identity: item.identity,
+                                     isDirectory: item.isDirectory))
+            seen.insert(sourceName)
+            return true
+        }
+
+        var exhausted = true
+        if kind == .duplicates {
+            groups: for group in verifiedGroups {
+                for file in group.copies {
+                    if try !offer(file.folder) { exhausted = false; break groups }
+                }
+            }
+        } else if request.appOnly {
+            // The only eligible candidates are measured directory rows. Never
+            // examine app contents, the unbounded file inventory, or other roots.
+            for folder in snapshot.folders {
+                if try !offer(folder) { exhausted = false; break }
+            }
+        } else {
+            let indexed = snapshot.searchFiles ?? []
+            for i in 0..<max(snapshot.folders.count, snapshot.files.count, indexed.count) {
+                // Give measured folders and the already retained largest files a
+                // chance without starving the indexed files in a deep scan.
+                if i < snapshot.folders.count, try !offer(snapshot.folders[i]) { exhausted = false; break }
+                if i < snapshot.files.count, try !offer(snapshot.files[i]) { exhausted = false; break }
+                if i < indexed.count, try !offer(indexed[i].folder) { exhausted = false; break }
+            }
+        }
+        try Task.checkCancellation()
+        let complete = kind == .duplicates ? duplicatesComplete : snapshot.complete
+        return Result(suggestions: suggestions.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending },
+                      definitiveMiss: exhausted && complete && suggestions.isEmpty)
+    }
+
+    private static func isApplication(_ item: LargestStorageFolders.Folder) -> Bool {
+        // Read only matching bundle metadata. Do not load the bundle or its code.
+        // Checking identity rejects symlinks or replaced directory entries.
+        guard let identity = item.identity, (try? LargeReviewTrash.Identity.capture(item.url)) == identity else { return false }
+        let infoURL = item.url.appendingPathComponent("Contents/Info.plist")
+        guard let info = try? LargeReviewTrash.Identity.capture(infoURL), !info.isDirectory,
+              info.size > 0, info.size <= 256_000, let bundle = Bundle(url: item.url),
+              bundle.infoDictionary?["CFBundlePackageType"] as? String == "APPL",
+              let identifier = bundle.bundleIdentifier, !identifier.isEmpty else { return false }
+        return (try? LargeReviewTrash.Identity.capture(item.url)) == identity
+            && (try? LargeReviewTrash.Identity.capture(infoURL)) == info
     }
 }
 
@@ -13229,6 +15611,29 @@ struct LargeFolderGroupedCounts: Sendable {
         if folders > 0 { parts.append("\(folders.formatted()) \(folders == 1 ? "folder" : "folders")") }
         if files > 0 { parts.append("\(files.formatted()) \(files == 1 ? "file" : "files")") }
         return (parts.isEmpty ? "0 items" : parts.joined(separator: " and ")) + " found"
+    }
+}
+
+enum DuplicateFinderReturnPreview {
+    static func index(_ snapshot: LargestStorageFolders.Result, root: String,
+                      order: PersonalCacheSortOrder) throws -> LargeFolderReviewIndex {
+        let cap = StorageExplorerResultsPagination.batchSize
+        let prefix = root == "/" ? "/" : root + "/"
+        // Use the scan’s lightweight display candidates, not its full file
+        // inventory. This page is a bridge to the authoritative hierarchy.
+        let alreadySorted = order == .size && snapshot.sizeSortedItems != nil
+        var children: [LargestStorageFolders.Folder] = []
+        var ids: Set<String> = []
+        for item in snapshot.items {
+            try Task.checkCancellation()
+            let id = item.id
+            guard id.hasPrefix(prefix), id.count > prefix.count,
+                  !id.dropFirst(prefix.count).contains("/"), ids.insert(id).inserted else { continue }
+            children.append(item)
+            if alreadySorted && children.count == cap { break }
+        }
+        if !alreadySorted { children = try LargeStorageDisplayOrder.sorted(children, order: order) }
+        return try LargeFolderReviewIndex(Array(children.prefix(cap)), root: root, flat: true)
     }
 }
 
@@ -13557,7 +15962,26 @@ private struct ExplorerPaneDivider: NSViewRepresentable {
     }
 }
 
+private struct ExplorerResultsGridInsets: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(.leading, 10)
+            .padding(.trailing, StorageReviewLayout.rowInset + 10 - StorageWorkspaceScrollGutter.overlayLane)
+            .padding(.top, 8)
+    }
+}
+
 private enum StorageReviewLayout {
+    static let finderRowSpacing: CGFloat = 6
+    static let closeSearchContentInset: CGFloat = 14
+    static let finderControlWidth: CGFloat = 22
+    static let finderRowLeading: CGFloat = 7
+    static let finderRowVertical: CGFloat = 8
+    static let finderDetailsSpacing: CGFloat = 10
+    static let finderSizeWidth: CGFloat = 60
+    static let thumbnailSpacing: CGFloat = 10
+    static let thumbnailPreviewHeight: CGFloat = 94
+    static let thumbnailPadding: CGFloat = 7
+    static var thumbnailColumns: [GridItem] { [GridItem(.adaptive(minimum: 168), spacing: thumbnailSpacing)] }
     static let contentInset: CGFloat = 20
     static let rowInset: CGFloat = 8
     static let rowContentInset: CGFloat = 12
@@ -14519,14 +16943,22 @@ enum PersonalCacheSearch {
     /// App metadata and folder text are prepared once per scan, never per keystroke.
     struct Index: Sendable {
         private var entries: [String: String] = [:]
+        private static let maximumCloseSearchFolders = 4_096
+        private var measuredNames: [String: [String]] = [:]
+        let supportsCloseNameLookup: Bool
         var count: Int { entries.count }
 
         init(_ folders: [PersonalCacheFolder] = [], appNames: [String: String] = [:]) {
+            supportsCloseNameLookup = folders.count <= Self.maximumCloseSearchFolders
             for group in PersonalCacheAppGroup.grouped(folders, appNames: appNames) {
                 for folder in group.folders {
                     guard !Task.isCancelled else { return }
                     entries[folder.id] = [folder.name, folder.displayName ?? "", group.title,
                         folder.id, folder.location?.rawValue ?? ""].joined(separator: " ")
+                    if supportsCloseNameLookup, folder.measurementComplete, !folder.isLocationStatus,
+                       !CacheReviewRowPresentation.isUnmeasuredInspection(folder) {
+                        measuredNames[folder.id] = [folder.displayName ?? "", group.title, folder.name]
+                    }
                 }
             }
         }
@@ -14539,6 +16971,22 @@ enum PersonalCacheSearch {
                 if tokens.allSatisfy({ text.localizedStandardContains($0) }) { result.insert(id) }
             }
             return result
+        }
+
+        func closeNames(query: String, scopedFolders: [PersonalCacheFolder]) -> [String] {
+            // Omit suggestions in exceptionally broad scopes rather than sampling
+            // an arbitrary prefix or introducing per-keystroke filesystem work.
+            guard supportsCloseNameLookup, scopedFolders.count <= Self.maximumCloseSearchFolders,
+                  let matcher = ElephantoCloseNameMatcher(query, minimumLength: 4) else { return [] }
+            var checked = Set<String>()
+            var matches: [String] = []
+            for folder in scopedFolders {
+                guard !Task.isCancelled else { return [] }
+                for name in measuredNames[folder.id] ?? [] where checked.insert(name).inserted {
+                    if matcher.matches(name) { matches.append(name) }
+                }
+            }
+            return Array(matches.sorted().prefix(3))
         }
     }
 
@@ -14554,6 +17002,10 @@ enum PersonalCacheSearch {
 struct StorageReviewSearchDraft: Equatable {
     let id = UUID()
     let text: String
+
+    init(text: String) {
+        self.text = ElephantoSearchInputPolicy.bounded(text)
+    }
 }
 
 /// Typing remains debounced; a context-menu draft waits for explicit submission.
@@ -14563,44 +17015,77 @@ struct CacheSearchField: View {
     @State private var lastPublished: String
     @State private var waitingForSubmit = false
     @State private var draftGeneration = UUID()
+    @State private var submission: ElephantoLocalSearchSubmission?
+    @State private var limitFeedback: UUID?
+    @State private var fieldFocused = false
     let disabled: Bool
     let placeholder: String
     let controlLabel: String
     let onDraftChange: ((String) -> Void)?
+    let onSubmitStateChange: ((Bool) -> Void)?
     let workspace: Bool
     let resetToken: Binding<UUID>?
     let stagedSearch: StorageReviewSearchDraft?
     let submitLabel: String?
-    let debounceMilliseconds: Int
+    let feedbackScope: String
+    let settledEmpty: Bool
     @Environment(\.colorScheme) private var scheme
 
     init(query: Binding<String>, disabled: Bool, placeholder: String = "Search apps, folders or paths",
          controlLabel: String = "Search cache folders", workspace: Bool = false, onDraftChange: ((String) -> Void)? = nil,
+         onSubmitStateChange: ((Bool) -> Void)? = nil,
          resetToken: Binding<UUID>? = nil, stagedSearch: StorageReviewSearchDraft? = nil,
-         submitLabel: String? = nil, debounceMilliseconds: Int = 100) {
+         submitLabel: String? = nil,
+         feedbackScope: String, settledEmpty: Bool) {
         _query = query
-        _draft = State(initialValue: query.wrappedValue)
-        _lastPublished = State(initialValue: query.wrappedValue)
+        let initial = ElephantoSearchInputPolicy.bounded(query.wrappedValue)
+        _draft = State(initialValue: initial)
+        _lastPublished = State(initialValue: initial)
         self.disabled = disabled
         self.placeholder = placeholder
         self.controlLabel = controlLabel
         self.onDraftChange = onDraftChange
+        self.onSubmitStateChange = onSubmitStateChange
         self.workspace = workspace
         self.resetToken = resetToken
         self.stagedSearch = stagedSearch
         self.submitLabel = submitLabel
-        self.debounceMilliseconds = debounceMilliseconds
+        self.feedbackScope = feedbackScope
+        self.settledEmpty = settledEmpty
     }
 
     private var input: some View {
-        TextField(placeholder, text: $draft).literalTextInput()
+        ElephantoNativeSearchInput(text: $draft, isFocused: $fieldFocused, compact: true, dark: scheme == .dark,
+            onLimitRejected: showLimitFeedback, placeholder: placeholder, accessibilityName: controlLabel,
+            localWeight: workspace ? .medium : .regular, onEscape: {
+                if !draft.isEmpty || !query.isEmpty { clearSearch() }
+                else { fieldFocused = false }
+            }, onSubmit: submitSearch)
+            .literalTextInput()
+            .frame(height: 20)
             .elephantoKeyboardFocusable().keyboardControlLabel(controlLabel)
             .environment(\.editorPointerFill, false)
-            .onSubmit { ElephantoSoundPlayer.performControlActivation { submitSearch() } }
     }
+    private var trailingSearchActions: some View {
+        ElephantoLocalSearchActions(hasQuery: !draft.isEmpty, focus: { fieldFocused = true },
+                                    clear: { clearSearch(); fieldFocused = true })
+    }
+
+    private func clearSearch() {
+        draftGeneration = UUID()
+        waitingForSubmit = false
+        submission = nil
+        draft = ""
+        lastPublished = ""
+        query = ""
+    }
+
+    private func showLimitFeedback() { limitFeedback = UUID() }
+
     private func submitSearch() {
         guard !disabled else { return }
         draftGeneration = UUID(); waitingForSubmit = false
+        submission = ElephantoLocalSearchSubmission.updated(submission, text: draft, scope: feedbackScope, explicit: true)
         lastPublished = draft; query = draft
     }
     private var searchIcon: some View {
@@ -14612,6 +17097,7 @@ struct CacheSearchField: View {
             KeyboardButton(action: submitSearch) { searchIcon.frame(width: 24, height: 26) }
                 .elephantoPlainGlassButton(radius: 5).elephantoClickableShape(cornerRadius: 5)
                 .keyboardControlLabel(submitLabel).quickHelp("Search using the text in this field. You can also press Return.")
+                .environment(\.elephantoControlSoundOnActivation, false)
                 .disabled(disabled || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && query.isEmpty))
         } else { searchIcon }
     }
@@ -14620,29 +17106,49 @@ struct CacheSearchField: View {
             if workspace {
                 HStack(spacing: 12) {
                     searchControl
-                    input.textFieldStyle(.plain).font(ElephantoTypography.rowTitle)
+                    input
+                    trailingSearchActions
                 }.padding(.horizontal, 10).frame(height: 32)
                     .modifier(StorageWorkspacePanel(radius: 9))
             } else if submitLabel != nil {
-                HStack(spacing: 6) { searchControl; input.textFieldStyle(.roundedBorder).elephantoNativeControlGlass() }
-            } else { input.textFieldStyle(.roundedBorder).elephantoNativeControlGlass() }
+                HStack(spacing: 6) { searchControl; input.elephantoNativeControlGlass(); trailingSearchActions }
+            } else {
+                HStack(spacing: 6) { input.elephantoNativeControlGlass(); trailingSearchActions }
+            }
         }
+            .modifier(ElephantoSearchNoResultsFeedback(token: submission?.feedbackToken(
+                draft: draft, applied: query, scope: feedbackScope, settledEmpty: !disabled && settledEmpty),
+                dwellMilliseconds: 350, limitToken: disabled ? nil : limitFeedback, feedbackQuery: draft))
             .disabled(disabled)
-            .onChange(of: draft) { onDraftChange?($0) }
+            .onChange(of: draft) {
+                if !waitingForSubmit {
+                    submission = ElephantoLocalSearchSubmission.updated(submission, text: $0, scope: feedbackScope)
+                }
+                onDraftChange?($0)
+            }
+            .onChange(of: waitingForSubmit) { onSubmitStateChange?($0) }
+            .onChange(of: feedbackScope) { scope in
+                // Rescans can advance the index while the new draft is settling;
+                // keep its token, so the final publication can acknowledge it once.
+                submission = submission?.updatingScope(scope)
+            }
             .onChange(of: resetToken?.wrappedValue) { _ in
-                draftGeneration = UUID(); waitingForSubmit = false; draft = query; lastPublished = query
+                submission = nil
+                draftGeneration = UUID(); waitingForSubmit = false
+                draft = ElephantoSearchInputPolicy.bounded(query); lastPublished = query
             }
             .onChange(of: stagedSearch) { request in
                 guard let request else { return }
+                submission = nil
                 draftGeneration = UUID(); waitingForSubmit = true; draft = request.text
             }
             .task(id: draft) {
-                guard !waitingForSubmit, draft != query else { return }
+                guard !disabled, !waitingForSubmit, draft != query else { return }
                 let generation = resetToken?.wrappedValue
                 let localGeneration = draftGeneration
-                do { try await Task.sleep(for: .milliseconds(debounceMilliseconds)) }
+                do { try await Task.sleep(for: .milliseconds(ElephantoSearchTyping.milliseconds)) }
                 catch { return }
-                guard !Task.isCancelled, !waitingForSubmit, draftGeneration == localGeneration,
+                guard !Task.isCancelled, !disabled, !waitingForSubmit, draftGeneration == localGeneration,
                       resetToken?.wrappedValue == generation else { return }
                 lastPublished = draft
                 query = draft
@@ -14650,7 +17156,11 @@ struct CacheSearchField: View {
             .onChange(of: query) { value in
                 // An internal publication may arrive after another keystroke.
                 // Only an external Clear Search should replace the native draft.
-                if value != lastPublished { draftGeneration = UUID(); waitingForSubmit = false; draft = value }
+                if value != lastPublished {
+                    submission = nil
+                    draftGeneration = UUID(); waitingForSubmit = false
+                    draft = ElephantoSearchInputPolicy.bounded(value)
+                }
                 lastPublished = value
             }
     }
@@ -14659,6 +17169,11 @@ struct CacheSearchField: View {
 private struct CacheSearchRequest: Equatable {
     let query: String
     let indexRevision: Int
+}
+
+private struct CacheCloseSearchRequest: Equatable {
+    let search: CacheSearchRequest
+    let locations: Set<PersonalReviewLocation>
 }
 
 /// Engine-reported objects and whole-project metadata are deliberately outside
@@ -14690,9 +17205,15 @@ private struct CacheManagedStorageRows: View {
                     Text(status).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(inventory.issues, id: \.self) { issue in
-                    Text(issue).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
-                        .fixedSize(horizontal: false, vertical: true)
+                if !inventory.issues.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(inventory.issues, id: \.self) { issue in
+                            Text(issue).font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .elephantoInlineNoticeSurface(.caution)
                 }
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(inventory.items) { item in
@@ -14786,6 +17307,162 @@ enum PersonalCacheReviewSelection {
     }
 }
 
+/// Shared by the two review presentations. Workspace lookups run outside
+/// the scan and never open or launch a document, its handler, or a bundle.
+@MainActor final class ExplorerNativeIconLoader {
+    enum Kind: String, Sendable { case appBundle, document }
+    static let shared = ExplorerNativeIconLoader()
+    private final class Entry {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+    private let cache = NSCache<NSString, Entry>()
+    private let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.elephanto.explorer-native-icons"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
+    private var inFlight: [String: Task<PreparedReviewImage?, Never>] = [:]
+    private(set) var nativeRequests = 0
+    private(set) var cacheHits = 0
+
+    init() {
+        cache.countLimit = 128
+        cache.totalCostLimit = 8 * 1024 * 1024
+    }
+
+    func icon(for url: URL, identity: LargeReviewTrash.Identity, kind: Kind = .appBundle,
+              scanning: Bool = false) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        switch kind {
+        case .appBundle:
+            guard identity.isDirectory, url.pathExtension.caseInsensitiveCompare("app") == .orderedSame else { return nil }
+        case .document:
+            guard !identity.isDirectory else { return nil }
+        }
+        let key = "\(kind.rawValue):\(identity.device):\(identity.inode):\(identity.owner):\(identity.modifiedSeconds):\(identity.modifiedNanoseconds):\(identity.size):\(url.path)"
+        if let cached = cache.object(forKey: key as NSString) {
+            cacheHits += 1
+            return cached.image
+        }
+        if let pending = inFlight[key] {
+            let image = await pending.value?.image
+            return Task.isCancelled ? nil : image
+        }
+        nativeRequests += 1
+        let work = Task<PreparedReviewImage?, Never> { [queue] in
+            await withCheckedContinuation { continuation in
+                let operation = BlockOperation {
+                    let image = autoreleasepool {
+                        Self.raster(url: url, identity: identity, kind: kind).map { PreparedReviewImage(image: $0) }
+                    }
+                    continuation.resume(returning: image)
+                }
+                operation.qualityOfService = scanning ? .background : .userInitiated
+                queue.addOperation(operation)
+            }
+        }
+        inFlight[key] = work
+        let image = await work.value?.image
+        inFlight[key] = nil
+        if let image {
+            cache.setObject(Entry(image), forKey: key as NSString, cost: image.bytesPerRow * image.height)
+        }
+        return Task.isCancelled ? nil : image
+    }
+
+    /// Ask macOS for this specific document, so per-file overrides are honored.
+    /// Unknown types use the native Finder icon instead of guessing an app.
+    nonisolated static func artworkURL(for url: URL, kind: Kind) -> URL {
+        if kind == .document, let handler = NSWorkspace.shared.urlForApplication(toOpen: url),
+           handler.isFileURL, handler.pathExtension.caseInsensitiveCompare("app") == .orderedSame {
+            return handler
+        }
+        return url
+    }
+
+    nonisolated private static func raster(url: URL, identity: LargeReviewTrash.Identity, kind: Kind) -> CGImage? {
+        guard let current = try? LargeReviewTrash.Identity.captureForScan(url), current.sameNode(as: identity) else { return nil }
+        let pixels = 128
+        let edge = CGFloat(pixels)
+        var proposedRect = CGRect(x: 0, y: 0, width: edge, height: edge)
+        // Rasterize one native icon representation, not a multi-representation TIFF.
+        let icon = NSWorkspace.shared.icon(forFile: artworkURL(for: url, kind: kind).path)
+        guard let source = icon.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil),
+              source.width > 0, source.height > 0,
+              let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                  bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let factor = edge / CGFloat(max(source.width, source.height))
+        let width = CGFloat(source.width) * factor, height = CGFloat(source.height) * factor
+        context.interpolationQuality = .high
+        context.draw(source, in: CGRect(x: (edge - width) / 2, y: (edge - height) / 2, width: width, height: height))
+        guard let after = try? LargeReviewTrash.Identity.captureForScan(url),
+              after.sameNode(as: current) else { return nil }
+        return context.makeImage()
+    }
+}
+
+private struct ExplorerNativeItemIcon<Fallback: View>: View {
+    private struct Source: Equatable {
+        let url: URL
+        let identity: LargeReviewTrash.Identity
+        let kind: ExplorerNativeIconLoader.Kind
+    }
+    let url: URL
+    let identity: LargeReviewTrash.Identity?
+    let kind: ExplorerNativeIconLoader.Kind
+    let marker: String
+    let width: CGFloat
+    let height: CGFloat
+    var scanning = false
+    @ViewBuilder let fallback: () -> Fallback
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @State private var prepared: PreparedReviewImage?
+    @State private var loaded: Source?
+
+    private struct Request: Equatable {
+        let source: Source?
+        let visible: Bool
+        let scanning: Bool
+    }
+
+    var body: some View {
+        // A DMG represents a disk image, not the app macOS uses to mount it.
+        // Render a recognizable macOS symbol without reading the image or
+        // accepting a generic bitmap from its associated app.
+        let diskImage = kind == .document && url.pathExtension.caseInsensitiveCompare("dmg") == .orderedSame
+            && identity?.isDirectory != true
+        let source = diskImage ? nil : identity.map { Source(url: url, identity: $0, kind: kind) }
+        return Group {
+            if diskImage {
+                Image(systemName: "externaldrive.fill")
+                    .font(.system(size: min(width, height) * (width <= 30 ? 0.8 : 0.58), weight: .medium))
+                    .foregroundStyle(ElephantoReadableTint(.accentColor))
+                    .background(NativeLayoutMarker("explorer-disk-image-artwork-" + url.path).allowsHitTesting(false))
+            } else if let source, source == loaded, let prepared {
+                Image(decorative: prepared.image, scale: 2).resizable().interpolation(.high).scaledToFit()
+                    .background(NativeLayoutMarker(marker + url.path).allowsHitTesting(false))
+            } else { fallback() }
+        }
+        .frame(width: width, height: height).accessibilityHidden(true)
+        .task(id: Request(source: source, visible: visible, scanning: scanning),
+              priority: scanning ? .background : .utility) {
+            guard visible, let source, loaded != source else { return }
+            if scanning {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            }
+            let icon = await ExplorerNativeIconLoader.shared.icon(for: source.url, identity: source.identity,
+                                                                 kind: source.kind, scanning: scanning)
+            guard !Task.isCancelled else { return }
+            prepared = icon.map { PreparedReviewImage(image: $0) }
+            loaded = source
+        }
+    }
+}
+
 private struct PreparedReviewImage: @unchecked Sendable {
     let image: CGImage
 
@@ -14844,6 +17521,104 @@ private struct DuplicateReadOnlyLabel<Content: View>: View, Equatable {
     }
 
     var body: some View { content() }
+}
+
+/// A process-only cache; keys are checked against the resident file before use.
+@MainActor final class ExplorerLargeFilePreviewCache {
+    static let shared = ExplorerLargeFilePreviewCache()
+    private final class Item {
+        let image: CGImage
+        init(_ image: CGImage) { self.image = image }
+    }
+    private let cache = NSCache<NSString, Item>()
+    private(set) var hits = 0
+    private(set) var nativeRequests = 0
+
+    init() {
+        cache.countLimit = 96
+        cache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    private func key(for file: LargestStorageFolders.SearchFile, scale: CGFloat) -> NSString {
+        let i = file.identity
+        return "\(i.device):\(i.inode):\(i.modifiedSeconds):\(i.modifiedNanoseconds):\(i.size):\(scale):\(file.path)" as NSString
+    }
+
+    private var scanPreviewInFlight = false
+
+    func thumbnail(for file: LargestStorageFolders.SearchFile, scale: CGFloat,
+                   scanning: Bool = false, protectedHome: URL? = nil) async -> CGImage? {
+        let key = key(for: file, scale: scale)
+        if scanning, scanPreviewInFlight, cache.object(forKey: key) == nil { return nil }
+        let ownsSlot = scanning && !scanPreviewInFlight
+        if ownsSlot { scanPreviewInFlight = true }
+        defer { if ownsSlot { scanPreviewInFlight = false } }
+        let validation = Task.detached(priority: scanning ? .background : .utility) {
+            if let protectedHome, StorageAppleManagedLocations(personalHome: protectedHome)
+                .containing(BackupSafety.canonicalPath(file.path)) != nil { return false }
+            return LargeStorageDuplicateReview.canPreview(file)
+        }
+        guard await validation.value, !Task.isCancelled else { return nil }
+        if let saved = cache.object(forKey: key) {
+            hits += 1
+            return saved.image
+        }
+        guard !scanning || ownsSlot else { return nil }
+        nativeRequests += 1
+        let generator = QLThumbnailGenerator.shared
+        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: file.path),
+            size: CGSize(width: 288, height: 162), scale: scale, representationTypes: .thumbnail)
+        let deadline = scanning ? Task(priority: .background) {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            generator.cancel(request)
+        } : nil
+        defer { deadline?.cancel() }
+        let preview = await withTaskCancellationHandler {
+            try? await generator.generateBestRepresentation(for: request)
+        } onCancel: {
+            generator.cancel(request)
+        }
+        guard !Task.isCancelled, let image = preview?.cgImage else { return nil }
+        cache.setObject(Item(image), forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+}
+
+/// Use the system's bounded thumbnail service rather than reading the whole
+/// file into memory. Only visible Large Files cards request artwork, after scanning.
+private struct LargeFileMediaPreview<Content: View>: View {
+    private struct Source: Equatable {
+        let path: String
+        let identity: LargeReviewTrash.Identity
+        let scale: CGFloat
+    }
+    private struct MediaRequest: Equatable {
+        let source: Source?
+        let visible: Bool
+        let scanning: Bool
+    }
+    let file: LargestStorageFolders.SearchFile?
+    let scale: CGFloat
+    var protectedHome: URL? = nil
+    var scanning = false
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @ViewBuilder let content: (PreparedReviewImage?) -> Content
+    @State private var decoded: PreparedReviewImage?
+    @State private var loaded: Source?
+
+    var body: some View {
+        let source = file.map { Source(path: $0.path, identity: $0.identity, scale: scale) }
+        content(source == loaded ? decoded : nil)
+            .task(id: MediaRequest(source: source, visible: visible, scanning: scanning),
+                  priority: scanning ? .background : .utility) {
+                guard visible, let source, let file, source != loaded else { return }
+                let preview = await ExplorerLargeFilePreviewCache.shared.thumbnail(for: file, scale: source.scale,
+                    scanning: scanning, protectedHome: protectedHome)
+                guard !Task.isCancelled else { return }
+                decoded = preview.map { PreparedReviewImage(image: $0) }
+                if preview != nil || !scanning { loaded = source }
+            }
+    }
 }
 
 private struct DuplicatePhotoPreview<Content: View>: View {
@@ -14994,11 +17769,37 @@ final class DashboardCacheRefreshMemory {
         var reviewScanCompleted = false
     }
 
-    private struct InFlight {
+    private struct InFlight: Sendable {
         let id: UUID
         let task: Task<Outcome, Never>
         let worker: Task<Outcome, Never>
         let progress: CacheScanProgressChannel
+        let consumers: Consumers
+    }
+
+    // Cancellation can reach a force-initiated scan before the main actor
+    // registers a new visit. Retire the last reader synchronously, but never
+    // cancel another view's active subscription.
+    private final class Consumers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<UUID>
+        private var retired = false
+        init(_ first: UUID) { ids = [first] }
+
+        func attach(_ id: UUID) -> Bool {
+            lock.withLock {
+                guard !retired else { return false }
+                return ids.insert(id).inserted
+            }
+        }
+
+        func detach(_ id: UUID, stopWhenEmpty: Bool) -> Bool {
+            lock.withLock {
+                guard ids.remove(id) != nil, ids.isEmpty, stopWhenEmpty else { return false }
+                retired = true
+                return true
+            }
+        }
     }
 
     struct Overview: Sendable {
@@ -15233,22 +18034,48 @@ final class DashboardCacheRefreshMemory {
         record(outcome, for: root, allLocations: true, projectRoots: projectRoots)
     }
 
-    func cancelScan(root: URL, allLocations: Bool = false, projectRoots: [URL] = []) {
+    func cancelScan(root: URL, allLocations: Bool = false, projectRoots: [URL] = [], consumerID: UUID? = nil) {
         let path = key(for: root, allLocations: allLocations, projectRoots: projectRoots)
-        if let flight = inFlight.removeValue(forKey: path) { flight.worker.cancel(); flight.task.cancel() }
+        guard let flight = inFlight[path] else {
+            if entries[path] == nil { launchScansStarted.remove(path) }
+            return
+        }
+        if let consumerID, !flight.consumers.detach(consumerID, stopWhenEmpty: true) { return }
+        inFlight[path] = nil
+        if entries[path] == nil { launchScansStarted.remove(path) }
+        flight.worker.cancel(); flight.task.cancel()
     }
 
-    func scan(root: URL, force: Bool, allLocations: Bool = false, projectRoots: [URL] = [], minimumDuration: TimeInterval = 0, progress: (@Sendable (PersonalCacheScanProgress) -> Void)? = nil) async -> Outcome {
+    /// A menu observer may reuse fresh work of exactly the same scope, but
+    /// never starts or cancels a Dashboard/Review flight and never uses its cache.
+    func joinActiveScan(root: URL, allLocations: Bool = false, projectRoots: [URL] = []) async -> PersonalCacheScan? {
+        let path = key(for: root, allLocations: allLocations, projectRoots: projectRoots)
+        guard !Task.isCancelled, let flight = inFlight[path], !flight.task.isCancelled else { return nil }
+        let outcome = await flight.task.value
+        guard !Task.isCancelled, !flight.task.isCancelled,
+              let entry = entries[path], inFlight[path] == nil, case .success(let scan) = outcome,
+              case .success = entry.outcome else { return nil }
+        if let identity = entry.snapshotRootIdentity,
+           !LargeStorageSourceAvailability.isAvailable(root, identity: identity) { return nil }
+        return scan
+    }
+
+    func scan(root: URL, force: Bool, allLocations: Bool = false, projectRoots: [URL] = [], minimumDuration: TimeInterval = 0, consumerID: UUID = UUID(), progress: (@Sendable (PersonalCacheScanProgress) -> Void)? = nil) async -> Outcome {
         let path = key(for: root, allLocations: allLocations, projectRoots: projectRoots)
         if let identity = entries[path]?.snapshotRootIdentity,
            !LargeStorageSourceAvailability.isAvailable(root, identity: identity) { invalidateScope(root: root, allLocations: allLocations, projectRoots: projectRoots) }
         while let existing = inFlight[path] {
-            if existing.task.isCancelled {
+            guard !Task.isCancelled else { return .cancelled }
+            if existing.task.isCancelled || !existing.consumers.attach(consumerID) {
                 if inFlight[path]?.id == existing.id { inFlight[path] = nil }
                 continue
             }
             let observer = progress.map { existing.progress.observe($0) }
-            let result = await existing.task.value
+            let result = await withTaskCancellationHandler { await existing.task.value } onCancel: {
+                _ = existing.consumers.detach(consumerID, stopWhenEmpty: false)
+                if let observer { existing.progress.remove(observer) }
+            }
+            _ = existing.consumers.detach(consumerID, stopWhenEmpty: false)
             if let observer { existing.progress.remove(observer) }
             guard !Task.isCancelled else { return .cancelled }
             if existing.task.isCancelled {
@@ -15307,11 +18134,15 @@ final class DashboardCacheRefreshMemory {
                         snapshotRootIdentity: scanRootIdentity)
             return outcome
         }
-        inFlight[path] = InFlight(id: id, task: task, worker: worker, progress: channel)
+        let consumers = Consumers(consumerID)
+        inFlight[path] = InFlight(id: id, task: task, worker: worker, progress: channel, consumers: consumers)
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: {
-            if force { worker.cancel(); task.cancel() }
+            if consumers.detach(consumerID, stopWhenEmpty: force) {
+                worker.cancel(); task.cancel()
+            }
             if let observer { channel.remove(observer) }
         }
+        _ = consumers.detach(consumerID, stopWhenEmpty: false)
         return Task.isCancelled ? .cancelled : outcome
     }
 }
@@ -15385,6 +18216,7 @@ struct TrashManagementView: View {
     private var working: Bool { measurements.emptyingProgress != nil }
     private var secondary: Color { scheme == .light ? ElephantoSecondaryText.color(for: scheme) : ReviewPalette.mute(scheme) }
     @State private var confirmation = false
+    @State private var finderConfirmation = false
     @State private var pendingConfirmation = false
     @State private var observing = false
     @State private var confirmedSnapshot: CacheTrashService.Snapshot?
@@ -15401,6 +18233,9 @@ struct TrashManagementView: View {
         let size = snapshot.bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: snapshot.bytes, countStyle: .file)
         return (snapshot.complete ? "" : "At least ") + size + (snapshot.bytes > 0 ? " on disk" : "")
     }
+    private var useFinderForLargeTrash: Bool {
+        !measurements.measurementFailed && snapshot?.exceedsEmptyingBudget == true
+    }
     private var needsRefresh: Bool { measurements.measurementFailed || snapshot?.complete == false }
     private var needsAccess: Bool { needsRefresh && measurements.measurementAccessDenied && fullDiskAccess != true }
     private var measurementHint: String {
@@ -15410,7 +18245,8 @@ struct TrashManagementView: View {
     }
     private var showsEmptyingResult: Bool {
         guard let result = measurements.emptyingResult else { return false }
-        if !result.succeeded { return true }
+        if !result.succeeded || result.checkmarkCue == nil { return true }
+        if measurements.isRefreshing { return true }
         // This receipt describes the last known measured state. A passive read
         // must not remove/reinsert it; actual changed or failed data supersedes it.
         return !measurements.measurementFailed && snapshot?.complete == true
@@ -15421,7 +18257,7 @@ struct TrashManagementView: View {
         if measurements.captureForConfirmation() != nil { return true }
         // Preserve the CTA during a passive read, but never confirm cached data.
         return measurements.isRefreshing && !measurements.measurementFailed
-            && snapshot?.complete == true && snapshot?.items.isEmpty == false
+            && snapshot?.complete == true && !useFinderForLargeTrash && snapshot?.items.isEmpty == false
     }
     private func resolvePendingConfirmation() {
         guard pendingConfirmation, !measurements.isRefreshing else { return }
@@ -15479,6 +18315,14 @@ struct TrashManagementView: View {
             }, onSecondary: {
                 ElephantoSoundPlayer.performControlActivation { confirmedSnapshot = nil }
             })
+        .elephantoAlert("Empty Trash in Finder?", isPresented: $finderConfirmation,
+            detail: "There are too many items to empty safely in Elephanto. Open the Trash in Finder to review the items and use Finder’s Empty Trash command. Nothing is deleted by opening Finder.",
+            primaryButtonTitle: "Open in Finder", secondaryButtonTitle: "Cancel",
+            defaultPrimary: false,
+            badge: .remove, applicationIcon: AppUpdateChecker.applicationIcon(),
+            onPrimary: {
+                if let url = try? CacheTrashService.root() { NSWorkspace.shared.open(url) }
+            })
     }
     private var heading: some View {
         Label {
@@ -15504,27 +18348,58 @@ struct TrashManagementView: View {
         }
         .overlay(NativeLayoutMarker("trash-emptying-compact-row").allowsHitTesting(false))
     }
+    private var measuringSizeLabel: String {
+        guard measurements.measuringBytes > 0 else { return "Measuring Trash…" }
+        let size = ByteCountFormatter.string(fromByteCount: measurements.measuringBytes, countStyle: .file)
+        return "At least " + size + " on disk"
+    }
     private var idleMeasurement: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(message ?? snapshot.map { (measurements.measurementFailed ? "Last measured: " : "") + Self.sizeDescription($0) }
-                ?? (measurements.measurementFailed ? "Trash size unavailable." : "Measuring Trash…"))
+                ?? (measurements.measurementFailed ? "Trash size unavailable." : measuringSizeLabel))
                 .font(.system(size: 13, weight: .medium)).foregroundStyle(sizeColor)
                 .fixedSize(horizontal: false, vertical: true)
-            if needsRefresh {
+            if measurements.isRefreshing {
+                if measurements.isSizingForCacheCleanup, snapshot != nil {
+                    Text("Updating Trash size…").font(.caption).foregroundStyle(secondary)
+                } else if let snapshot, snapshot.complete, let measuredAt = measurements.measuredAt {
+                    Text("Measured " + measuredAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).foregroundStyle(secondary)
+                } else if snapshot != nil || measurements.measuringBytes > 0 {
+                    Text("Still measuring…").font(.caption).foregroundStyle(secondary)
+                }
+            } else if useFinderForLargeTrash {
+                Text("Empty Trash opens Finder for this large Trash.")
+                    .font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+            } else if needsRefresh {
                 Text(measurementHint)
                     .font(.caption).foregroundStyle(secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .elephantoInlineNoticeSurface(needsAccess ? .caution
+                        : measurements.measurementFailed ? .failure : .caution,
+                        radius: 4, horizontalPaintOutset: 2)
             } else if let snapshot, snapshot.complete, let measuredAt = measurements.measuredAt {
                 Text("Measured \(measuredAt.formatted(date: .omitted, time: .shortened))")
                     .font(.caption).foregroundStyle(secondary)
             }
             if let result = measurements.emptyingResult, showsEmptyingResult {
-                Label(result.title, systemImage: result.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                Label {
+                    Text(result.title)
+                } icon: {
+                    if result.succeeded {
+                        ElephantoDrawnCheckmark(size: 13, ink: .white, fill: ReviewPalette.safe(scheme),
+                            cue: result.checkmarkCue)
+                    } else {
+                        Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                    }
+                }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(result.succeeded ? ReviewPalette.safe(scheme) : ReviewPalette.review(scheme))
                     .accessibilityIdentifier("trash-emptying-result")
                 if !result.succeeded {
-                    Text("Items may remain in Trash. Review them in Finder before trying again.")
-                        .font(.caption).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+                    ElephantoInlineNoticeMessage(
+                        message: "Items may remain in Trash. Review them in Finder before trying again.",
+                        severity: .failure, font: .caption)
                 }
             }
         }
@@ -15537,12 +18412,19 @@ struct TrashManagementView: View {
             if inlineFooter {
                 emptyActionButton.buttonStyle(CacheCleanupScanButtonStyle())
             } else {
-                emptyActionButton.buttonStyle(.bordered).elephantoNativeControlGlass()
+                emptyActionButton.buttonStyle(.bordered)
+                    .overlay {
+                        if needsRefresh && !needsAccess && !pendingConfirmation {
+                            Color.clear.elephantoRetryControlGlass().allowsHitTesting(false).accessibilityHidden(true)
+                        } else {
+                            Color.clear.elephantoNativeControlGlass().allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
             }
         }
         .controlSize(.regular)
         .overlay(NativeLayoutMarker("cache-trash-empty-action-layout").allowsHitTesting(false))
-        .elephantoKeyboardFocusable().disabled(!workspaceVisible || pendingConfirmation || (needsRefresh ? measurements.isRefreshing : !canRequestConfirmation))
+        .elephantoKeyboardFocusable().disabled(!workspaceVisible || pendingConfirmation || (useFinderForLargeTrash ? false : needsRefresh ? measurements.isRefreshing : !canRequestConfirmation))
         .keyboardControlLabel(pendingConfirmation ? "Checking Trash before confirmation"
             : needsAccess ? "Allow access to measure Trash"
             : needsRefresh ? "Retry Trash measurement" : "Empty Trash after confirmation")
@@ -15551,7 +18433,9 @@ struct TrashManagementView: View {
     private var emptyActionButton: some View {
         KeyboardButton {
             guard workspaceVisible, enabled else { return }
-            if needsAccess {
+            if useFinderForLargeTrash {
+                finderConfirmation = true
+            } else if needsAccess {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(url) }
             } else if needsRefresh {
                 measurements.invalidate()
@@ -15563,6 +18447,8 @@ struct TrashManagementView: View {
         } label: {
             if pendingConfirmation {
                 ElephantoWorkingActionLabel(title: "Checking Trash…", systemImage: "trash", working: true)
+            } else if useFinderForLargeTrash {
+                Label("Empty Trash…", systemImage: "trash")
             } else if needsRefresh && !needsAccess {
                 Label("Retry measurement", systemImage: "arrow.clockwise")
             } else {
@@ -15699,6 +18585,7 @@ struct CacheCleanupSessionView: View {
     var compact = false
     var ledgerURL: URL? = nil
     var trashStore: TrashMeasurementStore? = nil
+    var trashSizedByCleanup = false
     var collapseRequest: UUID? = nil
     let scanAgain: () -> Void
     @State private var collapsed = false
@@ -15767,17 +18654,16 @@ struct CacheCleanupSessionView: View {
                 }
                 .overlay(NativeLayoutMarker("cache-cleanup-split-summary").allowsHitTesting(false))
                 if let warning = outcome.savingsWarning {
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 11.5)).foregroundStyle(mute)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !outcome.problems.isEmpty {
-                    Text("Some contents may already have been removed.")
-                        .font(.system(size: 11.5)).foregroundStyle(mute)
+                    ElephantoInlineNoticeMessage(message: warning, severity: .caution, font: .system(size: 11.5))
                 }
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
+            }
+            if !compact && !collapsed && (!detailSections.isEmpty || !outcome.problems.isEmpty) {
+                CacheCleanupDetailsDisclosure(expanded: expanded) { expanded.toggle() }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
             }
             if expanded && (!collapsed || compact) {
                 ForEach(Array(detailSections.enumerated()), id: \.offset) { _, details in
@@ -15793,51 +18679,41 @@ struct CacheCleanupSessionView: View {
                     }
                 }
             }
-            if !compact && !collapsed && (!detailSections.isEmpty || !outcome.problems.isEmpty) {
-                KeyboardButton {
-                    var transaction = Transaction(animation: nil)
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { expanded.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        ZStack {
-                            Text("Show cleanup details").hidden().accessibilityHidden(true)
-                            Text("Hide cleanup details").hidden().accessibilityHidden(true)
-                            Text(expanded ? "Hide cleanup details" : "Show cleanup details")
-                        }
-                        ElephantoDisclosureIcon(expanded: expanded, pointsUpWhenExpanded: true)
-                            .frame(width: 14, height: 14)
-                            .transaction { transaction in
-                                transaction.animation = nil; transaction.disablesAnimations = true
-                            }
-                            .overlay(NativeLayoutMarker("cache-cleanup-details-disclosure-layout").allowsHitTesting(false))
-                    }.font(.system(size: 12, weight: .semibold))
-                        .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        .elephantoBalancedGlass(radius: 7)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundStyle(ElephantoAccentActionText(fallback: .blue))
-                .elephantoKeyboardFocusable()
-                .keyboardControlLabel(expanded ? "Hide cleanup details" : "Show cleanup details")
-                .background(warning.opacity(0.045))
-                .overlay(alignment: .top) { Divider().overlay(line) }
-            }
             if !compact && !collapsed {
                 VStack(alignment: .leading, spacing: 8) {
                     TrashManagementView(store: trashStore, inlineFooter: true)
-                    Text("Empty Trash to free space." + (outcome.cacheRecreationNote.map { " " + $0 } ?? ""))
-                        .font(.system(size: 11.5)).foregroundStyle(mute)
-                        .fixedSize(horizontal: false, vertical: true)
+                    CacheCleanupGuidance(
+                        text: outcome.cleanedBytes > 0 || outcome.cleanedFolders > 0 ? "Empty Trash to free space." : nil,
+                        recreationNote: outcome.cacheRecreationNote)
                 }
                 .padding(16)
-                .task(id: outcome.trashRefreshID) { (trashStore ?? TrashMeasurementStore.shared).invalidate() }
-                .overlay(alignment: .top) { Divider().overlay(ElephantoCardBorder.color(for: scheme)) }
+                .task(id: outcome.trashRefreshID) {
+                    if !trashSizedByCleanup { (trashStore ?? TrashMeasurementStore.shared).invalidate() }
+                }
+                .background {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Color.accentColor.opacity(scheme == .dark ? 0.07 : 0.035))
+                        .elephantoBalancedGlass(radius: 12, surface: .panel)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(ElephantoCardBorder.color(for: scheme), lineWidth: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .overlay(NativeLayoutMarker("cache-cleanup-trash-footer").allowsHitTesting(false))
             }
         }
         .foregroundStyle(ink)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(compact ? Color.clear : ReviewPalette.surface(scheme))
+        .background {
+            if !compact {
+                ReviewPalette.surface(scheme)
+                    .elephantoBalancedGlass(radius: 14, surface: .row)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: compact ? 0 : 14))
         .overlay {
             if !compact {
@@ -15896,25 +18772,36 @@ struct CacheCleanupSessionView: View {
         }
         .padding(7).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background((tint ?? mute).opacity(scheme == .dark ? 0.10 : 0.045), in: RoundedRectangle(cornerRadius: 8))
+        .elephantoBalancedGlass(tint: tint ?? .accentColor, radius: 8, surface: .row)
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(tint?.opacity(0.18) ?? ElephantoCardBorder.color(for: scheme)))
         .overlay(NativeLayoutMarker("cleanup-stat-tile-" + symbol).allowsHitTesting(false))
     }
     private func detailSection(_ details: [PersonalCacheCleanupDetail]) -> some View {
         let running = details[0].runningApp
         let skipped = details[0].disposition == .skipped
-        let title = running ? "\(details.count) skipped: a related app or developer tool is running"
-            : skipped ? "\(details.count) skipped: folders need attention" : "\(details.count) not fully cleaned"
+        let title: String
+        if running {
+            title = "\(details.count) skipped: a related app or developer tool is running"
+        } else if skipped {
+            title = details.count == 1 ? "1 skipped: folder needs attention" : "\(details.count) skipped: folders need attention"
+        } else {
+            title = "\(details.count) not fully cleaned"
+        }
         let groups = CacheCleanupDetailGroup.groups(details)
         return VStack(alignment: .leading, spacing: 0) {
             CleanupAttentionHeader(title: title,
                 detail: running ? "Close it, then scan again to clear these." : "Check the reasons below, then scan again.",
                 count: details.count,
-                scanAccessibilityLabel: "Scan cache folders after cleanup", scanning: scanning, scanAgain: scanAgain)
+                scanAccessibilityLabel: "Scan cache folders after cleanup", scanning: scanning, scanAgain: scanAgain, enclosed: true)
                 .overlay(NativeLayoutMarker("cache-cleanup-warning-banner-" + (running ? "running" : skipped ? "skipped" : "incomplete")).allowsHitTesting(false))
             ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: "folder").elephantoIconEntrance().font(.system(size: 12)).foregroundStyle(mute).accessibilityHidden(true)
+                        Image(systemName: "folder").elephantoIconEntrance()
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(warning)
+                            .frame(width: 23, height: 23)
+                            .background(warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                            .accessibilityHidden(true)
                         Text(group.title).font(.system(size: 12.5, weight: .semibold))
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
@@ -15935,18 +18822,18 @@ struct CacheCleanupSessionView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(line.opacity(0.7)))
                                     .quickHelp(detail.folder.id)
                             }
-                        }.padding(.leading, 23)
+                        }.padding(.leading, 33)
                     }
                     if let detail = group.details.first {
                         Text(detail.reason).font(.system(size: 11.5)).foregroundStyle(mute)
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.leading, 23)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.leading, 33)
                             .overlay(NativeLayoutMarker("cache-cleanup-detail-reason-" + group.id).allowsHitTesting(false))
                         if let path = detail.parentPath {
                             FolderPathBreadcrumbLabel(path: path, title: "Cleanup item parent")
                                 .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(mute)
                                 .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                                 .overlay(CleanupPathNativeContextMenu(actions: CacheFolderContextActions(urls: [URL(fileURLWithPath: path)])).allowsHitTesting(false))
-                                .padding(.leading, 23).quickHelp(path)
+                                .padding(.leading, 33).quickHelp(path)
                                 .contextMenu {
                                     CacheFolderContextActions(urls: [URL(fileURLWithPath: path)])
                                 }
@@ -15955,9 +18842,11 @@ struct CacheCleanupSessionView: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(warning.opacity(scheme == .dark ? (index.isMultiple(of: 2) ? 0.035 : 0.075)
+                                                                 : (index.isMultiple(of: 2) ? 0.022 : 0.048)))
                 .overlay(alignment: .top) {
                     Divider().overlay(line)
-                        .padding(.leading, index == 0 ? 0 : 35).padding(.trailing, index == 0 ? 0 : 12)
+                        .padding(.leading, index == 0 ? 0 : 45).padding(.trailing, index == 0 ? 0 : 12)
                 }
             }
         }
@@ -16238,9 +19127,11 @@ private struct DashboardSummaryWelcome: View {
                 VStack(spacing: 7) {
                     HStack {
                         Text(ByteCountFormatter.string(fromByteCount: storage.free, countStyle: .file) + " free")
+                            .elephantoOdometer(Double(storage.free))
                             .font(.system(size: 14, weight: .semibold)).monospacedDigit()
                         Spacer(minLength: 4)
                         Text("\(Int((Double(storage.used) / Double(storage.total) * 100).rounded()))% used")
+                            .elephantoOdometer(Double(storage.used) / Double(storage.total))
                             .font(.system(size: 10)).foregroundStyle(ElephantoSecondaryText())
                     }
                     GeometryReader { proxy in
@@ -16264,9 +19155,16 @@ private struct DashboardSummaryWelcome: View {
             }
         }
         .padding(12).frame(maxWidth: .infinity, minHeight: 166, alignment: .topLeading)
-        .background(LinearGradient(colors: [tint.opacity(scheme == .dark ? 0.08 : 0.035), tint.opacity(0.01)],
-            startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).stroke(tint.opacity(0.09), lineWidth: 0.7))
+        .background {
+            if failed {
+                Color.clear.elephantoInlineNoticeSurface(.caution, radius: 13)
+            } else {
+                RoundedRectangle(cornerRadius: 13).fill(LinearGradient(
+                    colors: [tint.opacity(scheme == .dark ? 0.08 : 0.035), tint.opacity(0.01)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(tint.opacity(0.09), lineWidth: 0.7))
+            }
+        }
         .background(NativeLayoutMarker(kind == .storage ? "dashboard-storage-first-scan" : "dashboard-cache-first-scan"))
     }
 }
@@ -16357,6 +19255,11 @@ struct DashboardStorageMapPreview: View {
                     Text(refreshFailed ? "Refresh failed" : "Partial overview")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ElephantoSecondaryText())
+                        .background {
+                            if refreshFailed {
+                                Color.clear.elephantoInlineNoticeSurface(.failure, radius: 4, horizontalPaintOutset: 3)
+                            }
+                        }
                         .background(NativeLayoutMarker(refreshFailed ? "dashboard-summary-refresh-failed" : "dashboard-summary-partial"))
                 } else {
                     Color.clear.accessibilityHidden(true)
@@ -16408,6 +19311,7 @@ private struct DashboardExplorerSummary: View {
                 VStack(alignment: .leading, spacing: 7) {
                     if let storage, storage.total > 0 {
                         Text("\(size(storage.free)) free").font(.system(size: 24, weight: .bold))
+                            .elephantoOdometer(Double(storage.free))
                             .lineLimit(1).fixedSize(horizontal: false, vertical: true).monospacedDigit()
                         Text("of \(size(storage.total))").font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
                         GeometryReader { proxy in
@@ -16600,6 +19504,7 @@ struct StorageReviewView: View {
     @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
     @Environment(\.storageOverviewAccessCheck) private var overviewAccessCheck
     @Environment(\.storageCacheReviewStoreFactory) private var reviewStoreFactory
+    @Environment(\.storageCacheNativeIconLookup) private var nativeIconLookup
     @StateObject private var workingSet = CacheReviewWorkingSet()
     private let baseCacheRoot: URL
     private let cleanupSavingsURL: URL
@@ -16618,6 +19523,7 @@ struct StorageReviewView: View {
     @Binding private var reviewRequested: Bool
     private let reviewOnly: Bool
     private let fullPage: Bool
+    private let cacheHomeRequest: Int
     private let manualInitialCacheScan: Bool
     private let loadOverviewOnEntry: Bool
     @State private var cacheManagedInventory: PersonalCacheManagedInventory?
@@ -16639,6 +19545,14 @@ struct StorageReviewView: View {
     private let injectedCacheRefreshMemory: DashboardCacheRefreshMemory?
     private let beforeConfirmationMeasurement: (@Sendable () throws -> Void)?
     private let beforeCleanupOperation: (@Sendable () -> Void)?
+    private let injectedCleanupTrashStore: TrashMeasurementStore?
+    @MainActor private var cleanupTrashStore: TrashMeasurementStore? {
+        if let injectedCleanupTrashStore { return injectedCleanupTrashStore }
+        let personalCaches = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches", isDirectory: true)
+        // An isolated review must not start measuring the owner's Trash.
+        guard cacheRoot.standardizedFileURL.path == personalCaches.standardizedFileURL.path else { return nil }
+        return .shared
+    }
     private let cleanupConfirmation: (@MainActor ([PersonalCacheFolder]) -> Bool)?
     private let largeStorageScanner: (@Sendable (URL) throws -> LargestStorageFolders.Result)?
     private let largeStorageProgressScanner: LargeStorageProgressScanner?
@@ -16705,9 +19619,48 @@ struct StorageReviewView: View {
     @State private var cacheSearchIndexRevision = 0
     @State private var cacheResourceReleaseTask: Task<Void, Never>?
     @State private var cacheReviewResourcesReleased = false
-    @State private var cacheSearchDraftHasText = false
+    @State private var cacheSearchDraft = ""
+    @State private var cacheSearchWaitsForSubmit = false
+    @State private var closeCacheNames: [String] = []
+    @State private var settledCloseCacheSearch: CacheCloseSearchRequest?
+    private var cacheSearchDraftHasText: Bool {
+        !cacheSearchDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var searchingCacheDuringScan: Bool {
         busy && (cacheSearchDraftHasText || !cacheQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    private var cacheSearchIsPending: Bool {
+        let draft = cacheSearchDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let applied = cacheQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard fullPage, reviewOnly, reviewExpanded, scanned, !busy, !cleaning,
+              !preparingCleanup, !confirmCleanup, !scanUnavailable, !cacheScanFailed,
+              !reviewLocations.isEmpty,
+              !applied.isEmpty || (!cacheSearchWaitsForSubmit && !draft.isEmpty) else { return false }
+        if !cacheSearchWaitsForSubmit && draft != applied { return true }
+        guard !applied.isEmpty else { return false }
+        if !cachePaginationReady { return true }
+        if let request = closeCacheSearchRequest { return request != settledCloseCacheSearch }
+        return false
+    }
+
+    private var visibleCloseCacheNames: [String] {
+        guard let request = closeCacheSearchRequest, request == settledCloseCacheSearch else { return [] }
+        return closeCacheNames
+    }
+    private var cacheCloseSearchFeedbackReady: Bool {
+        guard let request = closeCacheSearchRequest else { return true }
+        return request == settledCloseCacheSearch && closeCacheNames.isEmpty
+    }
+    private var closeCacheSearchRequest: CacheCloseSearchRequest? {
+        guard fullPage, reviewOnly, reviewExpanded, scanned, !busy, !scanUnavailable, !cacheScanFailed,
+              !reviewLocations.isEmpty, cacheSearchDraft == cacheQuery, cachePaginationReady,
+              cacheSearchIndex.supportsCloseNameLookup,
+              ElephantoCloseNameMatcher(cacheQuery, minimumLength: 4) != nil,
+              PersonalCacheSearch.visibleReviewMatches(folders).isEmpty,
+              displayedManagedInventory == nil else { return nil }
+        return CacheCloseSearchRequest(
+            search: CacheSearchRequest(query: cacheQuery, indexRevision: cacheSearchIndexRevision),
+            locations: reviewLocations)
     }
     private var cacheSearchMatches: Set<String> {
         get { workingSet.cacheSearchMatches }
@@ -16744,6 +19697,7 @@ struct StorageReviewView: View {
     @State private var cleanableSortOrder: PersonalCacheSortOrder = .name
     @State private var expandedReviewApps: Set<String> = []
     @State private var activeCacheCategoryID: String?
+    @State private var cacheScrollPages = CacheScrollPageRegistry()
     @State private var reviewAppSortOrder: PersonalCacheSortOrder = .name
     @State private var reviewFolderVisibleCounts: [String: Int] = [:]
     @State private var installedAppNames: [String: String] = [:]
@@ -16756,6 +19710,7 @@ struct StorageReviewView: View {
     @State private var hasCacheMapMeasurement = false
     @State private var cacheMapPrepared = false
     @State private var firstDirectCacheScan = false
+    @State private var returnedToCacheHome = false
     @State private var cacheScanFailed = false
     @State private var busy = false
     @State private var cleanupRefreshingTotals = false
@@ -16837,7 +19792,9 @@ struct StorageReviewView: View {
          beforeConfirmationMeasurement: (@Sendable () throws -> Void)? = nil,
          beforeCleanupOperation: (@Sendable () -> Void)? = nil,
          cleanupConfirmation: (@MainActor ([PersonalCacheFolder]) -> Bool)? = nil,
-         cleanupSavingsURL: URL? = nil, initialReviewLocations: Set<PersonalReviewLocation>? = nil) {
+         cleanupSavingsURL: URL? = nil, cleanupTrashStore: TrashMeasurementStore? = nil,
+         initialReviewLocations: Set<PersonalReviewLocation>? = nil,
+         cacheHomeRequest: Int = 0) {
         _cleanupReceipt = StateObject(wrappedValue: cleanupReceipt ?? StorageCleanupReceiptPresentation())
         if let initialReviewLocations { _reviewLocations = State(initialValue: initialReviewLocations) }
         self.baseCacheRoot = cacheRoot
@@ -16854,10 +19811,12 @@ struct StorageReviewView: View {
         self.projectRoots = projectRoots
         self.injectedCacheRefreshMemory = cacheRefreshMemory
         self.manualInitialCacheScan = manualInitialCacheScan
+        self.cacheHomeRequest = cacheHomeRequest
         self.loadOverviewOnEntry = loadOverviewOnEntry
         _initialCacheScanPending = State(initialValue: scanCacheOnEntry)
         self.beforeConfirmationMeasurement = beforeConfirmationMeasurement
         self.beforeCleanupOperation = beforeCleanupOperation
+        self.injectedCleanupTrashStore = cleanupTrashStore
         self.cleanupConfirmation = cleanupConfirmation
         self.largeStorageScanner = largeStorageScanner
         self.largeStorageProgressScanner = largeStorageProgressScanner
@@ -16980,10 +19939,21 @@ struct StorageReviewView: View {
             + installedAppNames.sorted { $0.key < $1.key }.map { $0.key + $0.value }.joined(separator: "|")
     }
 
+    private var canBrowseRetainedCacheReview: Bool {
+        fullPage && reviewOnly && scanned && cacheScanIsRescan && !scanUnavailable
+            && !cleaning && !cleanupRefreshingTotals && !preparingCleanup && !confirmCleanup
+    }
+
     private var cachePaginationReady: Bool {
-        !busy && !cleaning
+        (!busy || canBrowseRetainedCacheReview) && !cleaning && !preparingCleanup && !confirmCleanup
             && settledCacheSearchRequest == CacheSearchRequest(query: cacheQuery, indexRevision: cacheSearchIndexRevision)
             && settledGroupingRequest == groupingRequest
+    }
+
+    private func appendCachePage(_ key: String, request: String, run: UUID, shown: Int, total: Int) {
+        guard cachePaginationReady, request == groupingRequest, run == cacheScanRun,
+              shown == min(reviewFolderVisibleCounts[key] ?? 50, total), shown < total else { return }
+        reviewFolderVisibleCounts[key] = min(total, shown + 50)
     }
 
     private var visibleReviewAppGroups: [PersonalCacheAppGroup] {
@@ -17064,6 +20034,8 @@ struct StorageReviewView: View {
         .frame(maxWidth: .infinity)
         .environment(\.elephantoControlSoundOnActivation, true)
         .preference(key: StorageWorkspaceOperationKey.self, value: cleaning || preparingCleanup || confirmCleanup)
+        .preference(key: CacheHeaderHomeKey.self, value: canReturnToCacheHome)
+        .onChange(of: cacheHomeRequest) { _ in returnToCacheHome() }
         .disabled(cacheCleanupCompletion != nil || preparingCleanup || confirmCleanup)
         .scrollDisabled(cacheCleanupCompletion != nil || preparingCleanup || confirmCleanup)
         .modifier(CacheCompletionBackdrop(isPresented: reviewOnly && cacheCleanupCompletion != nil))
@@ -17114,7 +20086,7 @@ struct StorageReviewView: View {
         cacheLayoutAndOverlays
         .task(id: cacheScopeKey + (fullPage && !workspaceIsVisible ? "#hidden" : "#visible")) {
             guard !cleaning, !fullPage || workspaceIsVisible else { return }
-            if loadOverviewOnEntry, fullPage, firstDirectCacheScan, !scanned {
+            if loadOverviewOnEntry || returnedToCacheHome, fullPage, firstDirectCacheScan, !scanned {
                 while !Task.isCancelled {
                     startCacheOverviewIfNeeded()
                     guard let owned = cacheOverviewTask else { return }
@@ -17213,6 +20185,21 @@ struct StorageReviewView: View {
             cacheSearchMatchesRevision += 1
             settledCacheSearchRequest = searchRequest
         }
+        .task(id: closeCacheSearchRequest) {
+            settledCloseCacheSearch = nil
+            closeCacheNames = []
+            guard let request = closeCacheSearchRequest else { return }
+            let index = cacheSearchIndex
+            let scopedFolders = locationFolders
+            let lookup = Task.detached(priority: .utility) {
+                index.closeNames(query: request.search.query, scopedFolders: scopedFolders)
+            }
+            let names = await withTaskCancellationHandler { await lookup.value }
+                onCancel: { lookup.cancel() }
+            guard !Task.isCancelled, closeCacheSearchRequest == request else { return }
+            closeCacheNames = names
+            settledCloseCacheSearch = request
+        }
     }
 
     private var cacheMapAndGroupPreparation: some View {
@@ -17251,6 +20238,7 @@ struct StorageReviewView: View {
             settledGroupingRequest = request
         }
         .task(id: visibleReviewAppGroups.map { $0.id + ":" + ($0.iconBundleIdentifier ?? "") }) {
+            guard nativeIconLookup else { return }
             let groups = visibleReviewAppGroups.filter {
                 !resolvedReviewIconRequests.contains($0.id + ":" + ($0.iconBundleIdentifier ?? ""))
             }
@@ -17307,7 +20295,7 @@ struct StorageReviewView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .dashboardCacheDidRefresh)) { notification in
             // Refresh a visible intro's read-only overview without entering detailed review.
-            if loadOverviewOnEntry, fullPage, firstDirectCacheScan {
+            if loadOverviewOnEntry || returnedToCacheHome, fullPage, firstDirectCacheScan {
                 guard workspaceIsVisible, !busy, !preparingCleanup, !confirmCleanup,
                       notification.object as? String == cacheScopeKey else { return }
                 startCacheOverviewIfNeeded(refresh: true)
@@ -17316,6 +20304,14 @@ struct StorageReviewView: View {
             guard !busy, !preparingCleanup, !confirmCleanup, notification.object as? String == cacheMemory.key(for: cacheRoot, allLocations: true, projectRoots: projectRoots),
                   let entry = cacheMemory.cached(for: cacheRoot, allLocations: true, projectRoots: projectRoots) else { return }
             applyCacheEntry(entry)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ElephantoCacheMutation.menuDidClean)) { event in
+            guard (event.object as? URL)?.standardizedFileURL == cacheRoot.standardizedFileURL else { return }
+            if reviewExpanded && workspaceIsVisible && !busy && !confirmCleanup && !preparingCleanup {
+                refreshCaches(trigger: .manual)
+            } else {
+                cacheSessionNeedsRescan = true
+            }
         }
         .task(id: storageRefreshID) { await refreshStorageMeasurement() }
     }
@@ -17336,15 +20332,13 @@ struct StorageReviewView: View {
             storageScanRun = run
             storageRefreshing = true
             defer { if storageScanRun == run { storageRefreshing = false } }
-            let startedAt = Date()
             let lookup = Task.detached(priority: .utility) { MacStorageSnapshot.load() }
             let result = await withTaskCancellationHandler { await lookup.value }
                 onCancel: { lookup.cancel() }
             guard !Task.isCancelled, storageScanRun == run else { return }
             storage = result
             if let result { DashboardCacheRefreshMemory.storageMeasurement = (result, Date()) }
-            await keepRefreshVisible(since: startedAt)
-            guard !Task.isCancelled, storageScanRun == run else { return }
+
     }
 
     @ViewBuilder private func storageCard(fillHeight: Bool = false) -> some View {
@@ -17602,6 +20596,7 @@ struct StorageReviewView: View {
         let protectedTint = ReviewPalette.protected(colorScheme)
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(formatted(total)).font(.system(size: 24, weight: .bold)).monospacedDigit()
+                .elephantoOdometer(Double(total))
             Text("of Cache")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(ElephantoSecondaryText())
             if lastKnown {
@@ -17641,6 +20636,7 @@ struct StorageReviewView: View {
                 Text("Protected or Blocked")
                 Spacer(minLength: 0)
                 Text((amounts.blockedReviewIncomplete ? "At least " : "") + formatted(amounts.blockedReviewBytes))
+                    .elephantoOdometer(Double(amounts.blockedReviewBytes))
                     .font(.system(size: 13, weight: .semibold)).monospacedDigit()
             }
             .font(.system(size: 12, weight: .medium))
@@ -17655,6 +20651,7 @@ struct StorageReviewView: View {
     private func overviewCacheAmount(_ title: String, bytes: Int64, tint: Color, detail: String, lastKnown: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(formatted(bytes)).font(.system(size: 20, weight: .bold)).monospacedDigit()
+                .elephantoOdometer(Double(bytes))
             Text(title).font(.system(size: 12, weight: .semibold))
             Text(detail).font(.system(size: 11)).foregroundStyle(ElephantoSecondaryText())
         }
@@ -17825,11 +20822,37 @@ struct StorageReviewView: View {
         }
     }
 
+    private var canReturnToCacheHome: Bool {
+        fullPage && reviewOnly && workspaceIsVisible && reviewExpanded && scanned
+            && !busy && !cleaning && !cleanupRefreshingTotals && !preparingCleanup && !confirmCleanup
+            && !cacheInspectingDocker && pendingCleanupOutcome == nil && cacheCleanupCompletion == nil
+    }
+
+    private func returnToCacheHome() {
+        guard canReturnToCacheHome else { return }
+        cancelCacheOverview()
+        resetCacheMap()
+        releaseCacheReviewResources()
+        cacheReviewResourcesReleased = false
+        allFolders = []; cacheManagedInventory = nil
+        cachePresentationRevision += 1
+        hasCacheMapMeasurement = false
+        expandedCacheSection = nil
+        if reviewLocations.isEmpty {
+            reviewLocations = Set(PersonalReviewLocation.cacheLocations.filter { $0 != .all })
+        }
+        initialCacheScanPending = false
+        scanned = false; firstDirectCacheScan = true; returnedToCacheHome = true
+        cacheScanFailed = false; cacheCardAmounts = nil; message = nil
+        cacheOverviewAccessValidated = false; cacheOverviewError = nil
+        startCacheOverviewIfNeeded()
+    }
+
     private func resetCacheMap() {
         guard !cleaning, !confirmCleanup, !cleanupRefreshingTotals else { return }
         activeCacheCategoryID = nil
         cacheMapFocusedID = nil
-        cacheQuery = ""; cacheSearchDraftHasText = false
+        cacheQuery = ""; cacheSearchDraft = ""
         stagedCacheSearch = nil
         cacheMapResetToken = UUID()
     }
@@ -17908,12 +20931,31 @@ struct StorageReviewView: View {
                         }
                         .modifier(CacheReviewMapSummaryVisibility(visible: cacheMapSummaryVisible))
                         if busy && !cleaning { cacheScanActivity }
-                        // Groups become meaningful only after a completed measurement.
-                        if scanned && !busy { cacheReviewContents }
+                        // During a manual rescan only the last settled inventory
+                        // is browsable. Fresh progress remains a read-only total.
+                        if scanned && (!busy || canBrowseRetainedCacheReview) {
+                            if busy {
+                                Text("Showing the previous scan while rescanning.")
+                                    .font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if cacheSearchIsPending {
+                                ElephantoSearchProgress(tint: ElephantoReadableTint.color(accent, for: colorScheme),
+                                    titleColor: StorageWorkspacePalette.ink(colorScheme),
+                                    title: "Searching cache folders…", marker: "cache-search-pending")
+                                    .frame(height: 158)
+                                    .modifier(StorageWorkspacePanel())
+                                    .transition(.identity)
+                            } else {
+                                cacheReviewContents
+                            }
+                        }
                         }
                     }.padding(.bottom, 1)
                         .frame(width: geometry.size.width, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(CacheScrollPageObserver(registry: cacheScrollPages, enabled: cachePaginationReady)
+                            .frame(width: 1, height: 1).allowsHitTesting(false))
                 }
                 .modifier(StorageWorkspacePageScrollViewport())
                 .overlay(NativeLayoutMarker("cache-workspace-scroll-viewport").allowsHitTesting(false))
@@ -17951,6 +20993,7 @@ struct StorageReviewView: View {
                         Text("Folders checked").font(.system(size: 12, weight: .medium))
                             .foregroundStyle(ElephantoSecondaryText())
                         Text((progress?.foldersChecked ?? 0).formatted())
+                            .elephantoOdometer(progress.map { Double($0.foldersChecked) }, localInStaticLayout: true)
                             .font(.system(size: 28, weight: .bold)).monospacedDigit()
                             .foregroundStyle(ReviewPalette.ink(colorScheme))
                     }
@@ -18007,6 +21050,7 @@ struct StorageReviewView: View {
                     CacheScanReadout(source: scanPresentation) { progress in
                         VStack(alignment: .trailing, spacing: 1) {
                             Text((progress?.foldersChecked ?? 0).formatted())
+                                .elephantoOdometer(progress.map { Double($0.foldersChecked) }, localInStaticLayout: true)
                                 .font(.system(size: 21, weight: .semibold, design: .rounded)).monospacedDigit()
                                 .foregroundStyle(StorageWorkspacePalette.ink(colorScheme))
                             Text("folders checked").font(.system(size: 10.5, weight: .medium))
@@ -18067,11 +21111,33 @@ struct StorageReviewView: View {
             }
             if !cacheQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack {
-                    Text("\(PersonalCacheSearch.visibleReviewMatches(folders).count) matching \(PersonalCacheSearch.visibleReviewMatches(folders).count == 1 ? "folder" : "folders") · hidden selections are kept")
+                    let matchCount = PersonalCacheSearch.visibleReviewMatches(folders).count
+                    if !cacheSearchIsPending {
+                        Text(visibleCloseCacheNames.isEmpty
+                            ? "\(matchCount) matching \(matchCount == 1 ? "folder" : "folders") · hidden selections are kept"
+                            : "No exact matches · hidden selections are kept")
+                    }
                     Spacer(minLength: 0)
                     KeyboardButton("Clear Search", systemImage: "xmark.circle") { cacheQuery = "" }
                         .elephantoPlainGlassButton().elephantoKeyboardFocusable()
                 }.font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+                if !cacheSearchIsPending, let request = closeCacheSearchRequest,
+                   request == settledCloseCacheSearch, !closeCacheNames.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Close matches").font(.system(size: 12)).foregroundStyle(ReviewPalette.mute(colorScheme))
+                        ForEach(closeCacheNames, id: \.self) { name in
+                            KeyboardButton {
+                                guard closeCacheSearchRequest == request, settledCloseCacheSearch == request else { return }
+                                cacheQuery = name
+                            } label: {
+                                Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 150)
+                            }
+                            .buttonStyle(ElephantoUtilityButtonStyle(textSize: 12))
+                            .elephantoKeyboardFocusable().keyboardControlLabel("Search Cache Review for \(name)")
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
             }
             if searchingCacheDuringScan { Text("Searching… · scan in progress").font(.system(size: 13)) }
         }
@@ -18246,8 +21312,13 @@ struct StorageReviewView: View {
 
     private var cacheSearchInput: some View {
         CacheSearchField(query: $cacheQuery, disabled: cleaning || confirmCleanup, workspace: fullPage,
-            onDraftChange: { cacheSearchDraftHasText = !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
-            resetToken: $cacheMapResetToken, stagedSearch: stagedCacheSearch, submitLabel: "Search Cache Review")
+            onDraftChange: { cacheSearchDraft = $0 },
+            onSubmitStateChange: { cacheSearchWaitsForSubmit = $0 },
+            resetToken: $cacheMapResetToken, stagedSearch: stagedCacheSearch, submitLabel: "Search Cache Review",
+            feedbackScope: "\(cacheScanRun):\(cacheSearchIndexRevision):" + reviewLocations.map(\.rawValue).sorted().joined(separator: ","),
+            settledEmpty: scanned && !busy && !scanUnavailable && !cacheScanFailed && !reviewLocations.isEmpty
+                && cachePaginationReady && folders.isEmpty && displayedManagedInventory == nil
+                && cacheCloseSearchFeedbackReady)
             .font(.system(size: 13)).padding(fullPage ? 0 : 4).frame(minHeight: 34)
             .background(fullPage ? Color.clear : ReviewPalette.canvas(colorScheme), in: RoundedRectangle(cornerRadius: 9))
     }
@@ -18838,23 +21909,26 @@ struct StorageReviewView: View {
                         .padding(.bottom, 3)
                         }
                         if reviewOnlyFolders.isEmpty && displayedManagedInventory == nil {
-                            if cacheSectionShowsEmptyState(ready: false) {
+                            if !busy && !reviewLocations.isEmpty && (scanUnavailable || cacheScanFailed) {
+                                ElephantoResultsRecoveryNotice(title: "Couldn’t measure cache folders",
+                                    detail: cacheScanFailed ? "The last measured sizes may be out of date. Rescan to check again."
+                                        : "Check that Elephanto can access the selected locations, then rescan.",
+                                    marker: "cache-review-unavailable-recovery", symbol: "folder.badge.questionmark", actionTitle: "Rescan",
+                                    actionEnabled: !cleaning && !cleanupRefreshingTotals && !preparingCleanup && !confirmCleanup) {
+                                        refreshCaches()
+                                    }
+                            } else if cacheSectionShowsEmptyState(ready: false) {
                                 cacheSectionEmptyState(ready: false)
                             } else {
-                            if cacheSectionHasNoRows(ready: false) && (scanUnavailable || cacheScanFailed) {
-                                cacheFolderReviewLabel("Folders could not be measured")
-                            }
-                            Text(busy ? "Previous scan found no review-only folders. Rescanning…"
-                                 : reviewLocations.isEmpty ? "Choose one or more locations to review."
-                                 : scanUnavailable ? "Locations could not be read. Try rescanning."
-                                 : cacheScanFailed ? "Scan failed. Last measured results may be out of date."
-                                 : !locationStatuses.isEmpty ? "No items to review in measured locations. Some locations could not be fully inspected."
-                                 : !cacheQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                 ? "No review-only folders match your search."
-                                 : !measurementComplete
-                                 ? "No optional cache contents found in readable locations. Some locations could not be read; rescan after granting access."
-                                 : "No optional cache contents found. Apps may recreate them; rescan to check again.")
-                                .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.mute(colorScheme))
+                                Text(busy ? "Previous scan found no review-only folders. Rescanning…"
+                                     : reviewLocations.isEmpty ? "Choose one or more locations to review."
+                                     : !locationStatuses.isEmpty ? "No items to review in measured locations. Some locations could not be fully inspected."
+                                     : !cacheQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                     ? "No review-only folders match your search."
+                                     : !measurementComplete
+                                     ? "No optional cache contents found in readable locations. Some locations could not be read; rescan after granting access."
+                                     : "No optional cache contents found. Apps may recreate them; rescan to check again.")
+                                    .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.mute(colorScheme))
                             }
                         }
                     }
@@ -18889,6 +21963,7 @@ struct StorageReviewView: View {
             if let cleanupSession {
                 CacheCleanupSessionView(outcome: cleanupSession, expanded: $showCleanupDetails,
                     scanning: busy || cleaning, ledgerURL: cleanupSavingsURL,
+                    trashStore: cleanupTrashStore, trashSizedByCleanup: cleanupTrashStore != nil,
                     collapseRequest: cleanupSummaryCollapseRequest, scanAgain: { refreshCaches() })
                     .padding(.horizontal, fullPage ? 0 : StorageReviewLayout.rowContentInset).padding(.vertical, 12)
             } else if let message {
@@ -19086,7 +22161,7 @@ struct StorageReviewView: View {
                             .overlay(NativeLayoutMarker("cache-group-icon-" + group.id).allowsHitTesting(false))
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
-                                Text(group.title).font(.system(size: isCategory ? 14 : 13, weight: .semibold))
+                                ElephantoSearchTyping.highlighted(group.title, query: cacheQuery).font(.system(size: isCategory ? 14 : 13, weight: .semibold))
                                     .lineLimit(1).truncationMode(.middle)
                                     .overlay(NativeLayoutMarker("cache-group-title-" + group.id).allowsHitTesting(false))
                                 if isCategory {
@@ -19217,14 +22292,16 @@ struct StorageReviewView: View {
                         inspectDocker: inspectLocalDockerStorage, cancelInspection: cancelManagedInspection)
                 }
                 if cachePaginationReady && visibleCount < childCount {
-                    KeyboardButton {
-                        reviewFolderVisibleCounts[key] = visibleCount + 50
-                    } label: {
+                    let request = groupingRequest
+                    let run = cacheScanRun
+                    let append = { appendCachePage(key, request: request, run: run, shown: visibleCount, total: childCount) }
+                    KeyboardButton(action: append) {
                         ElephantoIconLabel(title: "Show next \(min(50, childCount - visibleCount)) \(group.id.hasPrefix("category:") ? "apps" : "folders") (\(visibleCount) of \(childCount) shown)", systemImage: "plus.circle")
                     }
                     .buttonStyle(ElephantoUtilityButtonStyle(tint: accent, textSize: 12))
                     .elephantoKeyboardFocusable()
                     .keyboardControlLabel("Show more \(group.title) folders")
+                    .background(CacheScrollPageFooter(registry: cacheScrollPages, append: append).allowsHitTesting(false))
                     .padding(.leading, 44).padding(.vertical, 8)
                 }
             }
@@ -19307,7 +22384,7 @@ struct StorageReviewView: View {
             onCancel: cancelCleanupConfirmation, onConfirm: {
                 guard confirmationRun == run, !cleanupConfirmationAccepted, !busy,
                       !pendingCleanup.isEmpty || pendingCleanupOutcome != nil else { return }
-                cleanupConfirmedAt = ProcessInfo.processInfo.systemUptime
+                markCleanupConfirmed()
                 if preparingCleanup {
                     // Accept the click immediately; execution still waits for
                     // current root checks and can be cancelled until they finish.
@@ -19327,7 +22404,13 @@ struct StorageReviewView: View {
         }
     }
 
+    private func markCleanupConfirmed() {
+        cleanupConfirmedAt = ProcessInfo.processInfo.systemUptime
+        cleanupTrashStore?.beginCacheCleanupSizing(confirmationRun)
+    }
+
     private func cancelCleanupConfirmation() {
+        if !cleaning { cleanupTrashStore?.endCacheCleanupSizing(confirmationRun) }
         if cleanupPreparationStarted != nil || !pendingCleanup.isEmpty {
             let elapsed = cleanupPreparationStarted.map { max(0, ProcessInfo.processInfo.systemUptime - $0) } ?? cleanupPreparationSeconds
             PersonalCacheCleanupMetrics.record(operation: confirmationRun, phase: "confirmationCancelled",
@@ -19364,9 +22447,10 @@ struct StorageReviewView: View {
     }
 
     private func cleanSelectedButton(empty: Bool, selectedBytes: Int64, includesDownloads: Bool) -> some View {
-        let disabled = busy || !scanned || cacheScanFailed || empty
+        let disabled = busy || !scanned || cacheScanFailed || empty || !visibleCloseCacheNames.isEmpty
         return KeyboardButton {
             // Read the current eligible identities again at activation.
+            guard visibleCloseCacheNames.isEmpty else { return }
             requestSelectedCleanup(selectedFolders)
         } label: {
             ElephantoWorkingActionLabel(title: cleaning && !cleanupRefreshingTotals
@@ -19463,14 +22547,16 @@ struct StorageReviewView: View {
                 }
                 .padding(.leading, 16)
                 if cachePaginationReady && visibleCount < groups.count {
-                    KeyboardButton {
-                        reviewFolderVisibleCounts[key] = visibleCount + 50
-                    } label: {
+                    let request = groupingRequest
+                    let run = cacheScanRun
+                    let append = { appendCachePage(key, request: request, run: run, shown: visibleCount, total: groups.count) }
+                    KeyboardButton(action: append) {
                         ElephantoIconLabel(title: "Show next \(min(50, groups.count - visibleCount)) apps", systemImage: "plus.circle")
                     }
                     .buttonStyle(ElephantoUtilityButtonStyle(tint: accent, textSize: 12))
                     .elephantoKeyboardFocusable()
                     .keyboardControlLabel("Show more ready \(category.title) apps")
+                    .background(CacheScrollPageFooter(registry: cacheScrollPages, append: append).allowsHitTesting(false))
                     .padding(.leading, 44).padding(.vertical, 8)
                 }
             }
@@ -19591,7 +22677,7 @@ struct StorageReviewView: View {
                 ?? "Mark \(folder.name) as Reviewed. Only checked folders are submitted for cleanup checks and confirmation."
         return VStack(alignment: .leading, spacing: 0) {
         KeyboardButton {
-            if selectable && !cleaning {
+            if selectable && !busy && !cleaning && !confirmCleanup {
                 if folder.canClean { selection = PersonalCacheSelection.toggling(folder, in: selection) }
                 else if !reviewedSelection.insert(folder.id).inserted { reviewedSelection.remove(folder.id) }
             }
@@ -19619,13 +22705,13 @@ struct StorageReviewView: View {
                         .background(itemTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
                         .overlay(NativeLayoutMarker("cache-compact-app-icon-" + folder.id).allowsHitTesting(false))
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(folder.displayName ?? folder.name)
+                        ElephantoSearchTyping.highlighted(folder.displayName ?? folder.name, query: cacheQuery)
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .overlay(NativeLayoutMarker("cache-compact-app-title-" + folder.id).allowsHitTesting(false))
                         HStack(spacing: 6) {
-                            FolderPathBreadcrumbLabel(path: physicalParent.path, title: "Cache location", tint: itemTint)
+                            FolderPathBreadcrumbLabel(path: physicalParent.path, title: "Cache location", tint: itemTint, searchQuery: cacheQuery)
                                 .font(.system(size: 12)).foregroundStyle(ElephantoSecondaryText())
                                 .lineLimit(1).truncationMode(.middle)
                                 .quickHelp(physicalParent.path)
@@ -19733,7 +22819,7 @@ struct StorageReviewView: View {
     }
 
     private func startCacheOverviewIfNeeded(refresh: Bool = false) {
-        guard loadOverviewOnEntry, fullPage, workspaceIsVisible, !scanned, !busy,
+        guard loadOverviewOnEntry || returnedToCacheHome, fullPage, workspaceIsVisible, !scanned, !busy,
               refresh || !cacheOverviewAccessValidated,
               (!cacheOverviewLoading || cacheOverviewTask?.isCancelled == true),
               refresh || cacheOverviewError == nil else { return }
@@ -19756,6 +22842,11 @@ struct StorageReviewView: View {
             let identity: LargeReviewTrash.Identity
             switch access {
             case .failure(let error):
+                if returnedToCacheHome {
+                    cacheOverview = nil; cacheOverviewAccessValidated = false
+                    cacheOverviewError = StorageAccessGuidance.rootFailure(fullDiskAccess: fullDiskAccess, cacheReview: true)
+                    return
+                }
                 await handleCacheOverviewFailure(error, run: run)
                 return
             case .success(let value): identity = value
@@ -19777,6 +22868,13 @@ struct StorageReviewView: View {
                     memory.invalidateScope(root: root, projectRoots: projects)
                     cacheOverview = nil; cacheOverviewAccessValidated = false
                 }
+            }
+            // A deliberate Home return only revalidates an existing overview.
+            // A missing or changed snapshot must wait for an explicit Scan cache.
+            guard !returnedToCacheHome else {
+                cacheOverview = nil; cacheOverviewAccessValidated = false
+                cacheOverviewError = "Choose Scan cache to measure these folders."
+                return
             }
             var outcome = await memory.scan(root: root, force: false, allLocations: true, projectRoots: projects)
             for retry in 1...3 {
@@ -19849,10 +22947,11 @@ struct StorageReviewView: View {
 
     private func cancelCacheScan() {
         guard busy, !cleaning, !preparingCleanup, !confirmCleanup else { return }
+        let cancelledRun = cacheScanRun
         cacheScanRun = UUID()
+        cacheMemory.cancelScan(root: cacheRoot, allLocations: true, projectRoots: projectRoots, consumerID: cancelledRun)
         cacheRefreshTask?.cancel()
         cacheRefreshTask = nil
-        cacheMemory.cancelScan(root: cacheRoot, allLocations: true, projectRoots: projectRoots)
         busy = false
         message = scanned ? "Scan cancelled. Previous results are kept." : "Scan cancelled. Select Scan to try again."
     }
@@ -19879,7 +22978,7 @@ struct StorageReviewView: View {
         let memory = cacheMemory
         scanPresentation.receive(.init(measuredBytes: 0, foldersChecked: 0), visible: parentIsVisible)
         let outcome = await memory.scan(root: root, force: force, allLocations: true, projectRoots: projects,
-            minimumDuration: fullPage && reviewOnly ? 0 : 0.6, progress: { progress in
+            consumerID: run, progress: { progress in
             Task { @MainActor in
                 guard cacheScanRun == run, busy else { return }
                 scanPresentation.receive(progress, visible: parentIsVisible)
@@ -19893,16 +22992,10 @@ struct StorageReviewView: View {
         if case .success = outcome, fullPage, reviewOnly {
             memory.markReviewScanCompleted(for: root, allLocations: true, projectRoots: projects)
             firstDirectCacheScan = false
+            returnedToCacheHome = false
         }
         busy = false
 
-    }
-
-    private func keepRefreshVisible(since startedAt: Date) async {
-        let remaining = max(0, 0.6 - Date().timeIntervalSince(startedAt))
-        if remaining > 0 {
-            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
-        }
     }
 
     private func applyCacheEntry(_ entry: DashboardCacheRefreshMemory.Entry) {
@@ -19920,6 +23013,7 @@ struct StorageReviewView: View {
         // Keep the review and confirmation on the same measurement while the
         // modal is open. Shared scans continue; cancellation applies the latest.
         guard !confirmCleanup else { return }
+        let preserveBrowse = busy && canBrowseRetainedCacheReview
         activeCacheCategoryID = nil
         switch outcome {
         case .success(let snapshot):
@@ -19940,7 +23034,7 @@ struct StorageReviewView: View {
             readableLocations = snapshot.readableLocations
             scanned = true
             hasCacheMapMeasurement = true
-            if fullPage { cleanableExpanded = false; reviewOnlyExpanded = false }
+            if fullPage && !preserveBrowse { cleanableExpanded = false; reviewOnlyExpanded = false }
             message = nil
         case .failure(let error):
             // Retain the last review and selection if a refresh temporarily fails.
@@ -19983,6 +23077,7 @@ struct StorageReviewView: View {
         cacheSearchIndex = PersonalCacheSearch.Index(); cacheSearchIndexRevision += 1
         cacheSearchMatches = []; cacheSearchMatchesRevision += 1
         settledCacheSearchRequest = nil; settledGroupingRequest = nil
+        settledCloseCacheSearch = nil; closeCacheNames = []
         reviewAppGroups = []; cleanCategoryAppGroups = [:]
         reviewAppIcons = [:]; resolvedReviewIconRequests = []
         selection = []; reviewedSelection = []; expandedReviewApps = []; expandedCategories = []
@@ -20096,7 +23191,7 @@ struct StorageReviewView: View {
                         cleanPending()
                     } else if let cleanupConfirmation {
                         if cleanupConfirmation(folders) {
-                            cleanupConfirmedAt = ProcessInfo.processInfo.systemUptime
+                            markCleanupConfirmed()
                             cleanPending()
                         }
                         else {
@@ -20126,7 +23221,7 @@ struct StorageReviewView: View {
             let approved = cleanupConfirmation(originalSelection)
             guard confirmationRun == run, pendingCleanupOutcome != nil else { return }
             if approved {
-                cleanupConfirmedAt = ProcessInfo.processInfo.systemUptime
+                markCleanupConfirmed()
                 publishPreparedCleanupOutcome()
             } else { cancelCleanupConfirmation() }
         } else { confirmCleanup = true }
@@ -20134,6 +23229,7 @@ struct StorageReviewView: View {
 
     private func publishPreparedCleanupOutcome() {
         guard let prepared = pendingCleanupOutcome, let confirmedAt = cleanupConfirmedAt else { return }
+        cleanupTrashStore?.endCacheCleanupSizing(confirmationRun)
         var outcome = prepared.result
         outcome.requestedBytes = cleanupConfirmationSnapshot?.estimatedBytes
         outcome.timing = .init(preparationSeconds: cleanupPreparationSeconds,
@@ -20155,8 +23251,18 @@ struct StorageReviewView: View {
     }
 
     private func cleanPending() {
+        let sizingRun = confirmationRun
+        let trashSizing = cleanupTrashStore
         guard !preparingCleanup, !busy, scanned, !cacheScanFailed, !pendingCleanup.isEmpty,
-              pendingCleanup.allSatisfy(\.measurementComplete) else { return }
+              pendingCleanup.allSatisfy(\.measurementComplete) else {
+            trashSizing?.endCacheCleanupSizing(sizingRun)
+            return
+        }
+        guard ElephantoCacheMutation.shared.acquire() else {
+            trashSizing?.endCacheCleanupSizing(sizingRun)
+            message = "Cache cleanup is already running. Review the selection again when it finishes."
+            return
+        }
         busy = true
         cleaning = true
         cacheCleanupCompletion = nil
@@ -20183,9 +23289,11 @@ struct StorageReviewView: View {
         let store = makePersonalReviewStore()
         let beforeOperation = beforeCleanupOperation
         let savingsURL = cleanupSavingsURL
+        let mutationRoot = baseCacheRoot
         let moves = OSAllocatedUnfairLock(initialState: PersonalCacheCleanupMetrics.TrashMoves(confirmedAt: confirmedAt))
         Task {
             defer {
+                ElephantoCacheMutation.shared.release()
                 if cleanupRun == run {
                     cleanupRefreshingTotals = false; cleaning = false; busy = false; confirmCleanup = false
                     if !parentIsVisible { releaseDisappearedCacheResources() }
@@ -20206,6 +23314,15 @@ struct StorageReviewView: View {
                             cleanupMovedBytes = max(cleanupMovedBytes, bytes)
                         }
                     })
+                }
+                await MainActor.run {
+                    // Verify after the last move, without waiting for the receipt
+                    // or for the selected cache folders to be refreshed.
+                    trashSizing?.endCacheCleanupSizing(sizingRun)
+                    if cleaned.didMoveToTrash {
+                        ElephantoCacheMutation.shared.recordMove(at: mutationRoot, fromMenu: false)
+                        ElephantoSoundPlayer.playTrashMoved(didMove: true)
+                    }
                 }
                 var outcome = preparation?.combining(cleaned) ?? cleaned
                 // Preserve what the owner actually confirmed; the validated

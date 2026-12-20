@@ -357,6 +357,7 @@ extension RemindersContentView {
                             Text(checking ? (feedback?.message ?? "Checking folders…") : action.title)
                         }
                     }.buttonStyle(DashboardDetailButtonStyle(tint: Color(red: 0.68, green: 0.33, blue: 0.03), prominent: action == .retryBackup || action == .retryArchive, fillsWidth: true))
+                        .elephantoRetryControlGlass(when: action.usesRetryGlass && !checking, radius: 8)
                         .background(NativeLayoutMarker("dashboard-recovery-action-" + action.rawValue))
                         .elephantoKeyboardFocusable().keyboardControlLabel(checking ? (feedback?.message ?? "Checking folders…") : action.title)
                         .quickHelp(action.hoverHelp)
@@ -369,8 +370,7 @@ extension RemindersContentView {
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(NativeLayoutMarker("dashboard-recovery-target-" + String(index)))
-            .background(Color.orange.opacity(colorScheme == .dark ? 0.09 : 0.055), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.30)))
+            .elephantoInlineNoticeSurface(.caution, radius: 10)
     }
 
     private var dashboardDetailActions: some View {
@@ -440,8 +440,6 @@ struct DashboardPreviewFolderAccessNotice: View {
     let openSettings: () -> Void
     var feedback: BackupController.FolderCheckFeedback? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: "lock.fill")
@@ -474,8 +472,7 @@ struct DashboardPreviewFolderAccessNotice: View {
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(colorScheme == .dark ? 0.10 : 0.055),
-                    in: RoundedRectangle(cornerRadius: 17))
+        .elephantoInlineNoticeSurface(.caution, radius: 17)
     }
 }
 

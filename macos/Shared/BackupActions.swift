@@ -83,6 +83,7 @@ struct InstalledScheduleStatusBadge: View {
     @Environment(\.elephantoAccentTheme) private var accentTheme
     @Environment(\.colorScheme) private var scheme
     let presentation: InstalledScheduleStatusPresentation
+    var completionCue: ElephantoCheckmarkCue? = nil
     @State private var isHovered = false
     private var motion = ElephantoMotion()
 
@@ -90,10 +91,8 @@ struct InstalledScheduleStatusBadge: View {
         HStack(spacing: 7) {
             Group {
                 if presentation.usesAppAccent {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(accentTheme.onFill(for: scheme), accentTheme.fill(for: scheme))
+                    ElephantoDrawnCheckmark(size: 16, ink: accentTheme.onFill(for: scheme),
+                        fill: accentTheme.fill(for: scheme), cue: completionCue)
                 } else {
                     Image(systemName: presentation.icon).foregroundStyle(presentation.color)
                 }
@@ -148,7 +147,8 @@ struct PauseScheduleOptionsView: View {
                     Text(pauseOption.rawValue).tag(pauseOption)
                 }
             }
-            .pickerStyle(.segmented).elephantoNativeControlGlass()
+            .pickerStyle(.segmented)
+            .elephantoNativeControlGlass()
             .elephantoClickableShape(cornerRadius: 6)
             .keyboardControlLabel("Pause option")
             .labelsHidden()
@@ -470,7 +470,8 @@ extension RemindersContentView {
             isStopped: controller.selectedScheduleIsStopped,
             green: green
         )
-        return InstalledScheduleStatusBadge(presentation: presentation)
+        return InstalledScheduleStatusBadge(presentation: presentation,
+            completionCue: controller.scheduleSavedCheck)
     }
 
     @ViewBuilder

@@ -98,6 +98,23 @@ their vertical inset to 10 pt while expanded body-bottom spacing stays at 12 pt.
 Restore points uses tighter grouping and row padding without reducing font,
 icon, selection-button or archive-link target sizes.
 
+Standalone inline errors and cautions use a shaded notice with one inset
+border: red for a failed operation, amber for a caution or recovery guidance.
+Use `elephantoInlineNoticeSurface` from `Shared/PanelStyle.swift` around existing
+content and controls; keep related messages in one notice, not stacked frames.
+Semantic icon and text convey the outcome without relying on tint. Keep opaque
+shades and visible borders with Reduce Transparency, without reflection, and
+retain stronger edges with Increase Contrast. Respect the existing size and
+focus order of field validation; its small notice can add paint without
+changing the field lane. Success states, neutral statuses, destructive actions,
+and separately styled native confirmation dialogs do not borrow warning styling.
+Use Search's accented glass for explicit Retry/Check again controls inside
+recovery paths. The compact dialog style can opt in directly. Controls with
+established native or custom geometry use `elephantoRetryControlGlass` so their
+size, contrast, border, disabled state and interaction do not change. Normal
+glass and Reduce Transparency keep the existing solid bezel. A neutral Scan,
+successful Copy, and Cancel or Stop must not inherit Retry styling.
+
 | Page | File |
 | --- | --- |
 | Dashboard | `Features/Dashboard/DashboardView.swift` |
@@ -207,6 +224,13 @@ moving or deleting prior archives.
 responsive results popover, location and file-type filters, Spotlight query
 lifecycle, mounted-device discovery, app navigation results, and Finder actions.
 Search terms and results remain in memory and are never persisted.
+A fully gathered empty header search can use one optional Spotlight pass for
+unquoted words of 6–24 letters, using local Home metadata or eligible plan
+roots within Home only. It compares one changed, missing, extra or reversed
+adjacent letter against complete filename words. It considers at most 128
+candidates and stops gathering after 550 ms; this does not cap exact search.
+Quoted, path-like, and dedicated external/iCloud searches remain literal.
+Hidden plans suppress suggestions. Local workspace filters are unchanged.
 
 The shared Search header uses a native `NSSearchField` with recent-search menus
 and automatic completion disabled. An explicit native editing binding supports
@@ -222,6 +246,20 @@ appearance, final frame and native content layout while hidden. Child-window
 attachment happens last because AppKit can make a child visible immediately.
 Deferred layout callbacks respect dismissal and cannot publish a queued popup
 after Search closes.
+
+Explorer search keeps the measured rows authoritative. A separate background
+shortlist runs only after the current exact search has settled empty, and only
+against the current measured location, category and size floor. It uses a shared
+one-edit matcher, bounded by 8,192 inspected records, a cooperative 100 ms budget,
+and six suggestions. Applications validate matching, measured direct children
+as unchanged local app bundles; Duplicates supplies only already verified copies;
+AI Models can match its measured display names. Close matches are search
+refinements, not selectable results: activation applies the real name to the
+literal field. Map geometry, cleanup identities and counters stay exact. Changing
+scope or rescanning invalidates the suggestions, and a truncated or incomplete
+fallback does not produce a definitive no-results cue. The shared header
+continues to use its own scoped Spotlight policy; local Explorer suggestions
+start neither a scanner nor a Spotlight query.
 
 `Navigation/Sidebar.swift` owns a fixed 96-point icon sidebar. Expanded mode and its persisted toggle are removed; every page and Help retains named keyboard controls and immediate hover tips. Update dialogs center in the same detail canvas. `Navigation/DetailRouting.swift`
 selects the page and renders the shared page header.

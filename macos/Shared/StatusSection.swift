@@ -15,7 +15,16 @@ struct ArchivalStatusNotice: View {
             }
             .foregroundStyle(status.phase == .failed ? Color.red : .orange)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(8).background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            .padding(8)
+            .background {
+                if status.phase == .failed {
+                    Color.clear.elephantoInlineNoticeSurface(.failure, radius: 8)
+                } else if status.phase == .running {
+                    RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.06))
+                } else {
+                    Color.clear.elephantoInlineNoticeSurface(.caution, radius: 8)
+                }
+            }
             .accessibilityElement(children: .combine).accessibilityIdentifier("archival-status-notice")
         }
     }
@@ -29,6 +38,7 @@ struct SourceAccessNoticeAction: Identifiable {
     var help: String = ""
     var enabled = true
     var isChecking = false
+    var isRetry = false
     let perform: () -> Void
 }
 
@@ -53,6 +63,8 @@ struct SourceAccessFolderRow: View {
 /// One warning surface and icon column for Source recovery on every route.
 struct SourceAccessWarningSurface<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let embedded: Bool
     let content: Content
 
@@ -77,16 +89,10 @@ struct SourceAccessWarningSurface<Content: View>: View {
         .background {
             if embedded {
                 // The containing status panel owns its outer clip and border.
-                Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.075)
+                ElephantoInlineNoticeSeverity.caution.fill(for: colorScheme, solid: reduceTransparency || contrast == .increased)
+                    .elephantoBalancedGlass(tint: .orange, surface: .band)
             } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.075))
-            }
-        }
-        .overlay {
-            if !embedded {
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.orange.opacity(colorScheme == .dark ? 0.38 : 0.28), lineWidth: 1)
+                Color.clear.elephantoInlineNoticeSurface(.caution, radius: 12)
             }
         }
     }
@@ -126,6 +132,7 @@ struct SourceAccessRecoveryNotice: View {
                             }.fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(ElephantoUtilityButtonStyle(tint: .blue, controlHeight: 28))
+                        .elephantoRetryControlGlass(when: action.isRetry && !action.isChecking, radius: 7)
                         .fixedSize(horizontal: true, vertical: false).disabled(!action.enabled)
                         .elephantoKeyboardFocusable().keyboardControlLabel(action.keyboardLabel ?? action.title)
                         .quickHelp(action.help)
@@ -187,7 +194,7 @@ struct BackupFailureNotice: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: includesAttentionLabel ? "exclamationmark.triangle.fill" : reason.icon)
                     .elephantoIconHoverFeedback()
-                    .foregroundStyle(ElephantoReadableTint(.orange))
+                    .foregroundStyle(ElephantoInlineNoticeSeverity.failure.ink(for: colorScheme))
                     .accessibilityHidden(true)
                 heading
                     .font(.subheadline.weight(.semibold))
@@ -214,13 +221,15 @@ struct BackupFailureNotice: View {
         // Accept the card's proposed width even for long diagnostic paths.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .elephantoInlineNoticeSurface(.failure, radius: 10)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("backupFailureReason")
     }
 }
 
 extension BackupRecoveryAction {
+    var usesRetryGlass: Bool { self == .retryAccess || self == .retryBackup || self == .retryArchive }
+
     var hoverHelp: String {
         switch self {
         case .checkFolders: return "Check whether the saved source and destination folders are available again."
@@ -284,7 +293,7 @@ struct BackupRecoveryControls: View {
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(BackupRecoveryButtonStyle())
+                .buttonStyle(BackupRecoveryButtonStyle(usesRetryGlass: action.usesRetryGlass))
                 .foregroundStyle((action == .checkFolders || action == .retryAccess) && folderCheck?.isChecking == true ? Color.primary : isWorking && action != .openLogs && action != .accessSettings && action != .serviceSettings ? Color.secondary : scheme == .dark ? Color(red: 0.88, green: 0.93, blue: 1) : Color(red: 0.13, green: 0.31, blue: 0.57))
                 .elephantoKeyboardFocusable()
                 .controlSize(.small)
@@ -302,7 +311,13 @@ struct BackupRecoveryControls: View {
                 Text(folderCheck.message).fixedSize(horizontal: false, vertical: true)
             }
             .font(.caption)
-            .foregroundStyle(folderCheck.hasUnavailableFolders ? Color.orange : folderCheck.action == .retryAccess ? Color.secondary : .green)
+            .foregroundStyle(folderCheck.hasUnavailableFolders ? ElephantoInlineNoticeSeverity.caution.ink(for: scheme)
+                : folderCheck.action == .retryAccess ? ElephantoSecondaryText.color(for: scheme) : .green)
+            .background {
+                if folderCheck.hasUnavailableFolders {
+                    Color.clear.elephantoInlineNoticeSurface(.caution, radius: 4, horizontalPaintOutset: 2)
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(folderCheck.message)
             .accessibilityIdentifier("folder-check-feedback")
@@ -315,6 +330,7 @@ struct BackupRecoveryControls: View {
 /// mouse, keyboard and accessibility activation. Other unavailable actions use
 /// the explicit secondary foreground supplied by their recovery state.
 private struct BackupRecoveryButtonStyle: ButtonStyle {
+    let usesRetryGlass: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
@@ -330,8 +346,11 @@ private struct BackupRecoveryButtonStyle: ButtonStyle {
     }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .elephantoBalancedGlass(radius: 6)
+            .background {
+                if !usesRetryGlass { ElephantoBalancedGlass(tint: .accentColor, radius: 6, surface: .row, drawsOutline: false) }
+            }
             .background(surface(pressed: configuration.isPressed), in: RoundedRectangle(cornerRadius: 6))
+            .elephantoRetryControlGlass(when: usesRetryGlass)
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
                 scheme == .dark ? Color.white.opacity(0.14) : Color(red: 0.75, green: 0.82, blue: 0.92), lineWidth: 0.75)
                 .allowsHitTesting(false))
@@ -851,6 +870,7 @@ extension RemindersContentView {
                     ElephantoWorkingActionLabel(title: working ? (activeTitle ?? controller.manualBackupProgressTitle) : "Retry",
                           systemImage: "arrow.clockwise", working: working)
                 }
+                .elephantoRetryControlGlass(when: !working)
                 .elephantoKeyboardFocusable()
                 .controlSize(.small)
                 .disabled(controller.isWorking || !controller.selectedScheduleCanRunManually)
@@ -1063,6 +1083,7 @@ extension RemindersContentView {
                         .init(id: action.rawValue, title: action.title, icon: action.icon, help: action.hoverHelp,
                             enabled: !controller.isWorking || action == .accessSettings || action == .openLogs,
                             isChecking: action == .retryAccess && controller.folderCheckFeedback(for: nil)?.isChecking == true,
+                            isRetry: action.usesRetryGlass,
                             perform: { performBackupRecovery(action, target: nil) })
                     })
                 .background(NativeLayoutMarker("common-source-access-recovery"))

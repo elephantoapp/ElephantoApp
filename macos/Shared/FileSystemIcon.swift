@@ -45,14 +45,24 @@ struct FinderFolderLink: View {
     var fillsAvailableWidth = true
     var breadcrumbTint: Color? = nil
     var usesBreadcrumbs = true
+    var revealsParentOnChevronHover = false
     let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
+        if revealsParentOnChevronHover && fillsAvailableWidth {
+            RestoreArchiveBreadcrumbLineHost(alignment: alignment) { linkControl }
+        } else {
+            linkControl.frame(maxWidth: fillsAvailableWidth ? .infinity : nil, minHeight: 20, alignment: alignment)
+        }
+    }
+
+    private var linkControl: some View {
         KeyboardButton(action: open) {
             Group {
                 if usesBreadcrumbs, !path.isEmpty {
-                    FolderPathBreadcrumbLabel(path: path, title: title, tint: breadcrumbTint ?? tint)
+                    FolderPathBreadcrumbLabel(path: path, title: title, tint: breadcrumbTint ?? tint,
+                                              revealsParentOnChevronHover: revealsParentOnChevronHover)
                 } else {
                     Text(path.isEmpty ? "No folder selected" : (displayText ?? path))
                         .foregroundStyle(hovering && !path.isEmpty ? AnyShapeStyle(tint)
@@ -66,15 +76,51 @@ struct FinderFolderLink: View {
             .onHover { hovering = $0 }
             .modifier(FinderPathCursor(enabled: !path.isEmpty))
         }
+        // The archive breadcrumb owns one shade across the entire sliding path.
+        // A second hover fill would stop at the compact Finder button's edge.
+        .customHoverHighlight(when: revealsParentOnChevronHover && usesBreadcrumbs && !path.isEmpty)
         .buttonStyle(.plain)
         .elephantoKeyboardFocusable()
         .environment(\.elephantoControlSoundOnActivation, true)
         .disabled(path.isEmpty)
         .keyboardControlLabel(accessibilityLabelOverride ?? ("Open " + title + " folder in Finder"))
         .accessibilityValue(path)
-        .quickHelp(path.isEmpty ? "No folder selected" : "Open " + path + " in Finder")
-        // Extra row space belongs to layout, not the mouse/keyboard/help target.
-        .frame(maxWidth: fillsAvailableWidth ? .infinity : nil, minHeight: 20, alignment: alignment)
+        .quickHelp(revealsParentOnChevronHover ? "" : (path.isEmpty ? "No folder selected" : "Open " + path + " in Finder"))
+        .accessibilityHint(revealsParentOnChevronHover
+            ? "Containing folder: " + (path as NSString).deletingLastPathComponent
+            : (path.isEmpty ? "No folder selected" : "Open " + path + " in Finder"))
+    }
+}
+
+private struct RestoreArchiveBreadcrumbLine {
+    let coordinate: Namespace.ID
+    let width: CGFloat
+}
+private struct RestoreArchiveBreadcrumbLineKey: EnvironmentKey {
+    static let defaultValue: RestoreArchiveBreadcrumbLine? = nil
+}
+private extension EnvironmentValues {
+    var restoreArchiveBreadcrumbLine: RestoreArchiveBreadcrumbLine? {
+        get { self[RestoreArchiveBreadcrumbLineKey.self] }
+        set { self[RestoreArchiveBreadcrumbLineKey.self] = newValue }
+    }
+}
+
+/// Allocate the existing spare line space outside the Finder button. It
+/// supplies paint coordinates only, not an expanded action or a size request
+/// for any of the adaptive breadcrumb candidates.
+private struct RestoreArchiveBreadcrumbLineHost<Content: View>: View {
+    let alignment: Alignment
+    @ViewBuilder let content: () -> Content
+    @Namespace private var coordinate
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        content()
+            .environment(\.restoreArchiveBreadcrumbLine, RestoreArchiveBreadcrumbLine(coordinate: coordinate, width: width))
+            .frame(maxWidth: .infinity, minHeight: 20, alignment: alignment)
+            .coordinateSpace(name: coordinate)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
@@ -83,7 +129,14 @@ struct FolderPathBreadcrumbLabel: View {
     let path: String
     var title = "Folder"
     var tint: Color = .accentColor
+    var revealsParentOnChevronHover = false
+    var searchQuery = ""
+    private var segmentQuery: String { searchQuery.replacingOccurrences(of: "/", with: " ") }
     @Environment(\.colorScheme) private var colorScheme
+    private var parentPath: String { (path as NSString).deletingLastPathComponent }
+    private var offersParentReveal: Bool {
+        revealsParentOnChevronHover && !parentPath.isEmpty && components.count > 1
+    }
 
     private var components: [String] {
         let parts = (path as NSString).pathComponents.filter { $0 != "/" }
@@ -110,19 +163,23 @@ struct FolderPathBreadcrumbLabel: View {
             if !parents.isEmpty {
                 hierarchy(["…"], current: folders.last ?? path)
             }
-            currentFolder(folders.last ?? path)
+            if offersParentReveal {
+                finalArchiveSegment(folders.last ?? path)
+            } else {
+                currentFolder(folders.last ?? path)
+            }
         }
         .background(NativeLayoutMarker("folder-breadcrumb-leading-" + title))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(path)
         .accessibilityValue(path)
-        .quickHelp(path)
+        .quickHelp(offersParentReveal ? "" : path)
     }
 
     private func hierarchy(_ parents: [String], current: String) -> some View {
         HStack(spacing: 5) {
-            ForEach(Array(parents.enumerated()), id: \.offset) { _, folder in
-                Text(folder)
+            ForEach(Array(parents.enumerated()), id: \.offset) { index, folder in
+                ElephantoSearchTyping.highlighted(folder, query: folder == "…" ? "" : segmentQuery)
                     .foregroundStyle(ElephantoSecondaryText())
                     .padding(.horizontal, folder == "…" ? 5 : 0)
                     .padding(.vertical, folder == "…" ? 2 : 0)
@@ -132,26 +189,220 @@ struct FolderPathBreadcrumbLabel: View {
                                 .fill(tint.opacity(colorScheme == .dark ? 0.14 : 0.07))
                         }
                     }
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(ElephantoSecondaryText())
+                if !offersParentReveal || index < parents.count - 1 {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(ElephantoSecondaryText())
+                }
             }
-            currentFolder(current)
+            if offersParentReveal {
+                finalArchiveSegment(current)
+            } else {
+                currentFolder(current)
+            }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func currentFolder(_ name: String) -> some View {
-        Text(name)
+    private func finalArchiveSegment(_ current: String) -> some View {
+        RestoreArchiveParentBreadcrumb(parentPath: parentPath, tint: tint,
+            filenameMarker: "folder-breadcrumb-current-" + title,
+            filename: currentFolder(current, marksLayout: false, drawsChip: false))
+            .id(path)
+    }
+
+    private func currentFolder(_ name: String, marksLayout: Bool = true, drawsChip: Bool = true) -> some View {
+        ElephantoSearchTyping.highlighted(name, query: segmentQuery)
             .fontWeight(.semibold)
             .foregroundStyle(colorScheme == .dark ? ElephantoReadableTint.color(tint, for: .dark) : tint)
             .lineLimit(1).truncationMode(.middle)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(tint.opacity(colorScheme == .dark ? 0.19 : 0.09))
+                if drawsChip {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(tint.opacity(colorScheme == .dark ? 0.19 : 0.09))
+                }
             }
-            .overlay(NativeLayoutMarker("folder-breadcrumb-current-" + title))
+            .overlay {
+                if marksLayout { NativeLayoutMarker("folder-breadcrumb-current-" + title) }
+            }
+    }
+}
+
+/// State belongs to each adaptive candidate, not to the shared breadcrumb.
+/// An exit from a dropped layout never hides the selected layout's reveal.
+private struct RestoreArchiveParentBreadcrumb<Filename: View>: View {
+    let parentPath: String
+    let tint: Color
+    let filenameMarker: String
+    let filename: Filename
+    @Environment(\.controlActiveState) private var controlState
+    @Environment(\.restoreArchiveBreadcrumbLine) private var line
+    private var motion = ElephantoMotion()
+    @State private var showingParent = false
+    @State private var apertureWidth: CGFloat = 0
+    @State private var fullParentWidth: CGFloat = 0
+    @State private var hoveringChevron = false
+    @State private var hoverTransition: Task<Void, Never>?
+
+    private var animates: Bool { motion.enabled && controlState != .inactive && apertureWidth > 0 }
+    private var overflowPath: String {
+        fullParentWidth > 0 && fullParentWidth <= apertureWidth ? "" : parentPath
+    }
+
+    private func availableFromChip(_ geometry: GeometryProxy) -> CGFloat {
+        guard let line, line.width.isFinite, line.width > 0 else { return geometry.size.width }
+        let origin = geometry.frame(in: .named(line.coordinate)).minX
+        guard origin.isFinite, origin >= 0, origin < line.width else { return geometry.size.width }
+        return line.width - origin
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(ElephantoSecondaryText())
+                .frame(width: 12, height: 17)
+                .overlay {
+                    StorageIntroHoverRegion(identifier: "restore-breadcrumb-parent-chevron") { point in
+                        setHover(point.map { $0.x >= 0 && $0.x < 12 && $0.y >= 0 && $0.y < 17 } ?? false)
+                    }
+                }
+                // Reading the exact path is part of this control, not a
+                // general action tip. A wide, already complete path has no tip.
+                .quickHelp(overflowPath, delay: 0.38)
+                .environment(\.elephantoQuickHelpEnabled, true)
+
+            // The text proposing this chip's width never changes. The reveal
+            // does not move or resize the chevron, click target, or row.
+            filename.hidden().accessibilityHidden(true)
+                .overlay {
+                    GeometryReader { geometry in
+                        let size = CGSize(width: availableFromChip(geometry), height: geometry.size.height)
+                        if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
+                            RestoreArchiveParentTrack(
+                                progress: showingParent ? 1 : 0,
+                                snapProgress: animates ? nil : (showingParent ? 1 : 0),
+                                size: size,
+                                compactFilenameWidth: min(size.width, geometry.size.width),
+                                filename: filename,
+                                parentPath: parentPath,
+                                tint: tint)
+                                .overlay(NativeLayoutMarker("restore-breadcrumb-motion-viewport").allowsHitTesting(false))
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { apertureWidth = $0 }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+                .overlay(NativeLayoutMarker(filenameMarker).allowsHitTesting(false))
+                // Preserve the settled diagnostic contract. Neither moving
+                // label is conditionally created or removed by this marker.
+                .overlay {
+                    if showingParent {
+                        NativeLayoutMarker("restore-breadcrumb-parent-reveal").allowsHitTesting(false)
+                    }
+                }
+                .background(alignment: .leading) {
+                    Text(parentPath)
+                        .fontWeight(.semibold)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .fixedSize()
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fullParentWidth = $0 }
+                }
+        }
+        .onDisappear {
+            hoverTransition?.cancel()
+            hoverTransition = nil
+            hoveringChevron = false
+            showingParent = false
+        }
+    }
+
+    private func setHover(_ inside: Bool) {
+        guard hoveringChevron != inside else { return }
+        hoveringChevron = inside
+        hoverTransition?.cancel()
+        hoverTransition = nil
+        guard showingParent != inside else { return }
+
+        // Passing over the chevron should not start the slide. Keep the
+        // existing shorter grace period once the path is already visible.
+        hoverTransition = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(inside ? 300 : 240)) } catch { return }
+            guard !Task.isCancelled, hoveringChevron == inside else { return }
+            hoverTransition = nil
+            setParentVisible(inside)
+        }
+    }
+
+    private func setParentVisible(_ inside: Bool) {
+        guard inside != showingParent else { return }
+        if animates {
+            withAnimation(.easeInOut(duration: 0.29)) { showingParent = inside }
+        } else {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { showingParent = inside }
+        }
+    }
+}
+
+/// A persistent two-label track clipped to a fixed aperture. Opening moves
+/// both labels to the right; leaving reverses the same track from its current
+/// presentation value. No guessing at a caption width or crossfading titles.
+private struct RestoreArchiveParentTrack<Filename: View>: View, Animatable {
+    var progress: CGFloat
+    let snapProgress: CGFloat?
+    let size: CGSize
+    let compactFilenameWidth: CGFloat
+    let filename: Filename
+    let parentPath: String
+    let tint: Color
+    @Environment(\.colorScheme) private var colorScheme
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let amount = min(1, max(0, snapProgress ?? progress))
+        let x = amount * size.width
+        let backgroundWidth = min(size.width, compactFilenameWidth + x)
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(.regularMaterial)
+                .opacity(amount)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(tint.opacity(colorScheme == .dark ? 0.19 : 0.09))
+                }
+                .frame(width: backgroundWidth, height: size.height)
+                .overlay(NativeLayoutMarker("restore-breadcrumb-hover-surface"))
+                .allowsHitTesting(false)
+            Text(parentPath)
+                .fontWeight(.semibold)
+                .foregroundStyle(ElephantoSecondaryText())
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .frame(width: size.width, height: size.height, alignment: .leading)
+                .overlay(NativeLayoutMarker("restore-breadcrumb-motion-parent").allowsHitTesting(false))
+                .position(x: x - size.width / 2, y: size.height / 2)
+            filename
+                .frame(width: compactFilenameWidth, height: size.height)
+                .frame(width: size.width, height: size.height, alignment: .leading)
+                .overlay(NativeLayoutMarker("restore-breadcrumb-motion-filename").allowsHitTesting(false))
+                .position(x: x + size.width / 2, y: size.height / 2)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .transaction { $0.animation = nil }
     }
 }
 

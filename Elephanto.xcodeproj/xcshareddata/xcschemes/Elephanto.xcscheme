@@ -30,6 +30,9 @@
     <BuildableProductRunnable runnableDebuggingMode="0">
       <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A50000000000000000000001" BuildableName="Elephanto.app" BlueprintName="Elephanto" ReferencedContainer="container:Elephanto.xcodeproj"/>
     </BuildableProductRunnable>
+    <EnvironmentVariables>
+      <EnvironmentVariable key="ELEPHANTO_LARGE_FILES_IO_TRACE" value="1" isEnabled="YES"/>
+    </EnvironmentVariables>
   </LaunchAction>
   <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES">
     <BuildableProductRunnable runnableDebuggingMode="0">

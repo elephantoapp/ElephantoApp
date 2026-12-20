@@ -2,6 +2,43 @@ import SwiftUI
 import AppKit
 import Foundation
 
+private struct HistoryFilteredActivityEmptyState: View {
+    let tint: Color
+    let clear: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(ElephantoReadableTint(tint))
+                .frame(width: 34, height: 34)
+                .background(tint.opacity(scheme == .dark ? 0.18 : 0.10),
+                            in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            Text("No matching activity recorded")
+                .font(.system(size: 13, weight: .semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            KeyboardButton("Clear Filter", systemImage: "xmark.circle", action: clear)
+                .buttonStyle(ElephantoUtilityButtonStyle(textSize: 12))
+                .elephantoKeyboardFocusable()
+        }
+        .background(NativeLayoutMarker("history-filtered-empty-content").allowsHitTesting(false))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(tint.opacity(scheme == .dark ? 0.09 : 0.045),
+                    in: RoundedRectangle(cornerRadius: 12))
+        .elephantoBalancedGlass(tint: tint, radius: 12, surface: .row)
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(scheme == .dark ? 0.30 : 0.22))
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .background(NativeLayoutMarker("history-filtered-empty-card").allowsHitTesting(false))
+    }
+}
+
 /// Each slot represents one retained archive; hover changes only its lighting.
 /// A passive decoration adds no keyboard stop or backup action.
 struct HistoryArchiveRetentionBar: View {
@@ -92,13 +129,17 @@ struct HistoryArchiveRetentionLinks: View {
             Text(summary).font(.body.weight(.medium)).foregroundStyle(.primary)
             if isCurrent, plan.config.archivesEnabled,
                let overage = RestoreArchiveRetentionSummary.overLimit(archives: archives, limit: retention) {
-                Text(overage.detail)
-                    .font(.callout)
-                    .foregroundStyle(ElephantoReadableTint(.orange))
-                    .fixedSize(horizontal: false, vertical: true)
-                if overage.canRunArchive {
-                    ArchiveRetentionRunButton(isWorking: isWorking, run: runRetention)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(overage.detail)
+                        .font(.callout)
+                        .foregroundStyle(ElephantoSecondaryText())
+                        .fixedSize(horizontal: false, vertical: true)
+                    if overage.canRunArchive {
+                        ArchiveRetentionRunButton(isWorking: isWorking, run: runRetention)
+                    }
                 }
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .elephantoInlineNoticeSurface(.caution)
             }
         }
         .task(id: requestID) {
@@ -663,19 +704,12 @@ extension RemindersContentView {
                     .frame(minHeight: 54)
                 } else if activityTimelineDays.isEmpty {
                     listDivider
-                    HStack {
-                        Text("No matching activity recorded")
-                            .foregroundStyle(ElephantoSecondaryText())
-                        Spacer()
-                        KeyboardButton("Clear Filter", systemImage: "line.3.horizontal.decrease.circle") {
-                            playControlSound()
-                            activityFilters.removeAll()
-                        }
-                            .buttonStyle(ElephantoUtilityButtonStyle(textSize: 12))
-                            .elephantoKeyboardFocusable()
+                    HistoryFilteredActivityEmptyState(tint: historySelectedDestinationColor) {
+                        playControlSound()
+                        activityFilters.removeAll()
                     }
                     .padding(.horizontal, 16)
-                    .frame(minHeight: 54)
+                    .padding(.vertical, 10)
                 } else {
                     ForEach(activityTimelineDays) { day in
                         activityTimelineDayGroup(day)
@@ -931,6 +965,7 @@ extension RemindersContentView {
                             Text("Show \(min(30, rows.count - count)) more events").fontWeight(.semibold)
                             Spacer()
                             Text("\(min(count, rows.count)) of \(rows.count)").monospacedDigit()
+                                .elephantoOdometer(Double(min(count, rows.count)))
                         }.font(.system(size: 12)).padding(12)
                             .elephantoBalancedGlass(tint: historyActivityPalette.fill, radius: 9, surface: .control)
                             .background(historyActivityPalette.fill.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
@@ -1644,8 +1679,10 @@ struct BackupFolderSizeValue: View {
     }
 
     var body: some View {
-        let label = result.label
+        let value = result
+        let label = value.label
         Text(label)
+            .elephantoOdometer(value.odometerValue)
             .foregroundStyle(tint ?? .primary)
             .accessibilityLabel((accessibilityPrefix.map { $0 + ": " } ?? "") + label)
             .lineLimit(1)
@@ -1673,6 +1710,11 @@ private enum BackupFolderSizeResult {
     case loading
     case unavailable
     case value(Int64)
+
+    var odometerValue: Double? {
+        if case .value(let bytes) = self { return Double(bytes) }
+        return nil
+    }
 
     var label: String {
         switch self {

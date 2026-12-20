@@ -40,83 +40,83 @@
 
 ## App screens
 
-**Elephanto v1.151.0 screenshots** in Light and Dark appearance, shown with example data. See also the [official app gallery](https://www.elephantoapp.com/inside-the-app).
+**Elephanto v1.152.0 screenshots** in Light and Dark appearance, shown with example data. See also the [official app gallery](https://www.elephantoapp.com/inside-the-app).
 
 ### Dashboard — every Elephanto, in view
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/dashboard-settled-dark.png">
-  <img src="docs/screenshots/v1.151.0/dashboard-settled.png" alt="Dashboard — every Elephanto, in view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/dashboard-settled-dark.png">
+  <img src="docs/screenshots/v1.152.0/dashboard-settled.png" alt="Dashboard — every Elephanto, in view">
 </picture>
 
 ### Storage Explorer — see where your space goes
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/storage-explorer-results-dark.png">
-  <img src="docs/screenshots/v1.151.0/storage-explorer-results.png" alt="Storage Explorer — see where your space goes">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/storage-explorer-results-dark.png">
+  <img src="docs/screenshots/v1.152.0/storage-explorer-results.png" alt="Storage Explorer — see where your space goes">
 </picture>
 
 ### Duplicates — review file names, locations and sizes
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/duplicates-list-dark.png">
-  <img src="docs/screenshots/v1.151.0/duplicates-list.png" alt="Duplicates in list view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/duplicates-list-dark.png">
+  <img src="docs/screenshots/v1.152.0/duplicates-list.png" alt="Duplicates in list view">
 </picture>
 
 ### Duplicates — compare copies side by side
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/duplicates-thumbnails-dark.png">
-  <img src="docs/screenshots/v1.151.0/duplicates-thumbnails.png" alt="Duplicates in thumbnails view">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/duplicates-thumbnails-dark.png">
+  <img src="docs/screenshots/v1.152.0/duplicates-thumbnails.png" alt="Duplicates in thumbnails view">
 </picture>
 
 ### Cache Review — less clutter, more room
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/cache-review-dark.png">
-  <img src="docs/screenshots/v1.151.0/cache-review.png" alt="Cache Review — less clutter, more room">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/cache-review-dark.png">
+  <img src="docs/screenshots/v1.152.0/cache-review.png" alt="Cache Review — less clutter, more room">
 </picture>
 
 ### Elephanto Plan
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/elephanto-plan-dark.png">
-  <img src="docs/screenshots/v1.151.0/elephanto-plan.png" alt="Elephanto Plan">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/elephanto-plan-dark.png">
+  <img src="docs/screenshots/v1.152.0/elephanto-plan.png" alt="Elephanto Plan">
 </picture>
 
 ### History
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/history-dark.png">
-  <img src="docs/screenshots/v1.151.0/history.png" alt="History">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/history-dark.png">
+  <img src="docs/screenshots/v1.152.0/history.png" alt="History">
 </picture>
 
 ### Restore
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/restore-dark.png">
-  <img src="docs/screenshots/v1.151.0/restore.png" alt="Restore">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/restore-dark.png">
+  <img src="docs/screenshots/v1.152.0/restore.png" alt="Restore">
 </picture>
 
 ### Preferences
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/preferences-dark.png">
-  <img src="docs/screenshots/v1.151.0/preferences.png" alt="Preferences">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/preferences-dark.png">
+  <img src="docs/screenshots/v1.152.0/preferences.png" alt="Preferences">
 </picture>
 
 ### Calendar
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/calendar-dark.png">
-  <img src="docs/screenshots/v1.151.0/calendar.png" alt="Calendar">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/calendar-dark.png">
+  <img src="docs/screenshots/v1.152.0/calendar.png" alt="Calendar">
 </picture>
 
 ### Notifications
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/notifications-dark.png">
-  <img src="docs/screenshots/v1.151.0/notifications.png" alt="Notifications">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/notifications-dark.png">
+  <img src="docs/screenshots/v1.152.0/notifications.png" alt="Notifications">
 </picture>
 
 ### Notification preview
@@ -129,29 +129,29 @@ Open the relevant History timeline from a notification, or slide to dismiss it. 
 ### Dashboard details
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/dashboard-dark.png">
-  <img src="docs/screenshots/v1.151.0/dashboard.png" alt="Dashboard details">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/dashboard-dark.png">
+  <img src="docs/screenshots/v1.152.0/dashboard.png" alt="Dashboard details">
 </picture>
 
 ### Storage Explorer start
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/storage-explorer-dark.png">
-  <img src="docs/screenshots/v1.151.0/storage-explorer.png" alt="Storage Explorer start">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/storage-explorer-dark.png">
+  <img src="docs/screenshots/v1.152.0/storage-explorer.png" alt="Storage Explorer start">
 </picture>
 
 ### Savings for all plans
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/calendar-savings-all-dark.png">
-  <img src="docs/screenshots/v1.151.0/calendar-savings-all.png" alt="Savings for all plans">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/calendar-savings-all-dark.png">
+  <img src="docs/screenshots/v1.152.0/calendar-savings-all.png" alt="Savings for all plans">
 </picture>
 
 ### Savings for one plan
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.151.0/calendar-savings-single-dark.png">
-  <img src="docs/screenshots/v1.151.0/calendar-savings-single.png" alt="Savings for one plan">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/calendar-savings-single-dark.png">
+  <img src="docs/screenshots/v1.152.0/calendar-savings-single.png" alt="Savings for one plan">
 </picture>
 
 **More scrolling previews** (recorded on an earlier version):

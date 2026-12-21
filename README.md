@@ -117,12 +117,52 @@ Open **Caffeinate Mac** from the Elephanto menu bar to choose how long your Mac 
   <img src="docs/screenshots/v1.152.0/restore.png" alt="Restore">
 </picture>
 
+<details>
+<summary>Browse a live backup and two encrypted archives</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/restore-details-dark.png">
+  <img src="docs/screenshots/v1.152.0/restore-details.png" alt="Restore with a live backup, two encrypted archives and the Folders, Files and Preview panes">
+</picture>
+
+</details>
+
 ### Preferences
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/preferences-dark.png">
   <img src="docs/screenshots/v1.152.0/preferences.png" alt="Preferences">
 </picture>
+
+<details>
+<summary>View &amp; Secure</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/preferences-details-dark.png">
+  <img src="docs/screenshots/v1.152.0/preferences-details.png" alt="Preferences showing View and Secure settings">
+</picture>
+
+</details>
+
+<details>
+<summary>Advanced</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/preferences-advanced-dark.png">
+  <img src="docs/screenshots/v1.152.0/preferences-advanced.png" alt="Advanced preferences">
+</picture>
+
+</details>
+
+<details>
+<summary>Permissions</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/preferences-permissions-dark.png">
+  <img src="docs/screenshots/v1.152.0/preferences-permissions.png" alt="Permissions in Preferences">
+</picture>
+
+</details>
 
 ### Calendar
 

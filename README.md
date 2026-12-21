@@ -31,6 +31,10 @@
 | **Folder backups** | Choose Live, Snapshot or Archive Only. Back up Mac folders and downloaded iCloud Drive files to your chosen destinations. |
 | **Restore** | Browse backups and retained archives, then recover a separate copy of the files you need. |
 | **Storage Explorer** | See what takes up space in a searchable file list and storage map. See measured folders while a scan is still running. |
+| **Largest Files** | Find files over 100 MB in your Home folder, largest first. |
+| **AI Models** | Check common model stores and see how much space recognized model files use on your Mac. |
+| **App Uninstaller** | Review apps in your Applications folder and choose what to uninstall. |
+| **[Menu Bar](#menu-bar)** | Check free space, open Storage Explorer or keep your Mac awake with Caffeinate Mac. |
 | **Duplicates** | Find identical files after a folder scan. Review copies in a list or compare them side by side, then choose what to keep or move to Trash. Protected copies stay in place. |
 | **Cache Review** | Review unwanted application and developer caches, choose eligible contents and move them to Trash. Empty Trash separately when you are ready to reclaim the space. Apps may recreate caches. |
 
@@ -50,6 +54,8 @@
 </picture>
 
 ### Menu Bar
+
+[Try the Menu Bar demo](https://elephantoapp.com/features#menu-bar)
 
 Open **Caffeinate Mac** from the Elephanto menu bar to choose how long your Mac stays awake.
 

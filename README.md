@@ -49,6 +49,19 @@
   <img src="docs/screenshots/v1.152.0/dashboard-settled.png" alt="Dashboard — every Elephanto, in view">
 </picture>
 
+### Menu Bar
+
+Open **Caffeinate Mac** from the Elephanto menu bar to choose how long your Mac stays awake.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/menu-bar-dark.png">
+  <img width="260" src="docs/screenshots/v1.152.0/menu-bar.png" alt="Elephanto menu bar with free space and the Caffeinate Mac shortcut">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/v1.152.0/menu-bar-caffeinate-dark.png">
+  <img width="260" src="docs/screenshots/v1.152.0/menu-bar-caffeinate.png" alt="Caffeinate Mac duration controls">
+</picture>
+
 ### Storage Explorer — see where your space goes
 
 <picture>

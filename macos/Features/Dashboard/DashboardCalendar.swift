@@ -773,20 +773,20 @@ struct DashboardBackupCalendarCard: View {
                 VStack(spacing: 10) {
                     monthControls(monthStart: month.monthStart).frame(height: 36)
                         .background(NativeLayoutMarker("dashboard-calendar-controls"))
-                    ZStack {
-                        if showingInlineHistory {
-                            overviewHistoryPresentation(days: historyDays, cellSize: historyCellSize, spacing: historySpacing)
-                                .keyboardNavigationScope { toggleInlineCalendarHistory() }
-                                .transition(.identity)
-                        } else {
-                            VStack(spacing: 8) {
-                                weekdayHeader
-                                dayGrid(month: month).frame(height: 200)
-                            }
+                    if showingInlineHistory {
+                        // Keep the compact heatmap and its summary adjacent in the
+                        // same stack. Do not size history through the monthly grid.
+                        overviewHistoryPresentation(days: historyDays, cellSize: historyCellSize, spacing: historySpacing)
+                            .keyboardNavigationScope { toggleInlineCalendarHistory() }
                             .transition(.identity)
+                    } else {
+                        VStack(spacing: 8) {
+                            weekdayHeader
+                            dayGrid(month: month).frame(height: 200)
                         }
+                        .frame(height: 232, alignment: .top)
+                        .transition(.identity)
                     }
-                    .frame(height: showingInlineHistory ? nil : 232, alignment: .top)
                     overviewActivityMetrics(counts, monthly: monthlyCounts)
                     legend(counts: counts)
                 }

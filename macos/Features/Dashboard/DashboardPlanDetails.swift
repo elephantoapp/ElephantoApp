@@ -162,7 +162,10 @@ extension RemindersContentView {
                 }
                 HStack(spacing: 8) {
                     KeyboardButton("Modify", systemImage: "square.and.pencil") { performBackupRecovery(.modifyPlan) }
-                        .buttonStyle(DashboardDetailButtonStyle(tint: .indigo, prominent: true, height: 32))
+                        .customHoverHighlight()
+                        .buttonStyle(DashboardDetailButtonStyle(tint: .indigo, prominent: true, height: 32,
+                            shinyHoverMarker: "dashboard-source-modify-hover",
+                            shinyHoverTint: ElephantoAccentTheme.blueFilledHoverEdge))
                         .elephantoKeyboardFocusable().keyboardControlLabel("Modify selected schedule in Elephanto Plan")
                         .quickHelp("Edit this Elephanto's folders and backup settings.")
                 }
@@ -203,7 +206,11 @@ extension RemindersContentView {
                     .font(ElephantoTypography.folderPath).foregroundStyle(dashboardSecondaryText)
                     .lineLimit(2).truncationMode(.middle)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // The wide folder link keeps its input bounds fixed; animate its painted
+        // title and breadcrumb only, leaving the independently overlaid size still.
+        .elephantoRowAdornment()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func dashboardDestinationCard(_ state: BackupController.DestinationBackupState, index: Int, showMetrics: Bool, input: DashboardInput) -> some View {
@@ -387,7 +394,11 @@ extension RemindersContentView {
                         Text(item.title)
                         if item.id == .skip { ArchiveRefreshProtectionIcon(status: selectedArchiveRefreshProtection) }
                     }
-                }.buttonStyle(DashboardDetailButtonStyle(tint: tint, prominent: item.prominent, fillsWidth: true, tintedBackground: true))
+                }.customHoverHighlight()
+                    .buttonStyle(DashboardDetailButtonStyle(tint: tint, prominent: item.prominent, fillsWidth: true,
+                        tintedBackground: true, shinyHoverMarker: "dashboard-detail-hover-" + item.id.rawValue,
+                        shinyHoverTint: item.id == .runNow && accentTheme == .blue
+                            ? ElephantoAccentTheme.blueFilledHoverEdge : nil))
                     .background(NativeLayoutMarker("dashboard-detail-action-" + item.id.rawValue))
                     .elephantoKeyboardFocusable().keyboardControlLabel(item.accessibilityTitle).quickHelp(item.help).disabled(item.disabled)
                 if item.id == .pause {
@@ -766,8 +777,12 @@ struct DashboardScheduleSummary: View {
         HStack(spacing: 8) {
             Image(systemName: "calendar").foregroundStyle(accent).accessibilityHidden(true)
             Text("Run schedule").foregroundStyle(secondary)
-            KeyboardButton("View calendar", action: viewCalendar)
-                .elephantoPlainGlassButton().foregroundStyle(accent)
+            KeyboardButton(action: viewCalendar) {
+                Text("View calendar")
+                    .modifier(ElephantoNativeCompactHoverGlow(tint: accent, radius: 6,
+                        marker: "dashboard-view-plan-calendar-hover"))
+            }
+                .customHoverHighlight().elephantoPlainGlassButton().foregroundStyle(accent)
                 .font(.system(size: 12, weight: .semibold))
                 .elephantoKeyboardFocusable().keyboardControlLabel("View plan calendar")
         }

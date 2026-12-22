@@ -208,21 +208,25 @@ struct HistoryActivityPathLink: View {
     }
 
     var body: some View {
-        KeyboardButton(action: open) {
-            HStack(spacing: 5) {
-                Text(heading).fixedSize()
-                FolderPathBreadcrumbLabel(path: url.path, title: destination ? "Recorded destination" : "Recorded file", tint: tint)
-            }.underline(hovering)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentShape(Rectangle())
-                .onHover { hovering = $0 }
-                .modifier(FinderPathCursor(enabled: true))
+        RestoreArchiveBreadcrumbLineHost(alignment: .leading) {
+            KeyboardButton(action: open) {
+                HStack(spacing: 5) {
+                    Text(heading).fixedSize()
+                    FolderPathBreadcrumbLabel(path: url.path, title: destination ? "Recorded destination" : "Recorded file",
+                        tint: tint, expandsOnPathHover: true)
+                }.underline(hovering)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
+                    .onHover { hovering = $0 }
+                    .modifier(FinderPathCursor(enabled: true))
+            }
+            .customHoverHighlight()
+            .buttonStyle(.plain)
+            .elephantoKeyboardFocusable()
+            .keyboardControlLabel((destination ? "Open recorded destination " : "Reveal recorded file ") + url.path)
+            .accessibilityValue(url.path)
+            .quickHelp(url.path + " · " + (destination ? "Open in Finder" : "Reveal in Finder"))
         }
-        .buttonStyle(.plain)
-        .elephantoKeyboardFocusable()
-        .keyboardControlLabel((destination ? "Open recorded destination " : "Reveal recorded file ") + url.path)
-        .accessibilityValue(url.path)
-        .quickHelp(url.path + " · " + (destination ? "Open in Finder" : "Reveal in Finder"))
     }
 }
 
@@ -234,23 +238,26 @@ struct HistoryConfigPathLink: View {
     @State private var hovering = false
 
     var body: some View {
-        KeyboardButton(action: open) {
-            FolderPathBreadcrumbLabel(path: path, title: "Config History folder", tint: tint)
-                .font(.system(size: 12))
-                .foregroundStyle(hovering ? AnyShapeStyle(ElephantoReadableTint(tint)) : AnyShapeStyle(ElephantoSecondaryText()))
-                .underline(hovering, color: tint)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .truncationMode(.middle)
-                .contentShape(Rectangle())
-                .onHover { hovering = $0 }
-                .modifier(FinderPathCursor(enabled: true))
+        RestoreArchiveBreadcrumbLineHost(alignment: .leading) {
+            KeyboardButton(action: open) {
+                FolderPathBreadcrumbLabel(path: path, title: "Config History folder", tint: tint, expandsOnPathHover: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(hovering ? AnyShapeStyle(ElephantoReadableTint(tint)) : AnyShapeStyle(ElephantoSecondaryText()))
+                    .underline(hovering, color: tint)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .truncationMode(.middle)
+                    .contentShape(Rectangle())
+                    .onHover { hovering = $0 }
+                    .modifier(FinderPathCursor(enabled: true))
+            }
+            .customHoverHighlight()
+            .buttonStyle(.plain)
+            .elephantoKeyboardFocusable()
+            .keyboardControlLabel("Open " + path + " in Finder")
+            .accessibilityValue(path)
+            .quickHelp(path + " · Open in Finder")
         }
-        .buttonStyle(.plain)
-        .elephantoKeyboardFocusable()
-        .keyboardControlLabel("Open " + path + " in Finder")
-        .accessibilityValue(path)
-        .quickHelp(path + " · Open in Finder")
     }
 }
 
@@ -301,7 +308,8 @@ extension RemindersContentView {
             } label: {
                 Label("Edit plan", systemImage: "square.and.pencil")
             }
-            .buttonStyle(ElephantoUtilityButtonStyle(tint: blue, textSize: 13, controlHeight: 30))
+            .customHoverHighlight()
+            .buttonStyle(HistoryEditPlanGlowStyle(tint: blue))
             .fixedSize()
             .elephantoKeyboardFocusable()
             .disabled(controller.selectedScheduleID == nil || controller.isWorking)
@@ -500,13 +508,13 @@ extension RemindersContentView {
                     label: isConfigHistoryExpanded ? "Minimize Config History" : "Expand Config History",
                     value: isConfigHistoryExpanded ? "Expanded" : "Collapsed",
                     help: isConfigHistoryExpanded ? "Hide the Config History rows." : "Show the Config History rows.",
-                    action: { playControlSound(); isConfigHistoryExpanded.toggle() }),
+                    action: { playControlSound(); isConfigHistoryExpanded.toggle() }, shinyAccessory: true),
                   headerAccessory: {
             HStack(spacing: 6) {
                 Text(isConfigHistoryExpanded ? "Minimize" : "Expand")
                 ElephantoDisclosureIcon(expanded: isConfigHistoryExpanded, pointsUpWhenExpanded: true)
             }
-            .modifier(ElephantoUtilityActionAppearance(tint: blue))
+            .modifier(ElephantoUtilityActionAppearance(tint: blue, shinyHoverMarker: "history-config-disclosure-hover"))
             .allowsHitTesting(false).accessibilityHidden(true)
             .background(NativeLayoutMarker("history-config-disclosure-layout"))
         }) {
@@ -557,13 +565,13 @@ extension RemindersContentView {
                         label: isPreviousPathsExpanded ? "Minimize Previous Elephantos paths" : "Expand Previous Elephantos paths",
                         value: isPreviousPathsExpanded ? "Expanded" : "Collapsed",
                         help: "Show or hide former destinations with their original roles.",
-                        action: { playControlSound(); isPreviousPathsExpanded.toggle() }),
+                        action: { playControlSound(); isPreviousPathsExpanded.toggle() }, shinyAccessory: true),
                       headerAccessory: {
                 HStack(spacing: 6) {
                     Text(isPreviousPathsExpanded ? "Minimize" : "Expand")
                     ElephantoDisclosureIcon(expanded: isPreviousPathsExpanded, pointsUpWhenExpanded: true)
                 }
-                .modifier(ElephantoUtilityActionAppearance(tint: blue))
+                .modifier(ElephantoUtilityActionAppearance(tint: blue, shinyHoverMarker: "history-previous-paths-disclosure-hover"))
                 .allowsHitTesting(false).accessibilityHidden(true)
                 .background(NativeLayoutMarker("history-previous-paths-disclosure-layout"))
             }) {
@@ -666,13 +674,13 @@ extension RemindersContentView {
                 label: isActivityTimelineExpanded ? "Minimize Activity Timeline" : "Expand Activity Timeline",
                 value: isActivityTimelineExpanded ? "Expanded" : "Collapsed",
                 help: isActivityTimelineExpanded ? "Hide the Activity Timeline." : "Show the Activity Timeline.",
-                action: { playControlSound(); isActivityTimelineExpanded.toggle() }),
+                action: { playControlSound(); isActivityTimelineExpanded.toggle() }, shinyAccessory: true),
             headerAccessory: {
                 HStack(spacing: 6) {
                     Text(isActivityTimelineExpanded ? "Minimize" : "Expand")
                     ElephantoDisclosureIcon(expanded: isActivityTimelineExpanded, pointsUpWhenExpanded: true)
                 }
-                .modifier(ElephantoUtilityActionAppearance(tint: blue))
+                .modifier(ElephantoUtilityActionAppearance(tint: blue, shinyHoverMarker: "history-activity-disclosure-hover"))
                 .allowsHitTesting(false).accessibilityHidden(true)
                 .background(NativeLayoutMarker("history-activity-disclosure-layout"))
             }
@@ -987,6 +995,7 @@ extension RemindersContentView {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: expandedHistoryIncidents.contains(row.id) ? "chevron.up" : "chevron.down")
+                            .elephantoRowAdornment()
                         Text("\(row.events.count) attempts").fontWeight(.semibold)
                         Text("· " + BackupTimeDisplay.time(row.events.last!.date, format: hourFormat)
                              + " – " + BackupTimeDisplay.time(row.event.date, format: hourFormat))
@@ -1758,13 +1767,30 @@ enum BackupFolderSizeCalculator {
 }
 
 struct FolderPickerHeaderStyle: ViewModifier {
+    var trailingInset: CGFloat = 8
+
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 8)
+            .padding(.leading, 8)
+            .padding(.trailing, trailingInset)
             .padding(.top, 4)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) { ElephantoSectionDivider().padding(.horizontal, 8) }
+            .overlay(alignment: .bottom) {
+                ElephantoSectionDivider().padding(.leading, 8).padding(.trailing, trailingInset)
+            }
+    }
+}
+
+/// Scope the shine to the existing Edit plan utility button.
+private struct HistoryEditPlanGlowStyle: ButtonStyle {
+    let tint: Color
+    @Environment(\.elephantoAccentTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    func makeBody(configuration: Configuration) -> some View {
+        ElephantoUtilityButtonStyle(tint: tint, textSize: 13, controlHeight: 30).makeBody(configuration: configuration)
+            .modifier(ElephantoNativeCompactHoverGlow(tint: theme == .lime ? theme.border(for: scheme) : tint,
+                radius: 7, marker: "history-edit-plan-glow"))
     }
 }
 

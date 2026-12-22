@@ -76,6 +76,7 @@ private struct SecureFieldSurface: ViewModifier {
             .overlay {
                 shape.strokeBorder(active ? accent.border(for: scheme) : Color.primary.opacity(0.25),
                                    lineWidth: active ? 2 : 1)
+                    .elephantoHoverAdornment()
                     .allowsHitTesting(false)
             }
     }
@@ -1004,6 +1005,7 @@ struct ElephantoSecureVisibilitySheet: View {
                 }
                 .padding(24).frame(width: 460)
                 .background(NativeLayoutMarker("secure-password-sheet-card"))
+                .environment(\.elephantoNativeModalHoverScope, true)
                 .interactiveDismissDisabled(busy)
                 .keyboardNavigationScope { if !busy { dismiss() } }
                 .onDisappear { password = "" }
@@ -1300,7 +1302,8 @@ struct ArchiveSecurityPreferences: View {
                                 Image(systemName: "key.fill")
                             }
                         }
-                            .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
+                            .customHoverHighlight()
+                            .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "preferences-password-glow")).elephantoKeyboardFocusable()
                             .keyboardControlLabel("Change Password")
                             .disabled(model.isBusy || model.settingsUnreadable)
                             .quickHelp("Existing archives keep their original password; recovery keys stay valid.")
@@ -1670,6 +1673,7 @@ struct ArchivePasswordChange: View {
                     services: model.manualPasswordSaveServices) { dismiss() }
             } else { form }
         }
+        .environment(\.elephantoNativeModalHoverScope, true)
         .interactiveDismissDisabled(busy || showManualSave)
         .onDisappear { credential = ""; password = ""; confirmation = ""; manualSavePassword = "" }
     }
@@ -1688,7 +1692,7 @@ struct ArchivePasswordChange: View {
                 Text("Recovery key").tag(true)
             }
             .pickerStyle(.segmented).elephantoKeyboardFocusable()
-            .elephantoNativeControlGlass()
+            .elephantoInputGlass()
             .keyboardControlLabel("Password verification method").disabled(busy)
             .onChange(of: useRecovery) { _ in
                 credential = ""; wrongCredential = false; failure = nil; inputLimit = VerificationInputLimit()
@@ -1948,6 +1952,7 @@ struct ArchivePasswordSetup: View {
                     services: model.manualPasswordSaveServices, onDone: finishSetup)
             } else { form }
         }
+        .environment(\.elephantoNativeModalHoverScope, true)
         .interactiveDismissDisabled(busy || showManualSave)
         .alert("Attach your recovery keys?", isPresented: $showMailWarning) {
             Button("Cancel", role: .cancel) {}
@@ -2022,7 +2027,7 @@ struct ArchivePasswordSetup: View {
                 }
                 Text("Keep them separate from your backup drives. If the password, all recovery keys and saved Mac key are lost, those archives cannot be recovered.")
                     .font(.callout).foregroundStyle(ElephantoSecondaryText())
-                KeyboardToggle("I saved all five recovery keys in a safe place.", isOn: $acknowledged).elephantoNativeControlGlass()
+                KeyboardToggle("I saved all five recovery keys in a safe place.", isOn: $acknowledged).elephantoInputGlass()
                     .disabled(!exported || busy)
             }
             ArchivePasswordFormFeedback(message: failure)
@@ -2139,7 +2144,7 @@ struct ArchiveUnlockSheet: View {
             Picker("Unlock with", selection: $recovery.withControlSound(deferred: true)) {
                 Text("Password").tag(false); Text("Recovery key").tag(true)
             }.pickerStyle(.segmented).elephantoKeyboardFocusable()
-                .elephantoNativeControlGlass()
+                .elephantoInputGlass()
                 .elephantoClickableShape(cornerRadius: 6)
                 .keyboardControlLabel("Archive unlock method").disabled(busy)
                 .onChange(of: recovery) { _ in credential = ""; failure = nil; inputLimit = VerificationInputLimit() }
@@ -2184,6 +2189,7 @@ struct ArchiveUnlockSheet: View {
             }.background(NativeLayoutMarker("secure-unlock-footer"))
         }
         .padding(24).frame(width: 440)
+        .environment(\.elephantoNativeModalHoverScope, true)
         .interactiveDismissDisabled(busy)
         .keyboardNavigationScope { if !busy { dismiss() } }
         .onDisappear { credential = "" }

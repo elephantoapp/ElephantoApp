@@ -1133,6 +1133,23 @@ struct PersonalCacheStore: Sendable {
         AIModelInventory.cleanupProtection(home: FileManager.default.homeDirectoryForCurrentUser)
     }
 
+    // Only the aggregate review store supplies an activity check. A direct
+    // store, including one replaying an old selection, defaults to blocked.
+    var sharedXcodeIdle: (@Sendable () -> Bool)? = nil
+
+    private func validateToolPolicy(_ entry: PersonalCacheFolder, reviewed: Bool) throws {
+        let url = root.appendingPathComponent(entry.name)
+        if PersonalCacheToolManagement.isSharedXcodeCache(url) {
+            guard reviewed, entry.requiresReview, entry.canDeleteAfterReview,
+                  entry.canReviewForCleanup, !entry.isProtected else {
+                throw PersonalCacheCleanupAccessError(reason: "Review this shared Xcode cache before cleanup.")
+            }
+        }
+        if let issue = PersonalCacheToolManagement.cleanupIssue(for: url, sharedXcodeIdle: sharedXcodeIdle) {
+            throw PersonalCacheCleanupAccessError(reason: issue)
+        }
+    }
+
     private func failure(_ message: String, errnoCode: Int32? = nil,
                          measurementIssue: PersonalCacheMeasurementIssue? = nil) -> NSError {
         var info: [String: Any] = [NSLocalizedDescriptionKey: message]
@@ -1287,7 +1304,7 @@ struct PersonalCacheStore: Sendable {
     private func managedCleanupIssue(for name: String, modelProtection: AIModelInventory.CleanupProtection) -> String? {
         let candidate = root.appendingPathComponent(name)
         return modelCleanupIssue(for: candidate, protection: modelProtection)
-            ?? PersonalCacheToolManagement.cleanupIssue(for: candidate)
+            ?? PersonalCacheToolManagement.cleanupIssue(for: candidate, sharedXcodeIdle: sharedXcodeIdle)
     }
 
     private func protectedReason(for name: String, modelProtection: AIModelInventory.CleanupProtection) -> String? {
@@ -1751,9 +1768,18 @@ struct PersonalCacheStore: Sendable {
             }
         }
         try Task.checkCancellation()
+        let derivedData = root.lastPathComponent.lowercased() == "deriveddata"
         return PersonalCacheScan(folders: result.map { folder in
             var copy = folder; copy.modifiedAt = modifiedDates[folder.name]
-            copy.cleanupAccessIssue = cleanupAccessIssues[folder.name]; return copy
+            copy.cleanupAccessIssue = cleanupAccessIssues[folder.name]
+            if derivedData && PersonalCacheToolManagement.isSharedXcodeCache(root.appendingPathComponent(copy.name)) {
+                if copy.canClean {
+                    copy.requiringExplicitReview("Shared Xcode compiler cache. Review before clearing. The next build may take longer.")
+                } else if copy.canReviewForCleanup {
+                    copy.cleanupAccessIssue = copy.issue ?? "This shared Xcode cache could not be verified. Scan again before cleanup."
+                }
+            }
+            return copy
         }, rootFileBytes: rootFileBytes,
                                  measurementComplete: measurementComplete && !scanBudget.exhausted, accessDeniedCount: scanBudget.accessDeniedCount,
                                  rootEnumerationComplete: rootEnumerationComplete)
@@ -1762,13 +1788,16 @@ struct PersonalCacheStore: Sendable {
     /// Keep the cache root/container metadata; move verified immediate contents to Trash.
     /// The entire tree is checked by clean() before the first move. A failure never
     /// falls back to unlinking, so every successful move remains recoverable.
-    private func removeContents(_ parent: Int32, device: dev_t, budget: inout Int,
+    private func removeContents(_ parent: Int32, device: dev_t, budget: inout Int, sharedXcode: Bool,
                                 depth: Int = 0, allowLinks: Bool = false,
                                 allowProtectedContents: Bool = false, removed: inout RemovedContents,
                                 movedBytes: ((Int64) -> Void)? = nil) throws {
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(parent, F_GETPATH, &path) == 0 else { throw failure("Cache location changed; scan again.") }
         let base = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+        guard sharedXcode == PersonalCacheToolManagement.isSharedXcodeCache(base) else {
+            throw failure("The Xcode cache location changed. Scan again before cleanup.")
+        }
         let environmentAncestors = PersonalCacheToolManagement.environmentAncestors(of: base)
         for name in try names(in: parent) {
             if preservesContainerMetadata(name, depth: depth) { continue }
@@ -1787,7 +1816,16 @@ struct PersonalCacheStore: Sendable {
             }
             // The activity probe can take time. Recheck which item the mover
             // will see after it returns.
-            try PersonalCacheCleanupMetrics.timeValidation(.liveActivity) { try beforeTrash() }
+            try PersonalCacheCleanupMetrics.timeValidation(.liveActivity) {
+                try beforeTrash()
+                // The initial whole-tree validation has already completed.
+                // Sample shared Xcode activity immediately before the final
+                // per-item identity, descendant and model-store checks. A
+                // probe may itself take time or introduce new protected data.
+                if sharedXcode && sharedXcodeIdle?() != true {
+                    throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.xcodeBusyReason)
+                }
+            }
             if PersonalCacheToolManagement.containsEnvironment(in: parent) ||
                 environmentAncestors.contains(where: PersonalCacheToolManagement.hasEnvironmentMarker) {
                 throw PersonalCacheCleanupAccessError(reason: PersonalCacheToolManagement.environmentReason)
@@ -1836,6 +1874,8 @@ struct PersonalCacheStore: Sendable {
                 ?? modelCleanupIssue(for: source, protection: currentModelProtection) {
                 throw PersonalCacheCleanupAccessError(reason: reason)
             }
+            // All activity providers have returned. No additional external
+            // probe can invalidate the descendant/model checks before moving.
             var visible = stat()
             guard lstat(source.path, &visible) == 0, visible.st_dev == info.st_dev,
                   visible.st_ino == info.st_ino, visible.st_mode == info.st_mode,
@@ -1863,9 +1903,7 @@ struct PersonalCacheStore: Sendable {
         guard !["Containers", "Group Containers"].contains(root.lastPathComponent) else {
             throw PersonalCacheCleanupAccessError(reason: "Whole app containers include documents and settings. Size is shown for inspection; cleanup is disabled.")
         }
-        if let reason = PersonalCacheToolManagement.cleanupIssue(for: root.appendingPathComponent(entry.name)) {
-            throw PersonalCacheCleanupAccessError(reason: reason)
-        }
+        try validateToolPolicy(entry, reviewed: reviewed)
         guard !entry.name.contains("/"), entry.name != ".", entry.name != "..",
               entry.canClean || (reviewed && entry.canReviewForCleanup) else {
             throw failure(entry.cleanupBlockReason ?? "This folder needs explicit review before cleanup.")
@@ -1942,9 +1980,7 @@ struct PersonalCacheStore: Sendable {
                     guard !["Containers", "Group Containers"].contains(root.lastPathComponent) else {
                         throw PersonalCacheCleanupAccessError(reason: "Whole app containers include documents and settings. Size is shown for inspection; cleanup is disabled.")
                     }
-                    if let reason = PersonalCacheToolManagement.cleanupIssue(for: root.appendingPathComponent(entry.name)) {
-                        throw PersonalCacheCleanupAccessError(reason: reason)
-                    }
+                    try validateToolPolicy(entry, reviewed: reviewedIDs.contains(entry.id))
                     guard !entry.isOwnStorage else {
                         throw failure(entry.cleanupBlockReason ?? "Elephanto keeps its own app data; cleanup is disabled")
                     }
@@ -1986,7 +2022,9 @@ struct PersonalCacheStore: Sendable {
                             allowProtectedContents: override && !entry.allowsReviewedInUseCleanup)
                     }
                     budget = 100_000
-                    try removeContents(child, device: info.st_dev, budget: &budget, allowLinks: reviewed, allowProtectedContents: override && !entry.allowsReviewedInUseCleanup, removed: &removed, movedBytes: movedBytes)
+                    try removeContents(child, device: info.st_dev, budget: &budget,
+                        sharedXcode: PersonalCacheToolManagement.isSharedXcodeCache(root.appendingPathComponent(entry.name)),
+                        allowLinks: reviewed, allowProtectedContents: override && !entry.allowsReviewedInUseCleanup, removed: &removed, movedBytes: movedBytes)
                     cleaned += 1
                 } catch {
                     problems.append("\(entry.name): \(error.localizedDescription)")
@@ -2386,6 +2424,10 @@ enum PersonalCacheModelProtection {
 /// These exact default roots require their owner's cache/version/lock management.
 /// Inspection is allowed; Reviewed must not bypass this policy, even for an old row.
 enum PersonalCacheToolManagement {
+    private static let sharedXcodeCaches: Set<String> = [
+        "modulecache.noindex", "sdkexplicitprecompiledmodules", "sdkstatcaches.noindex",
+        "compilationcache.noindex", "symbolcache.noindex"
+    ]
     private static let managedNames: Set<String> = [
         ".m2", ".nuget", ".pub-cache", ".rustup", ".nvm", ".volta", ".conda",
         ".vscode", ".cursor", ".windsurf", ".claude", ".codex", ".lmstudio", ".venv"
@@ -2422,8 +2464,24 @@ enum PersonalCacheToolManagement {
         return hasMarker(in: fd)
     }
 
-    static func cleanupIssue(for directory: URL) -> String? {
+    static let xcodeBusyReason = "Shared Xcode cache is protected. Quit Xcode and wait for builds to finish, then scan again."
+    static let xcodeUnknownReason = "Shared Xcode cache is protected because build activity could not be verified. Scan again when builds finish."
+
+    static func isSharedXcodeCache(_ directory: URL) -> Bool {
+        guard sharedXcodeCaches.contains(directory.lastPathComponent.lowercased()) else { return false }
+        return directory.standardizedFileURL.deletingLastPathComponent().pathComponents.suffix(4)
+            .map { $0.lowercased() } == ["library", "developer", "xcode", "deriveddata"]
+    }
+
+    static func cleanupIssue(for directory: URL, sharedXcodeIdle: (@Sendable () -> Bool)? = nil) -> String? {
         let parts = directory.standardizedFileURL.pathComponents.map { $0.lowercased() }
+        // Descendants never qualify independently, even with an idle owner.
+        for i in parts.indices where parts[i] == "deriveddata" && i + 1 < parts.count {
+            if sharedXcodeCaches.contains(parts[i + 1]),
+               parts[..<i].suffix(3).elementsEqual(["library", "developer", "xcode"]) {
+                guard i + 2 == parts.count, sharedXcodeIdle?() == true else { return xcodeBusyReason }
+            }
+        }
         if parts.contains("venv"), environmentAncestors(of: directory).contains(where: hasEnvironmentMarker) {
             return environmentReason
         }
@@ -2556,6 +2614,9 @@ enum PersonalCacheGuidance {
         if id.hasPrefix("unknown-cache:") { return "Unrecognized data under ~/.cache. Size is shown for inspection; direct cleanup is disabled." }
         if id == "puppeteer" { return "Downloaded test browsers may be shared by projects. Inspect here and manage installed browsers with Puppeteer." }
         if id == "com.apple.dt.xcode", folder.location == .developer {
+            if let root = folder.sourceRoot, PersonalCacheToolManagement.isSharedXcodeCache(root.appendingPathComponent(folder.name)) {
+                return "Shared Xcode compiler cache. Review only when Xcode is closed and builds are idle. Xcode recreates files as needed, so the next build may take longer. Project sources and archives stay in place."
+            }
             return "Generated Xcode build files and indexes. The next build recreates them and may take longer; saved Archives and project sources are outside this cache."
         }
         if id.hasPrefix("com.microsoft.vscode"), folder.location == .developer,
@@ -3323,11 +3384,36 @@ struct PersonalCacheActivity: Sendable {
     var runningBundlePaths: Set<String> = []
     var developerWorkingDirectories: Set<String> = []
     var projectActivityUnavailable = false
+    var xcodeBuildToolRunning = false
+
+    private static let xcodeBuildTools: Set<String> = [
+        "xcode", "xcodebuild", "xcbuild", "xcbuildservice", "xcbbuildservice", "swbuildservice", "swbbuildservice", "swiftbuildservice", "swift-build", "swift-test",
+        "swift", "swiftc", "swift-frontend", "swift-driver", "swift-package", "swift-run", "swiftlang",
+        "sourcekit-lsp", "sourcekitservice", "sourcekitd", "clang", "clang++", "clangd", "clang-cl",
+        "clang-scan-deps", "gcc", "g++", "cc", "c++", "ld", "ld64", "ld-classic", "ld.lld", "lld",
+        "make", "gmake", "ninja", "cmake", "bazel", "bazelisk", "xcrun", "ibtool", "actool",
+        "metal", "metallib", "libtool", "dsymutil", "rustc", "cargo", "gradle"
+    ]
+
+    static func isXcodeBuildTool(_ name: String) -> Bool {
+        let key = name.lowercased()
+        return xcodeBuildTools.contains(key) || key.hasPrefix("clang-") || key.hasPrefix("swift-frontend")
+            || key.hasPrefix("sourcekitservic") || key.hasPrefix("sourcekit-lsp")
+            || key.hasPrefix("swiftbuildservi") || key.hasPrefix("com.apple.dt.xc")
+    }
+
+    var sharedXcodeCachesIdle: Bool {
+        guard !projectActivityUnavailable, !xcodeBuildToolRunning, !blocks("com.apple.dt.Xcode") else { return false }
+        guard let owners = activeDeveloperCacheOwners else { return false }
+        return owners.isDisjoint(with: ["com.apple.dt.xcode", "clang", "org.swift.swiftpm", "gradle", "cargo"])
+    }
 
     func blocksCleanup(_ entry: PersonalCacheFolder, in root: URL, reviewed: Bool,
                        project: URL? = nil, owners: Set<String> = [], requiresClosedOwner: Bool = false) -> Bool {
         if entry.needsPhaseARecipeValidation && projectActivityUnavailable { return true }
         let target = root.appendingPathComponent(entry.name)
+        if PersonalCacheToolManagement.isSharedXcodeCache(target),
+           !reviewed || !entry.requiresReview || !sharedXcodeCachesIdle { return true }
         // Review never authorizes moving a running executable or a working tree
         // currently used by a process. Only its separate rebuildable cache qualifies.
         if containsRunningApp(in: target) || usesCacheDirectory(target) || blocksProject(project) { return true }
@@ -3570,7 +3656,7 @@ struct PersonalCacheActivity: Sendable {
             let owners = Self.cacheOwners(arguments: snapshot.arguments)
             return Self(bundleIDs: ids, developerToolsRunning: !owners.isEmpty,
                 activeDeveloperCacheOwners: owners, runningBundlePaths: paths,
-                developerWorkingDirectories: snapshot.directories)
+                developerWorkingDirectories: snapshot.directories, xcodeBuildToolRunning: snapshot.xcodeBuildToolRunning)
         } catch {
             if let failure = error as? PersonalCacheNativeActivity.Failure {
                 onUnavailable?(failure.stage, failure.code)
@@ -3594,6 +3680,7 @@ enum PersonalCacheNativeActivity {
     struct Snapshot: Sendable {
         var arguments: [[String]] = []
         var directories: Set<String> = []
+        var xcodeBuildToolRunning = false
     }
 
     static func arguments(from bytes: [UInt8]) throws -> [String] {
@@ -3613,6 +3700,21 @@ enum PersonalCacheNativeActivity {
         for _ in 0..<count { result.append(try string()) }
         guard result.first?.isEmpty == false else { throw POSIXError(.EINVAL) }
         return result
+    }
+
+    // A running app can outlive its original executable after an update.
+    // KERN_PROCARGS2 stores the kernel's executable path before argv[0].
+    // Never infer this path from arguments or treat ENOENT as process exit.
+    static func recoveredExecutablePath(from bytes: [UInt8], name: String) throws -> String {
+        let start = MemoryLayout<Int32>.size
+        guard bytes.count > start, !name.isEmpty, name.utf8.count < 31,
+              (1...65_536).contains(bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }),
+              let end = bytes[start...].firstIndex(of: 0), end - start < 4096,
+              let path = String(bytes: bytes[start..<end], encoding: .utf8),
+              path.hasPrefix("/"), !path.hasSuffix("/"),
+              name != ".", name != "..", path.split(separator: "/").last == Substring(name)
+        else { throw Failure(stage: "executableIdentity", code: EINVAL) }
+        return path
     }
 
     private static func text<T>(_ value: inout T) throws -> String {
@@ -3678,6 +3780,9 @@ enum PersonalCacheNativeActivity {
             let pid = process.kp_proc.p_pid
             if process.kp_proc.p_stat == SZOMB { continue }
             let shortName = try text(&process.kp_proc.p_comm).lowercased()
+            // Use process names independently of the package-manager argv
+            // filter. Build services can remain alive after the IDE exits.
+            if PersonalCacheActivity.isXcodeBuildTool(shortName) { result.xcodeBuildToolRunning = true }
             let namedTool = toolNames.contains(shortName) || shortName.hasPrefix("python3")
                 || shortName.hasPrefix("com.apple.cores")
             // Other accounts' unrelated system services do not own these user
@@ -3686,9 +3791,33 @@ enum PersonalCacheNativeActivity {
             if process.kp_eproc.e_ucred.cr_uid != getuid(), !namedTool,
                !["chrome", "chromium", "firefox", "headless_shell", "google chrome"].contains(where: shortName.hasPrefix) { continue }
             let length = proc_pidpath(pid, &pathBytes, UInt32(pathBytes.count))
-            guard length > 0, length < pathBytes.count else {
-                if errno == ESRCH { continue }
-                throw Failure(stage: "executablePath", code: errno)
+            if length <= 0 || length >= pathBytes.count {
+                let code = errno
+                if length <= 0 && code == ESRCH { continue }
+                guard length <= 0, code == ENOENT else { throw Failure(stage: "executablePath", code: code) }
+                func verifyIdentity() throws {
+                    var identity = proc_bsdinfo()
+                    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+                    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &identity, size) == size,
+                          identity.pbi_pid == UInt32(pid), identity.pbi_uid == process.kp_eproc.e_ucred.cr_uid,
+                          identity.pbi_start_tvsec == process.kp_proc.p_un.__p_starttime.tv_sec,
+                          identity.pbi_start_tvusec == process.kp_proc.p_un.__p_starttime.tv_usec
+                    else { throw Failure(stage: "executableIdentity", code: EAGAIN) }
+                }
+                try verifyIdentity()
+                var executableMIB: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+                var byteCount = argumentBuffer.count
+                guard sysctl(&executableMIB, UInt32(executableMIB.count), &argumentBuffer, &byteCount, nil, 0) == 0,
+                      byteCount <= argumentBuffer.count else { throw Failure(stage: "executablePrefix", code: errno) }
+                var nameBytes = [CChar](repeating: 0, count: 256)
+                let nameLength = proc_name(pid, &nameBytes, UInt32(nameBytes.count))
+                guard nameLength > 0, nameLength < nameBytes.count,
+                      let name = String(bytes: nameBytes.prefix(Int(nameLength)).map({ UInt8(bitPattern: $0) }), encoding: .utf8)
+                else { throw Failure(stage: "executableName", code: EINVAL) }
+                let executable = try recoveredExecutablePath(from: Array(argumentBuffer.prefix(min(byteCount, 4100))), name: name)
+                try verifyIdentity()
+                let recovered = executable.utf8CString
+                pathBytes.replaceSubrange(0..<recovered.count, with: recovered)
             }
             if !namedTool {
                 let matches = try pathBytes.withUnsafeBufferPointer { buffer in
@@ -3696,6 +3825,10 @@ enum PersonalCacheNativeActivity {
                     guard let start = buffer.baseAddress else { throw Failure(stage: "executablePath", code: EINVAL) }
                     let count = strnlen(start, buffer.count)
                     guard count > 0, count < buffer.count else { throw Failure(stage: "executablePath", code: EINVAL) }
+                    if !result.xcodeBuildToolRunning {
+                        let leaf = strrchr(start, 47).map { UnsafePointer($0.advanced(by: 1)) } ?? start
+                        result.xcodeBuildToolRunning = PersonalCacheActivity.isXcodeBuildTool(String(cString: leaf))
+                    }
                     return isCandidateExecutablePath(.init(start: start, count: count + 1))
                 }
                 guard matches else { continue }
@@ -4359,7 +4492,8 @@ struct PersonalReviewStore: Sendable {
                 measurementBudget.bindInspectionOwner(recipe.parent.path + "/" + (recipe.leaf ?? "*"))
                 remainingManagedTargets = max(0, remainingManagedTargets - 1)
             } else { measurementBudget = budget }
-            let result = try PersonalCacheStore(root: recipe.parent, readOnlyReview: recipe.readOnly, modelProtection: modelProtection).scanWithTotals(
+            let result = try PersonalCacheStore(root: recipe.parent, readOnlyReview: recipe.readOnly,
+                modelProtection: modelProtection, sharedXcodeIdle: { activity.sharedXcodeCachesIdle }).scanWithTotals(
                 measureProtectedForDisplay: true, including: { name in
                     guard let leaf = recipe.leaf else { return true }
                     return name == leaf || (name.caseInsensitiveCompare(leaf) == .orderedSame
@@ -4393,7 +4527,12 @@ struct PersonalReviewStore: Sendable {
                         ? " Shared file allocations are counted once across this additional inventory." : "")
                 }
                 copy.displayName = recipe.title + (recipe.leaf == nil ? " · " + folder.name : "")
-                copy.requiresReview = recipe.review
+                copy.requiresReview = copy.requiresReview || recipe.review
+                if copy.cleanupAccessIssue == PersonalCacheToolManagement.xcodeBusyReason,
+                   !activity.xcodeBuildToolRunning, !activity.bundleIDs.contains(where: { $0.lowercased() == "com.apple.dt.xcode" }),
+                   activity.projectActivityUnavailable || activity.activeDeveloperCacheOwners == nil {
+                    copy.cleanupAccessIssue = PersonalCacheToolManagement.xcodeUnknownReason
+                }
                 if activityPaths.blocksProject(recipe.projectRoot) || activity.blocks(recipe.appID)
                     || (copy.needsPhaseARecipeValidation && activity.projectActivityUnavailable)
                     || recipe.ownerBundlePaths.contains(where: { activityPaths.containsRunningApp(in: URL(fileURLWithPath: $0)) })
@@ -4879,7 +5018,8 @@ struct PersonalReviewStore: Sendable {
                         requiresClosedOwner: recipe?.requiresClosedOwner == true) else {
                     throw PersonalCacheCleanupAccessError(reason: "Related app or developer tool is running. Close it and scan again.")
                 }
-                let current = try PersonalCacheStore(root: selectedRoot, readOnlyReview: location == .systemCaches, modelProtection: modelProtection)
+                let current = try PersonalCacheStore(root: selectedRoot, readOnlyReview: location == .systemCaches,
+                    modelProtection: modelProtection, sharedXcodeIdle: { activity.sharedXcodeCachesIdle })
                     .refreshingForConfirmation(entry, reviewed: reviewedIDs.contains(entry.id), remeasureContents: remeasureContents)
                 eligible.append(current)
             } catch is CancellationError { throw CancellationError() }
@@ -4976,14 +5116,25 @@ struct PersonalReviewStore: Sendable {
             savedRecipes = value
             return value
         }
+        // Once a build or uncertain process snapshot is observed, the rest
+        // of this batch cannot resume shared-cache cleanup on a later idle sample.
+        let sharedXcodeStopped = OSAllocatedUnfairLock(initialState: false)
+        @Sendable func freshActivity() -> PersonalCacheActivity {
+            var current = activityOverride ?? activityProvider?() ?? systemActivityCapture?() ?? PersonalCacheActivity.capture(for: root)
+            let idle = current.sharedXcodeCachesIdle
+            let stopped = sharedXcodeStopped.withLock { stopped in
+                if !idle { stopped = true }
+                return stopped
+            }
+            if stopped { current.xcodeBuildToolRunning = true }
+            return current
+        }
         var initialActivity: PersonalCacheActivity?
         func activity() -> PersonalCacheActivity {
-            if let activityOverride { return activityOverride }
-            if let activityProvider { return activityProvider() }
+            if activityOverride != nil || activityProvider != nil { return freshActivity() }
             if let initialActivity { return initialActivity }
-            // Eligibility is a preflight hint. The beforeTrash closure below
-            // separately captures current activity at each mutation boundary.
-            let captured = systemActivityCapture?() ?? PersonalCacheActivity.capture(for: root)
+            // Eligibility is a preflight hint. Each move still samples activity.
+            let captured = freshActivity()
             initialActivity = captured
             return captured
         }
@@ -5082,17 +5233,21 @@ struct PersonalReviewStore: Sendable {
                 continue
             }
             let completedBefore = cleanedBytes
-            let activityOverride = self.activityOverride, provider = self.activityProvider, systemCapture = self.systemActivityCapture, cacheRoot = self.root
             let recipe = location.usesRecipes ? recipes().first { $0.parent.standardizedFileURL == selectedRoot.standardizedFileURL && ($0.leaf == nil || $0.leaf == entry.name) } : nil
+            let sharedXcode = PersonalCacheToolManagement.isSharedXcodeCache(selectedRoot.appendingPathComponent(entry.name))
+            @Sendable func canMoveNow() -> Bool {
+                !freshActivity().blocksCleanup(entry, in: selectedRoot, reviewed: reviewedIDs.contains(entry.id),
+                    project: recipe?.projectRoot, owners: recipe?.ownerBundlePaths ?? [],
+                    requiresClosedOwner: recipe?.requiresClosedOwner == true)
+            }
             let result = PersonalCacheStore(root: selectedRoot, readOnlyReview: location == .systemCaches || location == .systemUpdates,
                 beforeTrash: {
-                    let current = activityOverride ?? provider?() ?? systemCapture?() ?? PersonalCacheActivity.capture(for: cacheRoot)
-                    guard !current.blocksCleanup(entry, in: selectedRoot, reviewed: reviewedIDs.contains(entry.id),
-                        project: recipe?.projectRoot, owners: recipe?.ownerBundlePaths ?? [],
-                        requiresClosedOwner: recipe?.requiresClosedOwner == true) else {
+                    // Shared Xcode caches use the dedicated per-item activity
+                    // sample before the final post-activity descendant checks.
+                    guard sharedXcode || canMoveNow() else {
                         throw PersonalCacheCleanupAccessError(reason: "Related app or developer tool is running. Close it and scan again.")
                     }
-                }, modelProtection: modelProtection)
+                }, modelProtection: modelProtection, sharedXcodeIdle: canMoveNow)
                 .clean([entry], reviewedIDs: reviewedIDs, protectionOverrides: override ? [entry.id] : [],
                     movedBytes: { partial in movedBytes?(PersonalCacheReviewAccounting.total([completedBefore, partial])) })
             cleaned += result.cleanedFolders

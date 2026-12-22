@@ -158,8 +158,9 @@ extension RemindersContentView {
                         HelpActionLabel(title: "Open Tour", symbol: "sparkles")
                             .frame(maxWidth: .infinity)
                     }
+                        .customHoverHighlight()
                         .frame(width: helpActionWidth)
-                        .buttonStyle(ElephantoSecondaryButtonStyle())
+                        .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "help-open-tour-hover"))
                         .elephantoKeyboardFocusable()
                         .keyboardControlLabel("Open Tour")
                         .controlSize(ElephantoControlMetrics.standardControlSize)
@@ -175,8 +176,9 @@ extension RemindersContentView {
                         HelpActionLabel(title: "Open Help", symbol: "book")
                             .frame(maxWidth: .infinity)
                     }
+                        .customHoverHighlight()
                         .frame(width: helpActionWidth)
-                        .buttonStyle(ElephantoSecondaryButtonStyle())
+                        .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "help-open-help-hover"))
                         .elephantoKeyboardFocusable()
                         .keyboardControlLabel("Open Help")
                         .controlSize(ElephantoControlMetrics.standardControlSize)
@@ -277,8 +279,9 @@ extension RemindersContentView {
                         }
                         .frame(maxWidth: .infinity)
                     }
+                    .customHoverHighlight()
                     .frame(width: helpActionWidth)
-                    .buttonStyle(ElephantoSecondaryButtonStyle())
+                    .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "help-check-updates-hover"))
                     .elephantoKeyboardFocusable()
                     .keyboardControlLabel(updates.isBusy ? "Working" : "Check Updates")
                     .controlSize(ElephantoControlMetrics.standardControlSize)

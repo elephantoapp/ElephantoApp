@@ -1452,18 +1452,81 @@ private enum ElephantoAlertPalette {
     }
 }
 
+/// Animate only a custom-drawn control's ink. Its native bounds, cursor and focus
+/// geometry stay fixed. The timer runs only during a transition, including reversal.
+@MainActor
+final class ElephantoNativeHoverMotion {
+    var motionAllowed = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    private var timer: Timer?
+    private var progress: CGFloat = 0
+    private var lifted = false
+
+    private func canAnimate(_ control: NSControl) -> Bool {
+        motionAllowed && control.isEnabled && NSApp.isActive && control.window?.isKeyWindow == true
+            && !control.isHiddenOrHasHiddenAncestor && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    func reset(_ control: NSControl) {
+        timer?.invalidate()
+        timer = nil
+        lifted = false
+        progress = 0
+        control.needsDisplay = true
+    }
+
+    func update(_ control: NSControl, hovered: Bool, pressed: Bool = false) {
+        if pressed {
+            if lifted || timer != nil { reset(control) }
+            return
+        }
+        guard lifted != hovered else { return }
+        guard canAnimate(control) else { reset(control); return }
+        lifted = hovered
+        timer?.invalidate()
+        let start = progress
+        let end: CGFloat = hovered ? 1 : 0
+        let began = ProcessInfo.processInfo.systemUptime
+        let transition = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self, weak control] tick in
+            guard let self, let control else { tick.invalidate(); return }
+            MainActor.assumeIsolated {
+                guard self.canAnimate(control) else { self.reset(control); return }
+                let t = min(1, CGFloat((ProcessInfo.processInfo.systemUptime - began) / 0.16))
+                self.progress = start + (end - start) * (1 - (1 - t) * (1 - t))
+                control.needsDisplay = true
+                if t == 1 { self.timer?.invalidate(); self.timer = nil }
+            }
+        }
+        timer = transition
+        RunLoop.main.add(transition, forMode: .common)
+    }
+
+    /// Orthographic projection of the shared horizontal-axis tilt into AppKit's 2D drawing context.
+    func beginDrawing(_ control: NSControl, in rect: NSRect) -> CGContext? {
+        guard progress > 0, let context = NSGraphicsContext.current?.cgContext else { return nil }
+        let pose = ElephantoControlHoverPose(hovered: true, pressed: control.cell?.isHighlighted == true,
+                                            enabled: control.isEnabled, motionEnabled: canAnimate(control))
+        context.saveGState()
+        context.translateBy(x: rect.midX, y: rect.midY + (control.isFlipped ? -1 : 1) * pose.lift * progress)
+        context.scaleBy(x: 1, y: cos(CGFloat(pose.tilt) * .pi / 180 * progress))
+        context.translateBy(x: -rect.midX, y: -rect.midY)
+        return context
+    }
+}
+
 /// A native button with its own label width and no outer focus frame.
 /// Compact paint and trailing shortcut hints retain a thirty-point native hit target.
 final class CompactDialogButton: NSButton {
     // Match the native hit target, including the symbol, padding and key hint.
     // These buttons are AppKit controls, outside the SwiftUI keyboard overlays.
     private var actionCursorArea: NSTrackingArea?
+    private let hoverMotion = ElephantoNativeHoverMotion()
     private(set) var actionHovered = false
 
     func updateActionHover(_ inside: Bool) {
         let next = inside && pointingHandRect != nil
         guard next != actionHovered else { return }
         actionHovered = next
+        hoverMotion.update(self, hovered: next)
         needsDisplay = true
     }
 
@@ -1601,6 +1664,8 @@ final class CompactDialogButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let ink = hoverMotion.beginDrawing(self, in: bounds)
+        defer { ink?.restoreGState() }
         let isDefault = isPrimaryAction || (keyEquivalent == "\r" && !isDefaultAction)
         let accentTheme = ElephantoAccentTheme.resolved(UserDefaults.standard.string(forKey: ElephantoAccentTheme.preferenceKey) ?? "")
         let accentScheme: ColorScheme = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light

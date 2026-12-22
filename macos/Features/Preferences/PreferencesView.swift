@@ -158,7 +158,7 @@ extension RemindersContentView {
                     Text("24HR").tag("24")
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented).elephantoNativeControlGlass()
+                .pickerStyle(.segmented).elephantoInputGlass()
                 .elephantoKeyboardFocusable()
                 .controlSize(ElephantoControlMetrics.standardControlSize)
                 .frame(width: ElephantoControlMetrics.standardWidth)
@@ -412,8 +412,9 @@ extension RemindersContentView {
                         }
                         .frame(maxWidth: .infinity)
                     }
+                    .customHoverHighlight()
                     .frame(width: ElephantoControlMetrics.standardWidth)
-                    .buttonStyle(ElephantoSecondaryButtonStyle())
+                    .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "preferences-refresh-glow"))
                     .elephantoKeyboardFocusable()
                     .controlSize(ElephantoControlMetrics.standardControlSize)
                     .accessibilityValue(controller.fullDiskAccessRefreshInProgress ? "Refreshing" : "Ready")
@@ -432,7 +433,8 @@ extension RemindersContentView {
                         }
                         .fixedSize(horizontal: true, vertical: false)
                     }
-                        .buttonStyle(ElephantoSecondaryButtonStyle())
+                        .customHoverHighlight()
+                        .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "preferences-settings-glow"))
                         .elephantoKeyboardFocusable()
                         .fixedSize(horizontal: true, vertical: false)
                         .keyboardControlLabel("Open Settings")
@@ -576,7 +578,7 @@ extension RemindersContentView {
                             .literalTextInput()
                             .textFieldStyle(.roundedBorder)
                             .modifier(PreferenceLimeNativeControlWash(part: "size-field"))
-                            .elephantoNativeControlGlass()
+                            .elephantoInputGlass()
                             .controlSize(ElephantoControlMetrics.standardControlSize)
                             .multilineTextAlignment(.trailing)
                             .foregroundColor(sizeInk)
@@ -590,7 +592,7 @@ extension RemindersContentView {
                             .elephantoKeyboardFocusable()
                             .controlSize(ElephantoControlMetrics.standardControlSize)
                             .modifier(PreferenceLimeNativeControlWash(part: "size-stepper"))
-                            .elephantoNativeControlGlass()
+                            .elephantoInputGlass()
                             .disabled(!controller.excludeFilesLargerThan)
                     }
                 }
@@ -613,7 +615,8 @@ extension RemindersContentView {
                         .font(.system(size: 13)).fixedSize(horizontal: true, vertical: false)
                         .preferenceNeutralControlLabel()
                     }
-                    .buttonStyle(ElephantoSecondaryButtonStyle())
+                    .customHoverHighlight()
+                    .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "preferences-reset-glow"))
                     .fixedSize(horizontal: true, vertical: false)
                     .background(NativeLayoutMarker("preferences-reset-defaults-action"))
                     .elephantoKeyboardFocusable()
@@ -748,7 +751,7 @@ extension RemindersContentView {
                 TextField("Extension", text: $excludedFileExtensionDraft)
                     .accessibilityLabel("File extension to exclude from backups")
                     .literalTextInput()
-                    .textFieldStyle(.roundedBorder).elephantoNativeControlGlass()
+                    .textFieldStyle(.roundedBorder).elephantoInputGlass()
                     .controlSize(ElephantoControlMetrics.standardControlSize)
                     .frame(width: ElephantoControlMetrics.standardWidth)
                     .onSubmit { addExcludedFileExtension() }
@@ -1048,7 +1051,8 @@ struct GlobalBackupPauseControl: View {
                 .preferenceNeutralControlLabel()
                 .frame(width: 136)
         }
-        .buttonStyle(ElephantoSecondaryButtonStyle())
+        .customHoverHighlight()
+        .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "preferences-pause-glow"))
         .fixedSize(horizontal: true, vertical: false)
         .elephantoKeyboardFocusable()
         .keyboardControlLabel(paused ? "Resume Elephanto" : "Pause Elephanto")
@@ -1542,6 +1546,7 @@ struct FolderExclusionsSection: View {
             .background(NativeLayoutMarker("preferences-exclusion-sheet-header").allowsHitTesting(false))
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(ElephantoSecondaryText()).accessibilityHidden(true)
+                    .elephantoHoverAdornment()
                 ElephantoNativeSearchInput(text: $folderQueryDraft, isFocused: $folderSearchFocused,
                     compact: true, dark: scheme == .dark, onLimitRejected: showFolderSearchLimitFeedback,
                     placeholder: "Search folder names or paths", accessibilityName: "Find a folder",
@@ -1978,7 +1983,7 @@ private struct DuplicateFileTypesPreferences: View {
                     DuplicateFileTypesModeControl(includeMode: $includeMode,
                         includedCount: draft.customIncludedExtensions.count,
                         excludedCount: draft.customExcludedExtensions.count)
-                    .elephantoNativeSelectionGlide(includeMode ? 0 : 1).elephantoNativeControlGlass()
+                    .elephantoNativeSelectionGlide(includeMode ? 0 : 1).elephantoInputGlass()
                     .frame(maxWidth: .infinity)
                     .keyboardControlLabel("Custom duplicate extension rule")
                     .accessibilityIdentifier("preferences-duplicates-custom-mode")
@@ -2016,7 +2021,7 @@ private struct DuplicateFileTypesPreferences: View {
             .padding(3)
             .elephantoBalancedGlass(radius: 8)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(line).allowsHitTesting(false))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(line).elephantoHoverAdornment().allowsHitTesting(false))
             .background(NativeLayoutMarker("preferences-duplicates-custom-entry-row").allowsHitTesting(false))
             if let message = issue.wrappedValue {
                 Text(message).font(ElephantoTypography.supporting).foregroundStyle(.orange)

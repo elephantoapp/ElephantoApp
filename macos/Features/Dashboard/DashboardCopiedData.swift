@@ -553,11 +553,13 @@ struct DashboardCopiedHoverIntent {
 
     private(set) var hoveredDate: Date?
     private var pending: Request?
-    static let dwell: Duration = .milliseconds(300)
+    private var pendingTickDate: Date?
+    static let dwell: Duration = .milliseconds(MeasuredBarHoverTiming.firstTooltipMilliseconds)
 
     mutating func move(to date: Date, at now: ContinuousClock.Instant, detailsVisible: Bool) -> Request? {
         guard hoveredDate != date else { return nil }
         hoveredDate = date
+        pendingTickDate = nil
         pending = detailsVisible ? nil : Request(date: date, deadline: now.advanced(by: Self.dwell))
         return pending
     }
@@ -565,6 +567,17 @@ struct DashboardCopiedHoverIntent {
     mutating func end() {
         hoveredDate = nil
         pending = nil
+        pendingTickDate = nil
+    }
+
+    mutating func prepareTick(for date: Date) {
+        pendingTickDate = hoveredDate == date ? date : nil
+    }
+
+    mutating func consumeTick(for presentedDate: Date) -> Bool {
+        guard pendingTickDate == presentedDate else { return false }
+        pendingTickDate = nil
+        return true
     }
 
     func canReveal(_ request: Request, at now: ContinuousClock.Instant) -> Bool {
@@ -706,7 +719,6 @@ private struct DashboardCopiedDataGraph: View {
                         return
                     }
                     let date = value.days[index].date
-                    let enteredChart = !hoveringChart
                     let changedDay = hoverIntent.hoveredDate != date
                     hoveringChart = true
                     dismissTask?.cancel()
@@ -715,18 +727,17 @@ private struct DashboardCopiedDataGraph: View {
                         let visible = activeDay != nil
                         let request = hoverIntent.move(to: date, at: .now, detailsVisible: visible)
                         if visible {
-                            selectDay(date)
+                            selectHoverDay(date)
                         } else if let request {
                             revealTask = Task { @MainActor in
                                 do { try await Task.sleep(until: request.deadline, clock: .continuous) } catch { return }
                                 guard enabled, hoveringChart, activeDay == nil,
                                       hoverIntent.canReveal(request, at: .now),
                                       value.days.contains(where: { $0.date == request.date }) else { return }
-                                selectDay(request.date)
+                                selectHoverDay(request.date)
                             }
                         }
                     }
-                    if enteredChart || changedDay { StorageMapDialSound.play() }
                 case .ended:
                     endChartHover()
                     scheduleDismissal()
@@ -735,6 +746,21 @@ private struct DashboardCopiedDataGraph: View {
             .disabled(value.days.isEmpty)
             .frame(width: geometry.size.width, height: geometry.size.height)
             .background(NativeLayoutMarker("dashboard-copied-chart-control"))
+            .background {
+                if activeDay != nil {
+                    DashboardCopiedHoverExitMonitor(owner: calloutHoverOwner, tracksPointerExit: !detailsPinned,
+                        onBoundaryChange: { outside in
+                            if outside {
+                                endChartHover()
+                                hoveringCallout = false
+                                scheduleDismissal()
+                            } else {
+                                dismissTask?.cancel()
+                            }
+                        },
+                        onKeyboardFocusLeft: dismissDetails)
+                }
+            }
             .overlay(alignment: .topLeading) {
                 if let day = activeDay, let index = value.days.firstIndex(where: { $0.date == day.date }),
                    geometry.size.width >= 24 {
@@ -747,6 +773,13 @@ private struct DashboardCopiedDataGraph: View {
                         .frame(width: width).fixedSize(horizontal: false, vertical: true)
                         .offset(x: left, y: geometry.size.height + 8)
                         .zIndex(30)
+                        .task(id: day.date) { @MainActor in
+                            // Play only once the visual callout for this pointer day is mounted.
+                            // Rapid passes, keyboard selection and click-only reveals are silent.
+                            guard !Task.isCancelled, enabled, activeDate == day.date,
+                                  hoverIntent.consumeTick(for: day.date) else { return }
+                            StorageMapDialSound.play()
+                        }
                 }
             }
             .modifier(FinderPathCursor(enabled: !value.days.isEmpty))
@@ -860,6 +893,12 @@ private struct DashboardCopiedDataGraph: View {
         .environment(\.elephantoPointerHoverOwner, calloutHoverOwner)
     }
 
+    private func selectHoverDay(_ date: Date) {
+        guard date != activeDate else { return }
+        hoverIntent.prepareTick(for: date)
+        selectDay(date)
+    }
+
     private func selectDay(_ date: Date?) {
         guard activeDate != date else { return }
         showsAllCalloutPlans = false
@@ -891,6 +930,92 @@ private struct DashboardCopiedDataGraph: View {
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
             guard !hoveringChart, !hoveringCallout, !detailsPinned else { return }
             showsAllCalloutPlans = false; activeDate = nil
+        }
+    }
+}
+
+/// Keep a popup within its chart and keyboard controls. While it is open,
+/// observe focus changes in this window. Pointer exit additionally monitors
+/// only unpinned details and uses the painted popup bounds.
+struct DashboardCopiedHoverExitState {
+    private var outside = false
+
+    mutating func update(inChart: Bool, inPopup: Bool) -> Bool? {
+        let next = !inChart && !inPopup
+        guard next != outside else { return nil }
+        outside = next
+        return next
+    }
+}
+
+private struct DashboardCopiedHoverExitMonitor: NSViewRepresentable {
+    let owner: UUID
+    let tracksPointerExit: Bool
+    let onBoundaryChange: (Bool) -> Void
+    let onKeyboardFocusLeft: () -> Void
+
+    func makeNSView(context: Context) -> PointerView { PointerView() }
+    func updateNSView(_ view: PointerView, context: Context) {
+        view.owner = owner
+        view.onBoundaryChange = onBoundaryChange
+        view.onKeyboardFocusLeft = onKeyboardFocusLeft
+        view.tracksPointerExit = tracksPointerExit
+    }
+    static func dismantleNSView(_ view: PointerView, coordinator: ()) { view.stop() }
+
+    final class PointerView: NSView {
+        var owner: UUID?
+        var tracksPointerExit = false {
+            didSet { if oldValue != tracksPointerExit { state = DashboardCopiedHoverExitState() } }
+        }
+        var onBoundaryChange: ((Bool) -> Void)?
+        var onKeyboardFocusLeft: (() -> Void)?
+        private var monitor: Any?
+        private var focusObserver: NSObjectProtocol?
+        private var state = DashboardCopiedHoverExitState()
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard let window else { return }
+            window.acceptsMouseMovedEvents = true
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]) { [weak self, weak window] event in
+                MainActor.assumeIsolated {
+                    guard let self, self.tracksPointerExit, let owner = self.owner, let window, window.isVisible else { return }
+                    let point = event.locationInWindow
+                    let sameWindow = event.window === window
+                    let inChart = sameWindow && !self.isHiddenOrHasHiddenAncestor &&
+                        self.visibleRect.contains(self.convert(point, from: nil))
+                    let inPopup = sameWindow &&
+                        ElephantoPointerHoverRegistration.isInsideSurface(at: point, in: window, owner: owner)
+                    if let outside = self.state.update(inChart: inChart, inPopup: inPopup) {
+                        self.onBoundaryChange?(outside)
+                    }
+                }
+                return event
+            }
+            focusObserver = NotificationCenter.default.addObserver(forName: .elephantoKeyboardFocusChanged,
+                object: window, queue: .main) { [weak self] note in
+                    MainActor.assumeIsolated {
+                        guard let self, let window = self.window,
+                              let target = note.userInfo?["view"] as? NSView, target.window === window else { return }
+                        let center = self.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), from: target)
+                        let chartFocused = self.bounds.contains(center)
+                        // Use ownership, not overlapping rectangles, for controls in the popup.
+                        let popupFocused = self.owner != nil && (target as? KeyboardOutlineView)?.pointerHoverOwner == self.owner
+                        if !chartFocused && !popupFocused { self.onKeyboardFocusLeft?() }
+                    }
+                }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            if let focusObserver { NotificationCenter.default.removeObserver(focusObserver) }
+            monitor = nil
+            focusObserver = nil
+            state = DashboardCopiedHoverExitState()
         }
     }
 }

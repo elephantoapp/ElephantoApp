@@ -71,10 +71,24 @@ extension RemindersContentView {
             }
         }
         .onChange(of: controller.syncMode) { _ in
-            if controller.newPlanArchiveSettingsRequired { planArchivalExpanded = true }
+            if controller.newPlanArchiveSettingsRequired && controller.canEditPlanArchivalRefresh {
+                planArchivalExpanded = true
+            }
+        }
+        .onChange(of: controller.canEditPlanArchivalRefresh) { ready in
+            guard controller.isNewElephantoPlan else { return }
+            if !ready {
+                planArchivalExpanded = false
+                clearPendingArchiveSelection()
+            } else if controller.newPlanArchiveSettingsRequired {
+                planArchivalExpanded = true
+            }
         }
         .onChange(of: controller.planSetupCompletion.foldersComplete) { complete in
-            if controller.isNewElephantoPlan && !complete { planScheduleExpanded = false }
+            if controller.isNewElephantoPlan && !complete {
+                planScheduleExpanded = false
+                planArchivalExpanded = false
+            }
         }
         }
         }
@@ -98,7 +112,7 @@ extension RemindersContentView {
             compactPlanCreationStep(2, title: "Schedule Info", expanded: planSectionDisclosure($planScheduleExpanded, step: 2),
                 disclosureEnabled: controller.canEditPlanScheduleInfo) { scheduleGroup }
             compactPlanCreationStep(3, title: "Archival Refresh", expanded: planSectionDisclosure($planArchivalExpanded, step: 3),
-                disclosureEnabled: controller.refreshEnabled) { archivalGroup }
+                disclosureEnabled: planArchivalRefresh.canExpand) { archivalGroup }
         }
         .padding(.top, ElephantoPageLayout.sectionSpacing)
     }
@@ -106,8 +120,9 @@ extension RemindersContentView {
     /// Closing settings after opening them explicitly accepts their current values.
     /// Programmatic presentation resets write the underlying state directly.
     func planSectionDisclosure(_ expanded: Binding<Bool>, step: Int) -> Binding<Bool> {
-        Binding(get: { step == 2 && !controller.canEditPlanScheduleInfo ? false : expanded.wrappedValue }, set: { next in
-            if step == 2 && !controller.canEditPlanScheduleInfo {
+        let available = { step == 3 ? self.planArchivalRefresh.canExpand : self.controller.canEditPlanScheduleInfo }
+        return Binding(get: { available() && expanded.wrappedValue }, set: { next in
+            guard available() else {
                 expanded.wrappedValue = false
                 return
             }
@@ -137,7 +152,11 @@ extension RemindersContentView {
         PlanCreationStepRail(number: number, tint: appAccent, inset: compactPlanRailInset,
             title: title, completed: controller.planSetupProgress.isStepComplete(number),
             expanded: disclosureEnabled && expanded.wrappedValue,
-            disclosureEnabled: disclosureEnabled, toggle: {
+            disclosureEnabled: disclosureEnabled,
+            disabledHelp: number == 3 && controller.canEditPlanScheduleInfo
+                ? (planArchivalRefresh.prerequisiteHint ?? "Enable Archival Refresh to show its settings")
+                : "Choose source and destination folders in step 1 to enable \(title).",
+            toggle: {
                 guard disclosureEnabled else { return }
                 playControlSound()
                 expanded.wrappedValue.toggle()
@@ -242,7 +261,7 @@ extension RemindersContentView {
                 .fixedSize(horizontal: true, vertical: false)
                 .background(NativeLayoutMarker("compact-plan-modes"))
         }
-        .modifier(FolderPickerHeaderStyle())
+        .modifier(FolderPickerHeaderStyle(trailingInset: 0))
         .background(NativeLayoutMarker("compact-plan-setup"))
     }
 
@@ -561,9 +580,11 @@ extension RemindersContentView {
                     .foregroundStyle(accentTheme.onFill(for: colorScheme)).padding(.horizontal, 12).frame(height: 32)
                     .elephantoBalancedGlass(tint: appAccent, radius: 8, surface: .badge)
                     .background(appAccent, in: RoundedRectangle(cornerRadius: 8))
+                    .modifier(ElephantoNativeCompactHoverGlow(tint: accentTheme.filledHoverBorder(for: colorScheme), radius: 8,
+                        marker: "plan-secondary-setup-hover"))
                     .contentShape(RoundedRectangle(cornerRadius: 8))
             }
-            .buttonStyle(.plain).elephantoKeyboardFocusable()
+            .customHoverHighlight().buttonStyle(.plain).elephantoKeyboardFocusable()
             .elephantoClickableShape(cornerRadius: 8)
             .keyboardControlLabel("Set up Secondary Elephanto")
             .disabled(compactPlanEditingDisabled)
@@ -878,6 +899,22 @@ extension RemindersContentView {
 
 }
 
+/// Use the shared native hover callback; the gloss is a single paint layer
+/// independent of the sliding accepted-mode selection.
+private struct PlanModeHoverGlow: ViewModifier {
+    let isNew: Bool
+    let selected: Bool
+    @Environment(\.elephantoControlHover) private var hover
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content.modifier(ElephantoCompactHoverGlow(active: hover?.hovered == true,
+            tint: selected ? theme.filledHoverBorder(for: scheme) : StorageWorkspacePalette.explorerAccent(theme, scheme),
+            radius: 7, marker: isNew ? "plan-mode-glow-new" : "plan-mode-glow-modify"))
+    }
+}
+
 /// One moving highlight behind two stationary buttons. The accepted controller
 /// mode is the only source of selection, including after an unsaved-edits prompt.
 @MainActor
@@ -941,6 +978,7 @@ struct PlanModeSegments: View {
                 .padding(.trailing, isNew ? 0 : 8)
             }
             .elephantoBalancedGlass(tint: theme.fill(for: scheme), radius: 7, surface: .control)
+            .modifier(PlanModeHoverGlow(isNew: isNew, selected: selected == isNew))
             .contentShape(shape)
     }
 
@@ -948,6 +986,7 @@ struct PlanModeSegments: View {
         HStack(spacing: spacing) {
             ForEach([false, true], id: \.self) { isNew in
                 KeyboardButton { choose(isNew) } label: { label(isNew) }
+                    .customHoverHighlight()
                     .onHorizontalMove { delta in
                         let next = direction == .rightToLeft ? delta < 0 : delta > 0
                         if next != selected { choose(next) }
@@ -1128,10 +1167,12 @@ struct PlanChooseFolderButton: View {
             .elephantoBalancedGlass(tint: .blue, radius: 7)
             .background(Color.blue.opacity(scheme == .dark ? 0.13 : 0.055), in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.blue.opacity(scheme == .dark ? 0.28 : 0.16)))
+            .modifier(ElephantoNativeCompactHoverGlow(tint: ElephantoDestinationColor.source(for: scheme), radius: 7,
+                marker: "plan-choose-folder-hover"))
             .opacity(enabled ? 1 : 0.4)
             .contentShape(RoundedRectangle(cornerRadius: 7))
         }
-        .buttonStyle(.plain).elephantoKeyboardFocusable().elephantoClickableShape(cornerRadius: 7)
+        .customHoverHighlight().buttonStyle(.plain).elephantoKeyboardFocusable().elephantoClickableShape(cornerRadius: 7)
     }
 }
 
@@ -1240,6 +1281,7 @@ private struct PlanCreationStepRail<Content: View>: View {
     let completed: Bool
     let expanded: Bool
     let disclosureEnabled: Bool
+    let disabledHelp: String
     let toggle: () -> Void
     @ViewBuilder let content: () -> Content
     @State private var hovered = false
@@ -1263,9 +1305,7 @@ private struct PlanCreationStepRail<Content: View>: View {
                     .elephantoClickableShape(cornerRadius: .infinity)
                     .keyboardControlLabel("\(expanded ? "Collapse" : "Expand") \(title), step \(number)")
                     .accessibilityValue((completed ? "Complete. " : "Incomplete. ") + (expanded ? "Expanded" : "Collapsed"))
-                    .quickHelp(disclosureEnabled ? "\(expanded ? "Hide" : "Show") \(title) settings"
-                        : (number == 2 ? "Choose source and destination folders in step 1 to enable Schedule Info."
-                            : "Enable Archival Refresh to show its settings"))
+                    .quickHelp(disclosureEnabled ? "\(expanded ? "Hide" : "Show") \(title) settings" : disabledHelp)
                     .disabled(!disclosureEnabled)
                     .background(NativeLayoutMarker("create-plan-step-toggle-\(number)"))
                     .offset(y: 6)

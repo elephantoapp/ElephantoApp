@@ -731,6 +731,7 @@ struct ElephantoCaffeinatePanel: View {
         .lineLimit(nil)
         .accessibilityIdentifier("elephanto-caffeinate")
         .environment(\.elephantoControlSoundOnActivation, false)
+        .environment(\.elephantoMenuHover, true)
         .task { awake.refresh() }
     }
 
@@ -869,6 +870,7 @@ struct ElephantoCaffeinatePanel: View {
                         .overlay(RoundedRectangle(cornerRadius: 8)
                             .strokeBorder(timerShowsBlockingWarning ? .orange : setupAccent,
                                           lineWidth: timerFocused || timerShowsBlockingWarning ? 1.5 : 1)
+                            .elephantoHoverAdornment(inMenu: true)
                             .allowsHitTesting(false))
                         .overlay {
                             if value.isEmpty {

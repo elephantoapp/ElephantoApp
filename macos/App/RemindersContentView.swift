@@ -1758,7 +1758,7 @@ enum AgreementPDFRenderer {
 }
 
 enum FirstLaunchTour {
-    static let currentVersion = 7
+    static let currentVersion = 8
     static let completedVersionKey = "completedFirstLaunchTourVersion"
     static let completedInstallationKey = "completedFirstLaunchTourInstallation"
 
@@ -1809,6 +1809,12 @@ enum FirstLaunchTour {
             title: "Bring files back with Restore",
             detail: "Choose a live backup or archive. Browse folders, sort by Name or Size, then preview and select files. Restore creates a new folder; your current files stay untouched.",
             systemImage: "arrow.uturn.backward",
+            color: Color(red: 0.12, green: 0.43, blue: 0.91)
+        ),
+        FirstLaunchTourStep(
+            title: "From your menu bar",
+            detail: "Click the elephant in the menu bar to check free storage, open Dashboard or Storage Explorer, and review eligible caches before moving them to Trash. Caffeinate Mac keeps your Mac awake.",
+            systemImage: "menubar.rectangle",
             color: Color(red: 0.12, green: 0.43, blue: 0.91)
         ),
         FirstLaunchTourStep(
@@ -2046,7 +2052,8 @@ struct FirstLaunchTourView: View {
                     ElephantoSoundPlayer.playSelected()
                     skip()
                 }
-                    .buttonStyle(ElephantoDialogActionStyle(prominent: false))
+                    .customHoverHighlight()
+                    .buttonStyle(ElephantoDialogActionStyle(prominent: false, shinyHoverMarker: "tour-skip-hover"))
                     .elephantoKeyboardFocusable()
                     .quickHelp("Close the tour. You can open it again from Help and Support.")
             }
@@ -2105,7 +2112,8 @@ struct FirstLaunchTourView: View {
                     ElephantoSoundPlayer.playSelected()
                     selectedStep = max(0, selectedStep - 1)
                 }
-                .buttonStyle(ElephantoDialogActionStyle(prominent: false))
+                .customHoverHighlight()
+                .buttonStyle(ElephantoDialogActionStyle(prominent: false, shinyHoverMarker: "tour-back-hover"))
                 .elephantoKeyboardFocusable()
                 .disabled(selectedStep == 0)
 
@@ -2125,7 +2133,8 @@ struct FirstLaunchTourView: View {
                         selectedStep += 1
                     }
                 }
-                .buttonStyle(ElephantoDialogActionStyle(prominent: true))
+                .customHoverHighlight()
+                .buttonStyle(ElephantoDialogActionStyle(prominent: true, shinyHoverMarker: "tour-next-finish-hover"))
                 .elephantoKeyboardFocusable()
                 .keyboardShortcut(.defaultAction)
             }
@@ -2133,6 +2142,7 @@ struct FirstLaunchTourView: View {
             .elephantoBalancedGlass(tint: .blue)
         }
         .frame(width: FirstLaunchTourLayout.width, height: FirstLaunchTourLayout.height)
+        .environment(\.elephantoNativeModalHoverScope, true)
         .accessibilityElement(children: .contain)
         .keyboardNavigationScope {
             ElephantoSoundPlayer.playSelected()

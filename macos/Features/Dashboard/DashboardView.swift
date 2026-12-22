@@ -1328,22 +1328,35 @@ struct DashboardFilterGlass: View {
 }
 
 struct DashboardFilterLayout: Layout {
-    private func frames(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+    static func frames(_ sizes: [CGSize], width: CGFloat?) -> [CGRect] {
+        let minimumGap: CGFloat = 6
+        let contentWidth = sizes.reduce(CGFloat.zero) { $0 + $1.width }
+        let gaps = max(0, sizes.count - 1)
+        let naturalWidth = contentWidth + CGFloat(gaps) * minimumGap
+        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? naturalWidth
+        // If every pill fits on one row, use the extra width between pills.
+        // Narrow windows retain the existing compact wrap (no stretched pills
+        // or widely separated controls in an incomplete second row).
+        let gap = gaps > 0 && naturalWidth <= available
+            ? (available - contentWidth) / CGFloat(gaps) : minimumGap
         var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
-        return subviews.map { view in
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > width { x = 0; y += height + 6; height = 0 }
+        return sizes.map { size in
+            if x > 0 && x + size.width > available + 0.001 {
+                x = 0; y += height + minimumGap; height = 0
+            }
             let rect = CGRect(x: x, y: y, width: size.width, height: size.height)
-            x += size.width + 6; height = max(height, size.height)
+            x += size.width + gap; height = max(height, size.height)
             return rect
         }
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rects = frames(subviews, width: proposal.width ?? .greatestFiniteMagnitude)
-        return .init(width: proposal.width ?? rects.map(\.maxX).max() ?? 0, height: rects.map(\.maxY).max() ?? 0)
+        let rects = Self.frames(subviews.map { $0.sizeThatFits(.unspecified) }, width: proposal.width)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? rects.map(\.maxX).max() ?? 0
+        return .init(width: width, height: rects.map(\.maxY).max() ?? 0)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, rect) in zip(subviews, frames(subviews, width: bounds.width)) {
+        let rects = Self.frames(subviews.map { $0.sizeThatFits(.unspecified) }, width: bounds.width)
+        for (view, rect) in zip(subviews, rects) {
             view.place(at: .init(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY), proposal: .init(rect.size))
         }
     }
@@ -1359,6 +1372,8 @@ struct DashboardDetailButtonStyle: ButtonStyle {
     var tintedBackground = false
     var height: CGFloat? = nil
     var tableGlassTint: Color? = nil
+    var shinyHoverMarker: String? = nil
+    var shinyHoverTint: Color? = nil
     private var prominentText: Color {
         guard let color = NSColor(tint).usingColorSpace(.sRGB) else { return .black }
         func linear(_ value: CGFloat) -> CGFloat { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
@@ -1387,6 +1402,12 @@ struct DashboardDetailButtonStyle: ButtonStyle {
             }
             .background(fill, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(prominent ? .clear : tint.opacity(0.16)))
+            .overlay {
+                if let shinyHoverMarker {
+                    Color.clear.modifier(ElephantoNativeCompactHoverGlow(tint: shinyHoverTint ?? tableGlassTint ?? tint,
+                        radius: 8, marker: shinyHoverMarker)).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : inactiveSecondary ? 1 : 0.45)
             .elephantoClickableShape(cornerRadius: 8)
             .onHover { isHovered = $0 }
@@ -1423,6 +1444,7 @@ struct DashboardPalette {
 struct DashboardCreateButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.elephantoControlHover) private var nativeHover
     @State private var hovered = false
     let tint: Color
     private var motion = ElephantoMotion()
@@ -1438,6 +1460,8 @@ struct DashboardCreateButtonStyle: ButtonStyle {
             ], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(tint.opacity(0.24)))
+            .modifier(ElephantoCompactHoverGlow(active: nativeHover?.hovered ?? hovered,
+                tint: tint, radius: 12, marker: "dashboard-add-plan-glow"))
             .opacity(enabled ? 1 : 0.45)
             .scaleEffect(configuration.isPressed && motion.enabled ? 0.995 : 1)
             .animation(motion.feedback, value: hovered)
@@ -1600,6 +1624,7 @@ extension RemindersContentView {
                     .elephantoIconHoverFeedback().accessibilityHidden(true)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
+        .customHoverHighlight()
         .buttonStyle(DashboardCreateButtonStyle(tint: dashboardCreationTint))
         .elephantoKeyboardFocusable()
         .disabled(controller.isWorking)
@@ -1623,7 +1648,7 @@ extension RemindersContentView {
                     dashboardFilterButton(title: phase.title, count: phases.flatMap { $0 }.filter { $0 == phase }.count,
                         matchingPlans: phases.filter { $0.contains(phase) }.count, phase: phase)
                 }
-            }.padding(1)
+            }.padding(.vertical, 1)
         }.background(NativeLayoutMarker("dashboard-filters"))
     }
 
@@ -1662,7 +1687,9 @@ extension RemindersContentView {
                     DashboardFilterGlass(tint: tint, accent: dashboardAccent, selected: selected, populated: count > 0)
                 }
                 .clipShape(Capsule())
-        }.buttonStyle(.plain).elephantoKeyboardFocusable()
+                .modifier(ElephantoNativeCompactHoverGlow(tint: tint, radius: .infinity,
+                    marker: "dashboard-filter-hover-" + title))
+        }.customHoverHighlight().buttonStyle(.plain).elephantoKeyboardFocusable()
             .elephantoClickableShape(cornerRadius: .infinity)
             .keyboardControlLabel("Filter Dashboard: \(title) \(count)")
             .quickHelp(DashboardFilterHelp.text(phase: phase, count: count, matchingPlans: matchingPlans))
@@ -1847,8 +1874,10 @@ extension RemindersContentView {
                     }
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(dashboardAccent.opacity(
                         colorScheme == .dark ? 0.28 : 0.19), lineWidth: 1))
+                    .modifier(ElephantoNativeCompactHoverGlow(tint: dashboardAccent, radius: 10,
+                        marker: "dashboard-more-plans-hover"))
                 }
-                .buttonStyle(.plain).elephantoKeyboardFocusable()
+                .customHoverHighlight().buttonStyle(.plain).elephantoKeyboardFocusable()
                 .keyboardControlLabel(label)
                 .background(NativeLayoutMarker("dashboard-more-plans"))
             }
@@ -2157,10 +2186,6 @@ extension RemindersContentView {
             backgroundIssue: controller.syncState == .backgroundUnavailable, backgroundStarting: controller.syncState == .backgroundStarting)
     }
 
-    func dashboardNextRunTitle(_ input: DashboardInput) -> String {
-        input.nextRunTitle
-    }
-
     func dashboardNextRunPresentation(_ input: DashboardInput, state: BackupController.DestinationBackupState) -> DashboardNextRunPresentation {
         if dashboardPresentedAccessHold(for: input, target: state.target) != nil { return .status("Waiting for access") }
         guard let entry = dashboardOverview.observation(for: input) else { return .status("Checking…") }
@@ -2172,10 +2197,6 @@ extension RemindersContentView {
         return entry.destinationObservation(shown).nextRunPresentation(at: controller.presentationDate,
             globallyPaused: controller.backupAutomationIsBlocked,
             backgroundIssue: controller.syncState == .backgroundUnavailable, backgroundStarting: controller.syncState == .backgroundStarting)
-    }
-
-    func dashboardNextRun(_ input: DashboardInput, state: BackupController.DestinationBackupState) -> String {
-        dashboardNextRunPresentation(input, state: state).description(formatDate: dashboardCompactDate)
     }
 
     private func dashboardStatusCell(_ input: DashboardInput) -> some View {
@@ -2313,8 +2334,9 @@ extension RemindersContentView {
                     Text(expanded ? "Hide" : "View")
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
-            }.buttonStyle(DashboardDetailButtonStyle(tint: dashboardPrimaryText, fillsWidth: true, height: 28,
-                                                     tableGlassTint: accentTheme.fill(for: colorScheme)))
+            }.customHoverHighlight()
+                .buttonStyle(DashboardDetailButtonStyle(tint: dashboardPrimaryText, fillsWidth: true, height: 28,
+                    tableGlassTint: accentTheme.fill(for: colorScheme), shinyHoverMarker: "dashboard-calendar-hover"))
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel((expanded ? "Hide" : "Show") + " calendar for " + dashboardName(input))
                 .quickHelp((expanded ? "Hide" : "Show") + " calendar for " + dashboardName(input))

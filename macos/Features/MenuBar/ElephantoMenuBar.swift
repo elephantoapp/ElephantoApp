@@ -1348,6 +1348,7 @@ private struct ElephantoMenuRefreshLabel<Content: View>: View {
 }
 
 private struct ElephantoMenuPanelActionStyle: ButtonStyle {
+    @State private var hovered = false
     var fill: Color
     var ink: Color
     @Environment(\.isEnabled) private var enabled
@@ -1363,6 +1364,13 @@ private struct ElephantoMenuPanelActionStyle: ButtonStyle {
                 .allowsHitTesting(false))
             .contentShape(RoundedRectangle(cornerRadius: 8))
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.85 : 1)
+            .elephantoControlFace(pressed: configuration.isPressed)
+            .environment(\.elephantoControlHover, ElephantoControlHover(hovered: hovered && enabled))
+            .environment(\.elephantoMenuHover, true)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .onHover { hovered = enabled && $0 }
+            .onChange(of: enabled) { if !$0 { hovered = false } }
+            .onDisappear { hovered = false }
     }
 }
 

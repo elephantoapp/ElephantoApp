@@ -1305,6 +1305,14 @@ enum LargestStorageFolders {
         var modifiedSortDate: Date? { modifiedAt ?? createdAt }
         var isDirectory: Bool { storage.isDirectory(row) }
         var identity: LargeReviewTrash.Identity? { storage.identity(row) }
+        /// Display artwork only; an ordinary file, synthetic branch or protected
+        /// Apple-managed store must never be opened as an application bundle.
+        var mapAppIconIdentity: LargeReviewTrash.Identity? {
+            guard isDirectory, let identity, identity.isDirectory,
+                  url.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+                  StorageAppleManagedStore.containing(id) == nil else { return nil }
+            return identity
+        }
         var recordKey: RecordKey { RecordKey(storage: ObjectIdentifier(storage), row: row) }
         init(url: URL, bytes: Int64, complete: Bool, modifiedAt: Date? = nil,
              createdAt: Date? = nil, isDirectory: Bool = true, identity: LargeReviewTrash.Identity? = nil, displayName: String? = nil) {
@@ -6427,7 +6435,7 @@ private struct DuplicateQuickLookEye: View {
                 .overlay(shape.strokeBorder(accent.opacity(0.55 * emphasis), lineWidth: 1))
                 .padding(.leading, thumbnail ? 0 : -5)
         }
-        .background(StorageIntroHoverRegion(identifier: "duplicate-quick-look-hover", enabled: enabled && visible) {
+        .background(StorageIntroHoverRegion(identifier: "duplicate-quick-look-hover", enabled: enabled && visible, slidesCaption: true) {
             expanded = $0 != nil
         })
         .accessibilityHidden(true)
@@ -6514,10 +6522,10 @@ private struct LargeFileThumbnailQuickLookButton: View {
             .keyboardControlLabel("Quick Look " + fileName)
             .overlay(NativeLayoutMarker("large-thumbnail-quick-look-hit-" + fileID).allowsHitTesting(false))
             .background(StorageIntroHoverRegion(identifier: "large-thumbnail-quick-look-hover-" + fileID,
-                enabled: enabled && visible) { hovered = $0 != nil })
+                enabled: enabled && visible, slidesCaption: true) { hovered = $0 != nil })
         }
         .layoutPriority(1)
-        .animation(motion.feedback, value: expanded)
+        .animation(motion.captionSlide, value: expanded)
         .onChange(of: enabled && visible) { if !$0 { hovered = false } }
         .onDisappear { hovered = false }
     }
@@ -6563,7 +6571,7 @@ private struct DuplicateCopyPreviewButton<Label: View>: View {
                 // Extend the real button over the caption without reflowing list metadata.
                 .padding(.leading, listRow ? -reveal : 0)
         }
-        .animation(motion.feedback, value: expanded)
+        .animation(motion.captionSlide, value: expanded)
     }
 }
 
@@ -7528,6 +7536,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
     let spacing: CGFloat
     let active: Bool
     var hiddenForPreparation = false
+    var trailingHoverGap: CGFloat = 0
     let onActivate: (String) -> Void
     var onZoom: ((Zoom?) -> Void)? = nil
     struct Zoom: Equatable {
@@ -7545,7 +7554,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         private(set) var hiddenForPreparation = false
         private(set) var scope: Scope?
         private(set) var segments: [Identity: SegmentView] = [:]
-        private var orderedIdentities: [Identity] = []
+        private var orderedSegments: [SegmentView] = []
         private var renderedEntries: [Entry] = []
         private var renderedSpacing: CGFloat = 0
         let sharedHelp = QuickHelpTrackingNSView(text: "", delay: MeasuredBarHoverTiming.calloutDelay)
@@ -7573,6 +7582,8 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         private var helpContextEnabled = false
         private var helpPointerOwner: UUID?
         private var hoverArea: NSTrackingArea?
+        private var measuredFocusObserver: NSObjectProtocol?
+        private weak var focusedHelpSegment: SegmentView?
         private lazy var helpPointerRegistration = ElephantoPointerHoverRegistration(view: self) { [weak self] in
             self?.clearHoverHelp()
         }
@@ -7582,22 +7593,65 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
         override func isAccessibilityElement() -> Bool { false }
         override func accessibilityChildren() -> [Any]? {
             guard !hiddenForPreparation else { return [] }
-            return orderedIdentities.compactMap { segments[$0] }.map { $0 as Any }
+            return orderedSegments.map { $0 as Any }
         }
         var acceptsActions: Bool { keyboardInteractionEnabled && window != nil && !isHiddenOrHasHiddenAncestor }
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             sharedHelp.measuredBarSession = standaloneHoverSession
+            sharedHelp.routedByMeasuredBar = true
+            sharedHelp.matchesMeasuredTarget = { [weak self] point in
+                guard let self, let current = self.hoveredIdentity,
+                      let hit = self.segment(at: self.convert(point, from: self.sharedHelp)) else { return false }
+                return hit.enabled && hit.identity == current
+            }
+            sharedHelp.reconcileMeasuredPointer = { [weak self] in self?.refreshHoverFromPointer() }
             sharedHelp.autoresizingMask = [.width, .height]
             addSubview(sharedHelp)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window { window.acceptsMouseMovedEvents = true }
-            else { clearHoverHelp() }
+            stopObservingMeasuredFocus()
+            if let window {
+                window.acceptsMouseMovedEvents = true
+                measuredFocusObserver = NotificationCenter.default.addObserver(forName: .elephantoKeyboardFocusChanged,
+                    object: window, queue: .main) { [weak self] note in
+                        MainActor.assumeIsolated {
+                            self?.measuredFocusChanged(to: note.userInfo?["view"] as? SegmentView)
+                        }
+                    }
+            } else { clearHoverHelp() }
             updateTrackingAreas()
+        }
+        private func stopObservingMeasuredFocus() {
+            if let measuredFocusObserver { NotificationCenter.default.removeObserver(measuredFocusObserver) }
+            measuredFocusObserver = nil
+            focusedHelpSegment = nil
+            sharedHelp.endMeasuredKeyboardHelp()
+        }
+        private func measuredFocusChanged(to target: SegmentView?) {
+            focusedHelpSegment = nil
+            sharedHelp.endMeasuredKeyboardHelp()
+            guard helpContextEnabled, let target, target.owner === self else { return }
+            clearHoverHelp()
+            focusedHelpSegment = target
+            // Present after the Tab event has reached the global help monitor.
+            DispatchQueue.main.async { [weak self, weak target] in
+                guard let self, let target, self.measuredKeyboardTargetIsCurrent(target),
+                      let entry = target.entry, let help = target.accessibilityHelp() else { return }
+                self.sharedHelp.showMeasuredKeyboardHelp(self.callout(for: entry, at: target.frame),
+                    text: help, targetIsCurrent: { [weak self, weak target] in
+                        guard let self, let target else { return false }
+                        return self.measuredKeyboardTargetIsCurrent(target)
+                    })
+            }
+        }
+        private func measuredKeyboardTargetIsCurrent(_ target: SegmentView) -> Bool {
+            helpContextEnabled && acceptsActions && focusedHelpSegment === target && target.enabled &&
+                target.window === window && segments[target.identity] === target &&
+                !target.frame.isEmpty && visibleRect.intersects(target.frame)
         }
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -7613,21 +7667,59 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
             if sharedHelp.frame != bounds { sharedHelp.frame = bounds }
             refreshHoverFromPointer()
         }
-        override func mouseEntered(with event: NSEvent) { routeHover(at: convert(event.locationInWindow, from: nil)) }
-        override func mouseMoved(with event: NSEvent) { routeHover(at: convert(event.locationInWindow, from: nil)) }
+        override func mouseEntered(with event: NSEvent) { refreshHoverFromPointer(pointerEvent: true) }
+        override func mouseMoved(with event: NSEvent) { refreshHoverFromPointer(pointerEvent: true) }
         override func mouseExited(with event: NSEvent) {
+            if focusedHelpSegment != nil { return }
             let point = convert(event.locationInWindow, from: nil)
-            if bounds.contains(point) { routeHover(at: point) }
+            if bounds.contains(point) { refreshHoverFromPointer(pointerEvent: true) }
             else { clearHoverHelp(resetSession: !isEmbeddedInHoverSession) }
         }
-        private func refreshHoverFromPointer() {
+        private func refreshHoverFromPointer(pointerEvent: Bool = false) {
+            if let focusedHelpSegment {
+                if !pointerEvent && measuredKeyboardTargetIsCurrent(focusedHelpSegment) { return }
+                self.focusedHelpSegment = nil
+                sharedHelp.endMeasuredKeyboardHelp()
+            }
             guard helpContextEnabled, let window,
                   sharedHelp.applicationIsActiveProvider(), sharedHelp.windowIsVisibleProvider(window) else {
                 clearHoverHelp(); return
             }
-            routeHover(at: convert(window.convertPoint(fromScreen: sharedHelp.pointerLocation), from: nil), pointerEvent: false)
+            let pointer = sharedHelp.pointerLocation
+            routeHover(at: convert(window.convertPoint(fromScreen: pointer), from: nil),
+                       pointerOnScreen: pointer, pointerEvent: pointerEvent)
         }
-        private func routeHover(at point: NSPoint, pointerEvent: Bool = true) {
+        // Frames are laid out left to right. Keep the painted widths (including
+        // fractional ones) and gaps exact without walking the entire strip.
+        private func segment(at point: NSPoint) -> SegmentView? {
+            if let hoveredIdentity, let current = segments[hoveredIdentity], current.frame.contains(point) {
+                return current
+            }
+            var lower = 0, upper = orderedSegments.count
+            while lower < upper {
+                let index = lower + (upper - lower) / 2
+                let candidate = orderedSegments[index]
+                let frame = candidate.frame
+                if point.x < frame.minX { upper = index }
+                else if point.x >= frame.maxX { lower = index + 1 }
+                else { return frame.contains(point) ? candidate : nil }
+            }
+            // The insertion point identifies the only two neighbors of a gap.
+            // Keep the approached color; on entry or a skipped color, choose
+            // the nearer edge. Never enlarge the painted or clickable frames.
+            func neighbor(_ index: Int) -> SegmentView? {
+                guard orderedSegments.indices.contains(index) else { return nil }
+                let item = orderedSegments[index]
+                return item.enabled && !item.frame.isEmpty ? item : nil
+            }
+            let left = neighbor(lower - 1), right = neighbor(lower)
+            guard let left else { return right }
+            guard let right else { return left }
+            if hoveredIdentity == left.identity { return left }
+            if hoveredIdentity == right.identity { return right }
+            return point.x - left.frame.maxX <= right.frame.minX - point.x ? left : right
+        }
+        private func routeHover(at point: NSPoint, pointerOnScreen: NSPoint, pointerEvent: Bool) {
             guard bounds.contains(point) else {
                 clearHoverHelp(resetSession: !isEmbeddedInHoverSession)
                 return
@@ -7637,30 +7729,34 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
                   helpPointerRegistration.acceptsPointer(at: convert(point, to: nil), owner: helpPointerOwner) else {
                 clearHoverHelp(); return
             }
-            guard let segment = orderedIdentities.lazy.compactMap({ self.segments[$0] }).first(where: { $0.frame.contains(point) }),
-                  segment.enabled, let help = segment.accessibilityHelp(), !help.isEmpty else {
-                // A separator clears stale text, not the bar's hover session.
-                clearHoverHelp(resetSession: false); return
+            guard let segment = segment(at: point), segment.enabled,
+                  let help = segment.accessibilityHelp(), !help.isEmpty else {
+                clearHoverHelp(); return
             }
-            if hoveredIdentity != segment.identity {
-                sharedHelp.setHovered(false)
-                sharedHelp.dismissHelp()
+            let changed = hoveredIdentity != segment.identity
+            if changed {
                 hoveredIdentity = segment.identity
                 if pointerEvent { dialFeedback() }
             }
             zoom = segment.entry.map { Zoom(frame: segment.frame, color: $0.color) }
-            if let entry = segment.entry, case .measurement(let bytes, let total) = entry.details {
+            var callout = sharedHelp.segment
+            if let entry = segment.entry, case .measurement = entry.details {
                 if sharedHelp.segment?.segmentFrame != segment.frame || sharedHelp.helpText != help || sharedHelp.segment?.color != entry.color {
-                    sharedHelp.segment = MeasuredBarCallout(label: entry.label,
-                        size: bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file),
-                        share: StorageWorkspaceShare.label(bytes: bytes, total: total), color: entry.color, segmentFrame: segment.frame)
+                    callout = self.callout(for: entry, at: segment.frame)
                 }
-            } else { sharedHelp.segment = nil }
-            if sharedHelp.helpText != help { sharedHelp.helpText = help }
+            } else { callout = nil }
             helpPointerRegistration.entered()
-            sharedHelp.setHovered(true)
+            sharedHelp.updateMeasuredHover(callout, text: help, changedTarget: changed, pointerOnScreen: pointerOnScreen)
+        }
+        private func callout(for entry: Entry, at frame: NSRect) -> MeasuredBarCallout? {
+            guard case .measurement(let bytes, let total) = entry.details else { return nil }
+            return MeasuredBarCallout(label: entry.label,
+                size: bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file),
+                share: StorageWorkspaceShare.label(bytes: bytes, total: total), color: entry.color, segmentFrame: frame)
         }
         private func clearHoverHelp(resetSession: Bool = true) {
+            focusedHelpSegment = nil
+            sharedHelp.endMeasuredKeyboardHelp()
             if resetSession { sharedHelp.measuredBarSession?.reset() }
             zoom = nil
             hoveredIdentity = nil
@@ -7698,7 +7794,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
             renderedEntries = entries
             renderedSpacing = spacing
             let identities = entries.map { Identity(scope: scope, id: $0.id, targetID: $0.targetID) }
-            orderedIdentities = identities
+            orderedSegments.removeAll(keepingCapacity: true)
             let kept = Set(identities)
             for identity in Array(segments.keys) where !kept.contains(identity) {
                 segments.removeValue(forKey: identity)?.retire()
@@ -7712,16 +7808,18 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
                 let frame = NSRect(x: x, y: 0, width: max(0, entry.width), height: 18)
                 if view.frame != frame { view.frame = frame }
                 if view.superview == nil { segments[identity] = view; addSubview(view) }
+                orderedSegments.append(view)
                 x += entry.width
             }
             refreshHoverFromPointer()
         }
         func retire() {
+            stopObservingMeasuredFocus()
             onZoom = nil
             helpContextEnabled = false; clearHoverHelp()
             keyboardInteractionEnabled = false; onActivate = { _ in }
             for view in segments.values { view.retire() }
-            segments.removeAll(); orderedIdentities = []; renderedEntries = []; scope = nil
+            segments.removeAll(); orderedSegments = []; renderedEntries = []; scope = nil
         }
     }
 
@@ -7816,7 +7914,7 @@ struct StorageReviewMeasuredBar: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Host, context: Context) -> CGSize? {
         CGSize(width: entries.enumerated().reduce(0) {
             $0 + $1.element.width + ($1.element.leadingGap ?? ($1.offset == 0 ? 0 : spacing))
-        }, height: 18)
+        } + trailingHoverGap, height: 18)
     }
     static func dismantleNSView(_ view: Host, coordinator: ()) { view.retire() }
 }
@@ -9649,7 +9747,7 @@ struct LargestStorageFoldersView: View {
     private var hasSearchText: Bool {
         !searchDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    private var searchingDuringScan: Bool { busy && hasSearchText }
+
     private var displayPreparationPausedByScan: Bool {
         !presented || busy && (!showingScanPreview || hasSearchText || kind == .duplicates)
     }
@@ -10527,48 +10625,50 @@ struct LargestStorageFoldersView: View {
 
     private var pageExplorerTableHeading: some View {
         // Borrow spacing within this row, never overlay the sortable Size heading.
-        HStack(spacing: expansionHovered ? 4 : 12) {
-            KeyboardButton { changeMatchingSelection(selecting: !matchingSelectionComplete) } label: {
-                Image(systemName: matchingSelectionComplete
-                    ? (matchingSelectionIncludesContents ? "link" : "checkmark.square.fill")
-                    : matchingSelectionPresent ? "minus.square.fill" : "square")
-                    .font(.system(size: 17)).frame(width: 24, height: 28)
+        ExplorerCaptionSlideProgress(animatableData: expansionHovered ? 1 : 0) { progress in
+            HStack(spacing: 12 - 8 * progress) {
+                KeyboardButton { changeMatchingSelection(selecting: !matchingSelectionComplete) } label: {
+                    Image(systemName: matchingSelectionComplete
+                        ? (matchingSelectionIncludesContents ? "link" : "checkmark.square.fill")
+                        : matchingSelectionPresent ? "minus.square.fill" : "square")
+                        .font(.system(size: 17)).frame(width: 24, height: 28)
+                }
+                .elephantoPlainGlassButton().elephantoKeyboardFocusable()
+                .keyboardControlLabel(matchingSelectionComplete ? "Deselect matching large items" : "Select all matching large items")
+                .accessibilityValue(matchingSelectionComplete
+                    ? (matchingSelectionIncludesContents ? "All matching items included in selected folders" : "All matching items selected")
+                    : matchingSelectionPresent ? "Some matching items selected" : "No matching items selected")
+                .quickHelp(matchingSelectionComplete && matchingSelectionIncludesContents
+                    ? "Matching contents are included with selected folders. Deselect matching items to exclude them."
+                    : "Select or deselect matching items. Choices outside the current filters are preserved.")
+                .disabled(modelMode || busy || trashing || !selectionReady || !bulkSelectionReady || !coverageReady || matchingIDs.isEmpty)
+                explorerSortHeading("Name", first: .name, second: .nameDescending)
+                Spacer(minLength: 8)
+                if holdsExplorerSearchMessage {
+                    // The centered progress view is the only search status.
+                    Color.clear.frame(width: 0, height: 14).accessibilityHidden(true)
+                } else if busy || !visibleResultsReady {
+                    Text(preparationLabel)
+                        .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
+                        .background(NativeLayoutMarker("explorer-table-phase-" + preparationLabel).allowsHitTesting(false))
+                }
+                else if result != nil {
+                    // The measured total is the sole owner of scan details on the Explorer page.
+                    explorerTableCount
+                }
+                explorerSortHeading("Size", first: .size, second: .smallest)
+                    .frame(width: 78 - 30 * progress, alignment: .trailing)
+                if result != nil, !hideExplorerPageMap, !hasScopedLargeFilesMeasurement || offersLargestFileThumbnails {
+                    explorerResultsExpansionButton(progress: progress)
+                }
             }
-            .elephantoPlainGlassButton().elephantoKeyboardFocusable()
-            .keyboardControlLabel(matchingSelectionComplete ? "Deselect matching large items" : "Select all matching large items")
-            .accessibilityValue(matchingSelectionComplete
-                ? (matchingSelectionIncludesContents ? "All matching items included in selected folders" : "All matching items selected")
-                : matchingSelectionPresent ? "Some matching items selected" : "No matching items selected")
-            .quickHelp(matchingSelectionComplete && matchingSelectionIncludesContents
-                ? "Matching contents are included with selected folders. Deselect matching items to exclude them."
-                : "Select or deselect matching items. Choices outside the current filters are preserved.")
-            .disabled(modelMode || busy || trashing || !selectionReady || !bulkSelectionReady || !coverageReady || matchingIDs.isEmpty)
-            explorerSortHeading("Name", first: .name, second: .nameDescending)
-            Spacer(minLength: 8)
-            if holdsExplorerSearchMessage {
-                // The centered progress view is the only search status.
-                Color.clear.frame(width: 0, height: 14).accessibilityHidden(true)
-            } else if busy || !visibleResultsReady {
-                Text(preparationLabel)
-                    .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.85)
-                    .background(NativeLayoutMarker("explorer-table-phase-" + preparationLabel).allowsHitTesting(false))
-            }
-            else if result != nil {
-                // The measured total is the sole owner of scan details on the Explorer page.
-                explorerTableCount
-            }
-            explorerSortHeading("Size", first: .size, second: .smallest)
-                .frame(width: expansionHovered ? 48 : 78, alignment: .trailing)
-            if result != nil, !hideExplorerPageMap, !hasScopedLargeFilesMeasurement || offersLargestFileThumbnails {
-                explorerResultsExpansionButton
-            }
+            .font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+            .padding(.horizontal, 14).padding(.vertical, 4)
+            .overlay(alignment: .bottom) { StorageWorkspacePalette.line(colorScheme).frame(height: 1) }
+            .elephantoBalancedGlass(surface: .band)
+            .overlay(NativeLayoutMarker("storage-explorer-table-heading").allowsHitTesting(false))
         }
-        .font(.system(size: 12)).foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
-        .padding(.horizontal, 14).padding(.vertical, 4)
-        .overlay(alignment: .bottom) { StorageWorkspacePalette.line(colorScheme).frame(height: 1) }
-        .elephantoBalancedGlass(surface: .band)
-        .overlay(NativeLayoutMarker("storage-explorer-table-heading").allowsHitTesting(false))
-        .animation(expansionMotion.feedback, value: expansionHovered)
+        .animation(expansionMotion.captionSlide, value: expansionHovered)
     }
 
     private var explorerTableCount: some View {
@@ -10614,7 +10714,7 @@ struct LargestStorageFoldersView: View {
         .accessibilityLabel(Text(label))
     }
 
-    private var explorerResultsExpansionButton: some View {
+    private func explorerResultsExpansionButton(progress: CGFloat) -> some View {
         let expandedResults = resultsFillExplorerWidth
         let label = expandedResults ? "Restore split view" : "Expand results"
         let split = "rectangle.split.2x1"
@@ -10630,17 +10730,18 @@ struct LargestStorageFoldersView: View {
             HStack(spacing: 0) {
                 Image(systemName: symbol)
                     .font(.system(size: 13, weight: .medium)).frame(width: 26, height: 24)
-                ExplorerSlideCaption(text: label, width: expansionHovered ? (expandedResults ? 108 : 90) : 0,
+                ExplorerSlideCaption(text: label, width: (expandedResults ? 108 : 90) * progress,
                                      height: 24, marker: "explorer-expand-results-label")
             }
             .elephantoBalancedGlass(radius: 6)
             .contentShape(Rectangle())
+            .overlay(NativeLayoutMarker("explorer-expand-results-face").allowsHitTesting(false))
         }
         .buttonStyle(.plain).elephantoKeyboardFocusable()
         .elephantoClickableShape(cornerRadius: 6)
         .keyboardControlLabel(label)
         .accessibilityIdentifier("explorer-expand-results")
-        .background(StorageIntroHoverRegion(identifier: "explorer-expand-results-hover", enabled: available) {
+        .background(StorageIntroHoverRegion(identifier: "explorer-expand-results-hover", enabled: available, slidesCaption: true) {
             expansionHovered = $0 != nil
         })
         .onChange(of: available) { if !$0 { expansionHovered = false } }
@@ -10695,7 +10796,8 @@ struct LargestStorageFoldersView: View {
     private var pageExplorerHeading: some View {
         VStack(alignment: .leading, spacing: 14) {
         HStack(spacing: 14) {
-            Image(systemName: "folder.fill").font(.system(size: 24)).foregroundStyle(Color.blue)
+            Image(systemName: modelMode ? "brain" : "folder.fill")
+                .font(.system(size: 24)).foregroundStyle(Color.blue)
                 .elephantoIconHoverFeedback().elephantoIconEntrance()
                 .frame(width: 36, height: 36).elephantoBalancedGlass(tint: .blue, radius: 10, surface: .band)
                 .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
@@ -10756,32 +10858,21 @@ struct LargestStorageFoldersView: View {
             }
         }
         if presentsExplorerScanStart {
-            StorageQuickLocationsLayout(spacing: 0) {
-                    Label {
-                        Text("Quick Locations").font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(StorageWorkspacePalette.ink(colorScheme))
-                    } icon: {
-                        Image(systemName: "location").foregroundStyle(ElephantoReadableTint(.blue))
-                            .background(NativeLayoutMarker("explorer-home-quick-locations-icon"))
-                    }
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.trailing, 4).accessibilityHidden(true)
-                    .background(NativeLayoutMarker("explorer-home-quick-locations-label"))
-                    ForEach(StorageExplorerQuickLocation.initialShortcuts) { choice in
-                        let location = choice.url(relativeTo: initialReviewRoot)
-                        let selected = choice == .aiModels ? modelMode : choice == .mailAttachments ? mailMode : !modelMode && !mailMode && location.path == root.path
-                        let available = explorerHomeQuickLocationIsAvailable(location)
-                        StorageQuickLocationChip(title: choice.rawValue, selected: selected, symbol: choice.symbol,
-                                                 fillsAvailableWidth: true) {
-                            activateExplorerHomeQuickLocation(choice)
-                        }
-                        .quickHelp(choice == .aiModels ? "Scan common local AI model stores and other recognized model files. A scan does not change files." : choice == .mailAttachments ? "Scan Apple Mail attachments, Mail Downloads and Trash messages. A scan does not change files." : available ? "Scan " + location.path + ". A scan does not change files." : choice.rawValue + " is unavailable in this location.")
-                        .disabled(!available || !workspaceIsVisible || trashing || confirmTrash || folderPicker.isPresented)
-                    }
-            }
-            .background(NativeLayoutMarker("explorer-home-quick-locations-row"))
+            StorageQuickLocationsRail(selected: { choice in
+                let location = choice.url(relativeTo: initialReviewRoot)
+                return choice == .aiModels ? modelMode : choice == .mailAttachments ? mailMode
+                    : !modelMode && !mailMode && location.path == root.path
+            }, available: { choice in
+                explorerHomeQuickLocationIsAvailable(choice.url(relativeTo: initialReviewRoot))
+            }, help: { choice in
+                let location = choice.url(relativeTo: initialReviewRoot)
+                return choice == .aiModels ? "Scan common local AI model stores and other recognized model files. A scan does not change files."
+                    : choice == .mailAttachments ? "Scan Apple Mail attachments, Mail Downloads and Trash messages. A scan does not change files."
+                    : explorerHomeQuickLocationIsAvailable(location) ? "Scan " + location.path + ". A scan does not change files."
+                    : choice.rawValue + " is unavailable in this location."
+            }, interactionEnabled: workspaceIsVisible && !trashing && !confirmTrash && !folderPicker.isPresented,
+            activate: { choice in activateExplorerHomeQuickLocation(choice) })
             .frame(maxWidth: .infinity)
-            .background(NativeLayoutMarker("explorer-home-quick-locations-viewport"))
         }
         }
         .padding(presentsExplorerScanStart ? 16 : 12).modifier(StorageWorkspacePanel(radius: 14))
@@ -10853,8 +10944,7 @@ struct LargestStorageFoldersView: View {
         .keyboardControlLabel("Quick locations in selected folder bar")
         .overlay(NativeLayoutMarker("explorer-quick-locations-trigger-layout").allowsHitTesting(false))
         .quickHelp("Choose a familiar folder to scan in Storage Explorer.")
-        // Keep the menu's symbol-effect wrapper identical while its real input state changes.
-        .environment(\.elephantoMotionOverride, false)
+        // The fixed input button supplies hover even though the independent label is passive.
         .disabled(!explorerQuickLocationsEnabled)
     }
 
@@ -11652,7 +11742,7 @@ struct LargestStorageFoldersView: View {
         let copyLimit = duplicateCopyLimits[entry.id, default: DuplicateResultsPagination.copiesPerBatch]
         let copies = group.copies.prefix(copyLimit)
         let photo = copies.first { StorageReviewKind.photos.matches(path: $0.path, isDirectory: false) }
-        return DuplicatePhotoPreview(file: photo, comparison: duplicateThumbnails) { thumbnail in
+        return DuplicatePhotoPreview(file: photo, comparison: duplicateThumbnails) { thumbnail, photoPending in
             VStack(alignment: .leading, spacing: 0) {
                 DuplicateReadOnlyLabel(id: entry.id, revision: displayRevision,
                     kind: .header(thumbnails: duplicateThumbnails, reclaim: reclaim),
@@ -11663,7 +11753,7 @@ struct LargestStorageFoldersView: View {
                     let locations = duplicateComparisonLocations(copies)
                     DuplicateComparisonGrid {
                         ForEach(copies, id: \.path) { file in
-                            duplicateCopyRow(file, in: entry, marked: duplicateMarked(file, in: entry), thumbnail: thumbnail,
+                            duplicateCopyRow(file, in: entry, marked: duplicateMarked(file, in: entry), thumbnail: thumbnail, photoPending: photoPending,
                                              location: locations[file.sourceDirectory],
                                              comparisonHeight: comparisonHeight).padding(5)
                         }
@@ -11836,16 +11926,17 @@ struct LargestStorageFoldersView: View {
     }
 
     private func duplicateCopyRow(_ file: LargestStorageFolders.SearchFile, in entry: DuplicateResultsPresentation.Entry,
-                                  marked: Bool, thumbnail: PreparedReviewImage?, location: String? = nil,
+                                  marked: Bool, thumbnail: PreparedReviewImage?, photoPending: Bool = false, location: String? = nil,
                                   comparisonHeight: CGFloat = 0) -> some View {
         let eligible = entry.group.eligiblePaths.contains(file.path)
         let url = file.folder.url
         let photo = StorageReviewKind.photos.matches(path: file.path, isDirectory: false) ? thumbnail : nil
         let video = StorageReviewKind.videos.matches(path: file.path, isDirectory: false) ? file : nil
         return LargeFileMediaPreview(file: video, scale: displayScale,
-                                     protectedHome: initialReviewRoot, scanning: busy) { videoPreview in
+                                     protectedHome: initialReviewRoot, scanning: busy, skeletonHandoff: duplicateThumbnails) { videoPreview, videoPending in
             if duplicateThumbnails {
                 duplicateComparisonCopy(file, in: entry, marked: marked, eligible: eligible, thumbnail: photo ?? videoPreview,
+                                        artworkPending: (photoPending && StorageReviewKind.photos.matches(path: file.path, isDirectory: false)) || videoPending,
                                         location: location ?? file.sourceDirectory, availableHeight: comparisonHeight)
                     .background(NativeLayoutMarker("explorer-duplicate-icon-" + file.path).allowsHitTesting(false))
             } else {
@@ -11966,7 +12057,7 @@ struct LargestStorageFoldersView: View {
     }
 
     private func duplicateComparisonCopy(_ file: LargestStorageFolders.SearchFile, in entry: DuplicateResultsPresentation.Entry,
-                                         marked: Bool, eligible: Bool, thumbnail: PreparedReviewImage?,
+                                         marked: Bool, eligible: Bool, thumbnail: PreparedReviewImage?, artworkPending: Bool,
                                          location: String, availableHeight: CGFloat) -> some View {
         // Reserve the header, a two-line filename, folder, date and full
         // action targets in the first row. Extra copies still scroll below.
@@ -11988,12 +12079,16 @@ struct LargestStorageFoldersView: View {
                     .aspectRatio(previewAspect, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: previewLimit)
                     .overlay {
-                        if let thumbnail {
-                            Image(decorative: thumbnail.image, scale: 2).resizable().scaledToFill()
-                        } else {
-                            duplicateFileThumbnail(file, thumbnail: nil, size: 40,
-                                                   fallbackTint: StorageWorkspacePalette.explorerAccent(accentTheme, colorScheme))
-                        }
+                        ExplorerThumbnailHandoffView(
+                            phase: .resolve(hasArtwork: thumbnail != nil, requestPending: artworkPending, visible: true),
+                            marker: file.path) {
+                                if let thumbnail {
+                                    Image(decorative: thumbnail.image, scale: 2).resizable().scaledToFill()
+                                }
+                            } fallback: {
+                                duplicateFileThumbnail(file, thumbnail: nil, size: 40,
+                                                       fallbackTint: StorageWorkspacePalette.explorerAccent(accentTheme, colorScheme))
+                            }
                     }
                     .clipShape(previewShape)
                     .background(duplicateThumbnailMarker(file, thumbnail: thumbnail).allowsHitTesting(false))
@@ -12813,9 +12908,9 @@ struct LargestStorageFoldersView: View {
             DuplicateReadOnlyLabel(id: entry.id, revision: revision, kind: .group(trash: trash),
                 scheme: colorScheme, accent: accentTheme) {
                 HStack(spacing: 7) {
-                    DuplicatePhotoPreview(file: photo) { photoPreview in
+                    DuplicatePhotoPreview(file: photo) { photoPreview, _ in
                         LargeFileMediaPreview(file: video, scale: displayScale,
-                                              protectedHome: initialReviewRoot, scanning: busy) { videoPreview in
+                                              protectedHome: initialReviewRoot, scanning: busy) { videoPreview, _ in
                             let thumbnail = photoPreview ?? videoPreview
                             duplicateFileThumbnail(file, thumbnail: thumbnail, size: 32,
                                                    fallbackTint: duplicateGroupColor(entry.id))
@@ -13507,11 +13602,15 @@ struct LargestStorageFoldersView: View {
                                     leadingGap: ordinaryGaps[index])
                             }
                             if !entries.isEmpty {
+                                // Include the separator before Other in the hover strip.
+                                // Its width was already deducted from the measured shares.
+                                let trailingGap: CGFloat = remaining > 0 ? (ordinaryGaps.last ?? 0) : 0
                                 ZoomedNativeMeasuredBar(bar: StorageReviewMeasuredBar(scope: .init(owner: ObjectIdentifier(workingSet), root: root.path,
                                     refreshID: refreshID, scanRequest: request, measurementID: preview?.measurementID ?? result?.measurementID),
                                     entries: entries, spacing: spacing, active: presented && workspaceIsVisible,
-                                    hiddenForPreparation: !compositionPresentationReady, onActivate: jumpTo))
-                                    .frame(width: entries.reduce(0) { $0 + $1.width + ($1.leadingGap ?? 0) }, height: 18)
+                                    hiddenForPreparation: !compositionPresentationReady, trailingHoverGap: trailingGap,
+                                    onActivate: jumpTo))
+                                    .frame(width: entries.reduce(0) { $0 + $1.width + ($1.leadingGap ?? 0) } + trailingGap, height: 18)
                             }
                         } else {
                         ForEach(Array(parts.enumerated()), id: \.element.id) { index, folder in
@@ -13614,7 +13713,6 @@ struct LargestStorageFoldersView: View {
                                 .keyboardControlLabel(largeFilesRemainder ? "Explain other large files in storage bar"
                                     : modelMode ? "Explain shared or other model data in storage bar" : "Explain other measured contents in storage bar")
                                 .measuredBarHelp(shareLabel + ". Show details.", segment: callout, active: presented && workspaceIsVisible)
-                                .padding(.leading, ordinaryBar ? ordinaryGaps.last ?? 0 : 0)
                             }
                         }
                     }
@@ -14261,7 +14359,9 @@ struct LargestStorageFoldersView: View {
                 Group {
                     // A measured app bundle can live in any Finder folder.
                     // Keep the Applications shortcut route and removal rules separate.
-                    if folder.isDirectory, url.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+                    if modelMode, let model = result?.modelInventory?.models.first(where: { $0.id == path }) {
+                        AIModelStoreRowIcon(store: model.store, modelID: path, tint: color)
+                    } else if folder.isDirectory, url.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
                        !modelMode, !mailMode,
                        applicationReviewLocation || (explorerResultActionsAvailable
                            && StorageAppleManagedStore.containing(folder.id) == nil) {
@@ -14271,7 +14371,7 @@ struct LargestStorageFoldersView: View {
                             StorageWorkspaceFileIcon(url: url, isDirectory: true, tint: color)
                         }
                     } else if let media = finderViewMediaPreview(folder) {
-                        LargeFileMediaPreview(file: media, scale: displayScale, protectedHome: initialReviewRoot) { prepared in
+                        LargeFileMediaPreview(file: media, scale: displayScale, protectedHome: initialReviewRoot) { prepared, _ in
                             if let prepared {
                                 Image(decorative: prepared.image, scale: displayScale).resizable().scaledToFit()
                                     .background(NativeLayoutMarker("finder-view-list-preview-" + path).allowsHitTesting(false))
@@ -14285,7 +14385,7 @@ struct LargestStorageFoldersView: View {
                         finderViewDocumentIcon(folder, tint: color)
                     } else if offersLargestFileThumbnails, !folder.isDirectory {
                         LargeFileMediaPreview(file: largestListMedia(folder), scale: displayScale,
-                                              protectedHome: initialReviewRoot, scanning: busy) { preview in
+                                              protectedHome: initialReviewRoot, scanning: busy) { preview, _ in
                             if let preview {
                                 Image(decorative: preview.image, scale: displayScale).resizable().scaledToFit()
                                     .background(NativeLayoutMarker("large-files-list-preview-" + path).allowsHitTesting(false))
@@ -14427,26 +14527,30 @@ struct LargestStorageFoldersView: View {
                 if apps {
                     let bundle = file.isDirectory && file.url.pathExtension.caseInsensitiveCompare("app") == .orderedSame
                     ExplorerNativeItemIcon(url: file.url, identity: bundle ? file.identity : nil, kind: .appBundle,
-                        marker: "app-uninstaller-tile-artwork-", width: 56, height: 56) {
+                        marker: "app-uninstaller-tile-artwork-", width: 56, height: 56, skeletonHandoff: true) {
                         Image(systemName: bundle ? "app.fill" : file.isDirectory ? "folder.fill" : "doc.fill")
                             .font(.system(size: 34, weight: .medium)).foregroundStyle(ElephantoReadableTint(tint))
                     }
                     .allowsHitTesting(false)
                 } else {
                     LargeFileMediaPreview(file: media, scale: displayScale,
-                                          protectedHome: initialReviewRoot, scanning: busy) { preview in
-                        if let preview {
-                            Color.clear.overlay {
-                                Image(decorative: preview.image, scale: displayScale).resizable().scaledToFill()
-                            }.clipped()
-                                .background(NativeLayoutMarker("explorer-largest-media-preview-" + file.id).allowsHitTesting(false))
-                        } else {
-                            ExplorerNativeItemIcon(url: file.url, identity: largestArtworkIdentity(file), kind: .document,
-                                marker: "large-files-tile-artwork-", width: 56, height: 56, scanning: busy) {
-                                Image(systemName: fileSymbol).font(.system(size: 26, weight: .medium))
-                                    .foregroundStyle(ElephantoReadableTint(tint))
+                                          protectedHome: initialReviewRoot, scanning: busy, skeletonHandoff: true) { preview, pending in
+                        ExplorerThumbnailHandoffView(
+                            phase: .resolve(hasArtwork: preview != nil, requestPending: pending, visible: true),
+                            marker: file.id) {
+                                if let preview {
+                                    Color.clear.overlay {
+                                        Image(decorative: preview.image, scale: displayScale).resizable().scaledToFill()
+                                    }.clipped()
+                                        .background(NativeLayoutMarker("explorer-largest-media-preview-" + file.id).allowsHitTesting(false))
+                                }
+                            } fallback: {
+                                ExplorerNativeItemIcon(url: file.url, identity: largestArtworkIdentity(file), kind: .document,
+                                    marker: "large-files-tile-artwork-", width: 56, height: 56, scanning: busy) {
+                                    Image(systemName: fileSymbol).font(.system(size: 26, weight: .medium))
+                                        .foregroundStyle(ElephantoReadableTint(tint))
+                                }
                             }
-                        }
                     }
                     .allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -15739,6 +15843,7 @@ struct LargeFolderReviewIndex: Sendable {
 
 /// The split grip is a native slider whose arrows and VoiceOver actions resize one pane.
 private struct ExplorerPaneDivider: NSViewRepresentable {
+    var motion = ElephantoMotion()
     let width: CGFloat
     let minimum: CGFloat
     let maximum: CGFloat
@@ -15755,6 +15860,7 @@ private struct ExplorerPaneDivider: NSViewRepresentable {
         private var startWidth: Double = 0
         private let arrowStep = 24.0
         private var hoverTracking: NSTrackingArea?
+        let hoverMotion = ElephantoNativeHoverMotion()
         private var isHovered = false
         private var isDragging = false
         private var ownedCursor: NSCursor?
@@ -15776,6 +15882,8 @@ private struct ExplorerPaneDivider: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             let active = isEnabled && (isHovered || isDragging || window?.firstResponder === self)
+            let ink = hoverMotion.beginDrawing(self, in: bounds)
+            defer { ink?.restoreGState() }
             let tone = active ? NSColor.controlAccentColor : NSColor.secondaryLabelColor
             tone.withAlphaComponent(active ? 1 : isEnabled ? 0.70 : 0.34).setFill()
             let radius: CGFloat = 1.15
@@ -15828,6 +15936,7 @@ private struct ExplorerPaneDivider: NSViewRepresentable {
 
         private func refreshPointer(inside: Bool) {
             if isHovered != inside { isHovered = inside; needsDisplay = true }
+            hoverMotion.update(self, hovered: inside, pressed: isDragging)
             pendingCursorUpdate?.cancel()
             pendingCursorUpdate = nil
             guard canApplyCursor, isDragging || inside, let window else { releaseCursor(); return }
@@ -15864,7 +15973,7 @@ private struct ExplorerPaneDivider: NSViewRepresentable {
             isHovered = false
             isDragging = false
             releaseCursor()
-            needsDisplay = true
+            hoverMotion.reset(self)
         }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -15955,6 +16064,11 @@ private struct ExplorerPaneDivider: NSViewRepresentable {
         divider.onWidthChange = onChange
         divider.onWidthReset = onReset
         divider.isEnabled = isEnabled && workspaceVisible
+        let allowed = motion.enabled && workspaceVisible
+        if divider.hoverMotion.motionAllowed != allowed {
+            divider.hoverMotion.motionAllowed = allowed
+            if !allowed { divider.hoverMotion.reset(divider) }
+        }
     }
 
     static func dismantleNSView(_ view: Handle, coordinator: ()) {
@@ -17099,7 +17213,7 @@ struct CacheSearchField: View {
                 .keyboardControlLabel(submitLabel).quickHelp("Search using the text in this field. You can also press Return.")
                 .environment(\.elephantoControlSoundOnActivation, false)
                 .disabled(disabled || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && query.isEmpty))
-        } else { searchIcon }
+        } else { searchIcon.elephantoHoverAdornment() }
     }
     var body: some View {
         Group {
@@ -17111,9 +17225,9 @@ struct CacheSearchField: View {
                 }.padding(.horizontal, 10).frame(height: 32)
                     .modifier(StorageWorkspacePanel(radius: 9))
             } else if submitLabel != nil {
-                HStack(spacing: 6) { searchControl; input.elephantoNativeControlGlass(); trailingSearchActions }
+                HStack(spacing: 6) { searchControl; input.elephantoInputGlass(); trailingSearchActions }
             } else {
-                HStack(spacing: 6) { input.elephantoNativeControlGlass(); trailingSearchActions }
+                HStack(spacing: 6) { input.elephantoInputGlass(); trailingSearchActions }
             }
         }
             .modifier(ElephantoSearchNoResultsFeedback(token: submission?.feedbackToken(
@@ -17405,7 +17519,51 @@ enum PersonalCacheReviewSelection {
     }
 }
 
-private struct ExplorerNativeItemIcon<Fallback: View>: View {
+enum ExplorerThumbnailHandoff: Equatable {
+    case fallback, skeleton, artwork
+
+    static func resolve(hasArtwork: Bool, requestPending: Bool, visible: Bool) -> Self {
+        if hasArtwork { return .artwork }
+        return requestPending && visible ? .skeleton : .fallback
+    }
+}
+
+private struct ExplorerThumbnailSkeleton: View {
+    let marker: String
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(Color.secondary.opacity(0.16))
+            .overlay {
+                Image(systemName: "photo")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.secondary.opacity(0.40))
+            }
+            .background(NativeLayoutMarker("explorer-thumbnail-skeleton-" + marker).allowsHitTesting(false))
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct ExplorerThumbnailHandoffView<Artwork: View, Fallback: View>: View {
+    let phase: ExplorerThumbnailHandoff
+    let marker: String
+    @ViewBuilder let artwork: () -> Artwork
+    @ViewBuilder let fallback: () -> Fallback
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            switch phase {
+            case .artwork: artwork().transition(.opacity)
+            case .skeleton: ExplorerThumbnailSkeleton(marker: marker).transition(.opacity)
+            case .fallback: fallback().transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: phase)
+    }
+}
+
+struct ExplorerNativeItemIcon<Fallback: View>: View {
     private struct Source: Equatable {
         let url: URL
         let identity: LargeReviewTrash.Identity
@@ -17418,10 +17576,20 @@ private struct ExplorerNativeItemIcon<Fallback: View>: View {
     let width: CGFloat
     let height: CGFloat
     var scanning = false
+    var skeletonHandoff = false
     @ViewBuilder let fallback: () -> Fallback
     @Environment(\.storageWorkspaceIsVisible) private var visible
     @State private var prepared: PreparedReviewImage?
     @State private var loaded: Source?
+    @State private var pending: Request?
+
+    init(url: URL, identity: LargeReviewTrash.Identity?, kind: ExplorerNativeIconLoader.Kind,
+         marker: String, width: CGFloat, height: CGFloat, scanning: Bool = false,
+         skeletonHandoff: Bool = false, @ViewBuilder fallback: @escaping () -> Fallback) {
+        self.url = url; self.identity = identity; self.kind = kind; self.marker = marker
+        self.width = width; self.height = height; self.scanning = scanning
+        self.skeletonHandoff = skeletonHandoff; self.fallback = fallback
+    }
 
     private struct Request: Equatable {
         let source: Source?
@@ -17436,21 +17604,33 @@ private struct ExplorerNativeItemIcon<Fallback: View>: View {
         let diskImage = kind == .document && url.pathExtension.caseInsensitiveCompare("dmg") == .orderedSame
             && identity?.isDirectory != true
         let source = diskImage ? nil : identity.map { Source(url: url, identity: $0, kind: kind) }
+        let request = Request(source: source, visible: visible, scanning: scanning)
+        let artwork = source == loaded ? prepared : nil
         return Group {
             if diskImage {
                 Image(systemName: "externaldrive.fill")
                     .font(.system(size: min(width, height) * (width <= 30 ? 0.8 : 0.58), weight: .medium))
                     .foregroundStyle(ElephantoReadableTint(.accentColor))
                     .background(NativeLayoutMarker("explorer-disk-image-artwork-" + url.path).allowsHitTesting(false))
-            } else if let source, source == loaded, let prepared {
-                Image(decorative: prepared.image, scale: 2).resizable().interpolation(.high).scaledToFit()
+            } else if skeletonHandoff {
+                ExplorerThumbnailHandoffView(
+                    phase: .resolve(hasArtwork: artwork != nil, requestPending: source != nil && pending == request, visible: visible),
+                    marker: url.path) {
+                        if let artwork {
+                            Image(decorative: artwork.image, scale: 2).resizable().interpolation(.high).scaledToFit()
+                                .background(NativeLayoutMarker(marker + url.path).allowsHitTesting(false))
+                        }
+                    } fallback: { fallback() }
+            } else if let artwork {
+                Image(decorative: artwork.image, scale: 2).resizable().interpolation(.high).scaledToFit()
                     .background(NativeLayoutMarker(marker + url.path).allowsHitTesting(false))
             } else { fallback() }
         }
         .frame(width: width, height: height).accessibilityHidden(true)
-        .task(id: Request(source: source, visible: visible, scanning: scanning),
-              priority: scanning ? .background : .utility) {
+        .task(id: request, priority: scanning ? .background : .utility) {
+            pending = nil
             guard visible, let source, loaded != source else { return }
+            if skeletonHandoff { pending = request }
             if scanning {
                 do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
             }
@@ -17459,6 +17639,7 @@ private struct ExplorerNativeItemIcon<Fallback: View>: View {
             guard !Task.isCancelled else { return }
             prepared = icon.map { PreparedReviewImage(image: $0) }
             loaded = source
+            pending = nil
         }
     }
 }
@@ -17601,22 +17782,27 @@ private struct LargeFileMediaPreview<Content: View>: View {
     let scale: CGFloat
     var protectedHome: URL? = nil
     var scanning = false
+    var skeletonHandoff = false
     @Environment(\.storageWorkspaceIsVisible) private var visible
-    @ViewBuilder let content: (PreparedReviewImage?) -> Content
+    @ViewBuilder let content: (PreparedReviewImage?, Bool) -> Content
     @State private var decoded: PreparedReviewImage?
     @State private var loaded: Source?
+    @State private var pending: MediaRequest?
 
     var body: some View {
         let source = file.map { Source(path: $0.path, identity: $0.identity, scale: scale) }
-        content(source == loaded ? decoded : nil)
-            .task(id: MediaRequest(source: source, visible: visible, scanning: scanning),
-                  priority: scanning ? .background : .utility) {
+        let request = MediaRequest(source: source, visible: visible, scanning: scanning)
+        content(source == loaded ? decoded : nil, skeletonHandoff && visible && source != nil && pending == request)
+            .task(id: request, priority: scanning ? .background : .utility) {
+                pending = nil
                 guard visible, let source, let file, source != loaded else { return }
+                if skeletonHandoff { pending = request }
                 let preview = await ExplorerLargeFilePreviewCache.shared.thumbnail(for: file, scale: source.scale,
                     scanning: scanning, protectedHome: protectedHome)
                 guard !Task.isCancelled else { return }
                 decoded = preview.map { PreparedReviewImage(image: $0) }
                 if preview != nil || !scanning { loaded = source }
+                pending = nil
             }
     }
 }
@@ -17630,20 +17816,110 @@ private struct DuplicatePhotoPreview<Content: View>: View {
 
     let file: LargestStorageFolders.SearchFile?
     var comparison = false
-    @ViewBuilder let content: (PreparedReviewImage?) -> Content
+    @ViewBuilder let content: (PreparedReviewImage?, Bool) -> Content
+    @Environment(\.storageWorkspaceIsVisible) private var visible
     @State private var decoded: PreparedReviewImage?
     @State private var loaded: Source?
+    @State private var pending: Source?
 
     var body: some View {
         let source = file.map { Source(path: $0.path, identity: $0.identity, comparison: comparison) }
-        content(source == loaded ? decoded : nil)
+        content(source == loaded ? decoded : nil, comparison && visible && source != nil && source == pending)
             .task(id: source, priority: .utility) {
+                pending = nil
                 guard let file, let source, source != loaded else { return }
+                if comparison { pending = source }
                 let image = await DuplicatePhotoThumbnailDecoder.shared.decode(file, comparison: comparison)
                 guard !Task.isCancelled else { return }
                 decoded = image
                 loaded = source
+                pending = nil
             }
+    }
+}
+
+/// Display artwork for the owning installed app rather than treating a model
+/// manifest or weights as an ordinary document. No model paths are opened.
+struct AIModelStoreRowIcon: View {
+    let store: String
+    let modelID: String
+    let tint: Color
+    var width: CGFloat = 25
+    var height: CGFloat = 30
+    var markerPrefix = "ai-model"
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    @State private var artwork: PreparedReviewImage?
+    @State private var loadedStore: String?
+    private struct Request: Equatable { let store: String; let visible: Bool }
+
+    init(store: String, modelID: String, tint: Color, width: CGFloat = 25,
+         height: CGFloat = 30, markerPrefix: String = "ai-model") {
+        self.store = store; self.modelID = modelID; self.tint = tint
+        self.width = width; self.height = height; self.markerPrefix = markerPrefix
+    }
+
+    var body: some View {
+        Group {
+            if loadedStore == store, let artwork {
+                Image(decorative: artwork.image, scale: 2).resizable().interpolation(.high).scaledToFit()
+                    .background(NativeLayoutMarker(markerPrefix + "-app-artwork-" + modelID).allowsHitTesting(false))
+            } else {
+                Image(systemName: "brain")
+                    .font(.system(size: min(width, height) * 23 / 25)).foregroundStyle(tint)
+                    .background(NativeLayoutMarker(markerPrefix + "-store-glyph-" + modelID).allowsHitTesting(false))
+            }
+        }
+        .frame(width: width, height: height)
+        .accessibilityHidden(true)
+        .task(id: Request(store: store, visible: visible), priority: .utility) {
+            guard visible, loadedStore != store else { return }
+            let result = await AIModelStoreArtwork.shared.icon(for: store)
+            guard !Task.isCancelled else { return }
+            artwork = result
+            loadedStore = store
+        }
+    }
+}
+
+@MainActor private final class AIModelStoreArtwork {
+    static let shared = AIModelStoreArtwork()
+    private var icons: [String: PreparedReviewImage] = [:]
+    private var requests: [String: Task<PreparedReviewImage?, Never>] = [:]
+    private var missing: Set<String> = []
+
+    func icon(for store: String) async -> PreparedReviewImage? {
+        guard let name = AIModelInventory.owningApplicationName(for: store) else { return nil }
+        if let icon = icons[store] { return icon }
+        if missing.contains(store) { return nil }
+        if let request = requests[store] { return await request.value }
+        let bundleIdentifier = AIModelInventory.owningApplicationBundleIdentifier(for: store)
+        let request = Task<PreparedReviewImage?, Never> {
+            let location = await Task.detached(priority: .utility) { () -> URL? in
+                if let bundleIdentifier,
+                   let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
+                    return app
+                }
+                let manager = FileManager.default
+                for domain: FileManager.SearchPathDomainMask in [.localDomainMask, .userDomainMask] {
+                    for directory in manager.urls(for: .applicationDirectory, in: domain) {
+                        let candidate = directory.appendingPathComponent(name + ".app", isDirectory: true)
+                        guard let identifier = Bundle(url: candidate)?.bundleIdentifier,
+                              bundleIdentifier == nil || bundleIdentifier == identifier else { continue }
+                        return candidate
+                    }
+                }
+                return nil
+            }.value
+            guard let location, let identity = try? LargeReviewTrash.Identity.captureForScan(location),
+                  let image = await ExplorerNativeIconLoader.shared.icon(for: location, identity: identity, kind: .appBundle)
+            else { return nil }
+            return PreparedReviewImage(image: image)
+        }
+        requests[store] = request
+        let image = await request.value
+        requests[store] = nil
+        if let image { icons[store] = image } else { missing.insert(store) }
+        return image
     }
 }
 
@@ -19492,10 +19768,52 @@ final class CacheScanPresentation: ObservableObject {
     }
 }
 
+/// Store callbacks report cumulative values, including moves within one folder.
+/// Keep only the newest sample, independent of how fast the main actor can draw.
+final class CacheCleanupProgress: Sendable {
+    struct Sample: Sendable, Equatable {
+        var completed = 0
+        var total: Int
+        var movedBytes: Int64 = 0
+    }
+
+    private let state: OSAllocatedUnfairLock<Sample>
+
+    init(total: Int) {
+        state = OSAllocatedUnfairLock(initialState: Sample(total: total))
+    }
+
+    func record(completed: Int, total: Int) {
+        state.withLock {
+            $0.completed = max($0.completed, completed)
+            $0.total = total
+        }
+    }
+
+    func record(movedBytes: Int64) {
+        state.withLock { $0.movedBytes = max($0.movedBytes, movedBytes) }
+    }
+
+    var latest: Sample { state.withLock { $0 } }
+}
+
+@MainActor
+private final class CacheCleanupPresentation: ObservableObject {
+    static let idle = CacheCleanupPresentation(.init(total: 0))
+    @Published private(set) var sample: CacheCleanupProgress.Sample
+
+    init(_ initial: CacheCleanupProgress.Sample) { sample = initial }
+
+    func publish(_ value: CacheCleanupProgress.Sample) {
+        if sample != value { sample = value }
+    }
+}
+
 private struct CacheScanReadout<Content: View>: View {
     @ObservedObject var source: CacheScanPresentation
-    let content: (PersonalCacheScanProgress?) -> Content
-    var body: some View { content(source.progress) }
+    @ObservedObject var cleanup: CacheCleanupPresentation
+    let content: (PersonalCacheScanProgress?, CacheCleanupProgress.Sample) -> Content
+    var body: some View { content(source.progress, cleanup.sample) }
 }
 
 struct StorageReviewView: View {
@@ -19729,14 +20047,12 @@ struct StorageReviewView: View {
     @State private var cacheScanRun = UUID()
     @State private var cacheRefreshTask: Task<Void, Never>?
     @State private var cleaning = false
-    @State private var cleanupProgress = 0
-    @State private var cleanupMovedBytes: Int64 = 0
+    @State private var cleanupPresentation = CacheCleanupPresentation.idle
     @State private var cleanupPreparationStarted: TimeInterval? = nil
     @State private var cleanupPreparationSeconds: TimeInterval = 0
     @State private var cleanupConfirmedAt: TimeInterval? = nil
     @State private var cleanupConfirmationSnapshot: CacheCleanupConfirmationSnapshot? = nil
     @State private var pendingCleanupOutcome: CacheCleanupPreparedOutcome?
-    @State private var cleanupTotal = 0
     @State private var cleanupRun = UUID()
     @State private var reviewExpanded = false
     @State private var parentIsVisible = false
@@ -20681,9 +20997,10 @@ struct StorageReviewView: View {
                 .frame(maxWidth: .infinity).contentShape(RoundedRectangle(cornerRadius: 8))
                 .elephantoBalancedGlass(tint: accent, radius: 8, surface: .control)
                 .background(accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                .modifier(ElephantoNativeCompactHoverGlow(tint: accent, radius: 8, marker: "dashboard-open-hover-" + tab.id))
                 .elephantoClickableShape(cornerRadius: 8)
         }
-        .buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(accent))
+        .customHoverHighlight().buttonStyle(.plain).foregroundStyle(ElephantoReadableTint(accent))
         .elephantoKeyboardFocusable().keyboardControlLabel(label)
         .overlay(NativeLayoutMarker("dashboard-open-" + tab.id + "-action").allowsHitTesting(false))
     }
@@ -20809,8 +21126,9 @@ struct StorageReviewView: View {
         "\(cachePresentationRevision):\(cacheSearchMatchesRevision):" + reviewLocations.map(\.rawValue).sorted().joined(separator: ",")
     }
     private var cacheRadialMap: some View {
-        CacheScanReadout(source: busy && !cleaning && !hasCacheMapMeasurement ? scanPresentation : .idle) { progress in
-            StorageSunburstView(root: workingSet.mapRoot, measured: hasCacheMapMeasurement && cacheMapPrepared && !scanUnavailable, cacheMode: true, liveRootBytes: busy && (cleaning || !hasCacheMapMeasurement) ? liveCacheOperationBytes(progress) : nil, homeRoot: PersonalReviewLocation.home(relativeTo: cacheRoot),
+        CacheScanReadout(source: busy && !cleaning && !hasCacheMapMeasurement ? scanPresentation : .idle,
+                         cleanup: cleaning && cacheMapSummaryVisible ? cleanupPresentation : .idle) { progress, sample in
+            StorageSunburstView(root: workingSet.mapRoot, measured: hasCacheMapMeasurement && cacheMapPrepared && !scanUnavailable, cacheMode: true, liveRootBytes: busy && (cleaning || !hasCacheMapMeasurement) ? liveCacheOperationBytes(progress, movedBytes: sample.movedBytes) : nil, homeRoot: PersonalReviewLocation.home(relativeTo: cacheRoot),
                 scanStatus: cleanupRefreshingTotals ? "Rescanning…" : cleaning ? "Finishing…" : busy ? (cacheScanIsRescan ? "Rescanning…" : "Scanning…") : nil,
                 accessDeniedCount: cacheAccessDeniedCount, scanEnabled: !cleaning && !confirmCleanup && !cleanupRefreshingTotals,
                 onScan: { refreshCaches(trigger: .manual) }, onCancelScan: { cancelCacheScan() },
@@ -20930,7 +21248,9 @@ struct StorageReviewView: View {
                         }
                         }
                         .modifier(CacheReviewMapSummaryVisibility(visible: cacheMapSummaryVisible))
-                        if busy && !cleaning { cacheScanActivity }
+                        if cleaning && !cacheMapSummaryVisible {
+                            cacheCleanupActivity
+                        } else if busy && !cleaning { cacheScanActivity }
                         // During a manual rescan only the last settled inventory
                         // is browsable. Fresh progress remains a read-only total.
                         if scanned && (!busy || canBrowseRetainedCacheReview) {
@@ -20966,6 +21286,31 @@ struct StorageReviewView: View {
         }
     }
 
+    // An expanded section collapses the map. While its rows are unavailable,
+    // keep the operation visible without exposing actions on stale measurements.
+    private var cacheCleanupActivity: some View {
+        CacheScanReadout(source: .idle, cleanup: cleanupPresentation) { _, sample in
+            VStack(spacing: 12) {
+                Text(cleanupRefreshingTotals ? "Updating measured sizes…" : "Moving selected contents to Trash…")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(StorageWorkspacePalette.ink(colorScheme))
+                ProgressView(value: Double(sample.completed), total: Double(max(1, sample.total)))
+                    .progressViewStyle(.linear).tint(accent)
+                    .frame(maxWidth: 320)
+                    .accessibilityLabel("Cleanup progress")
+                    .accessibilityValue("\(sample.completed) of \(sample.total)")
+                Text("\(sample.completed) of \(sample.total) processed · \(formatted(sample.movedBytes)) moved")
+                    .monospacedDigit()
+                    .foregroundStyle(StorageWorkspacePalette.secondary(colorScheme))
+            }
+            .multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity, minHeight: 158)
+            .modifier(StorageWorkspacePanel())
+            .overlay(NativeLayoutMarker("cache-cleanup-activity-layout").allowsHitTesting(false))
+        }
+    }
+
     private var initialCacheScanPanel: some View {
         VStack(spacing: 20) {
             CacheReviewScanningSymbol()
@@ -20976,7 +21321,7 @@ struct StorageReviewView: View {
                 Text("Measuring cache folders…")
                     .font(.system(size: 13)).foregroundStyle(ElephantoSecondaryText())
             }
-            CacheScanReadout(source: scanPresentation) { progress in
+            CacheScanReadout(source: scanPresentation, cleanup: .idle) { progress, _ in
                 let bytes = liveCacheOperationBytes(progress)
                 return HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 7) {
@@ -21047,7 +21392,7 @@ struct StorageReviewView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 10) {
-                    CacheScanReadout(source: scanPresentation) { progress in
+                    CacheScanReadout(source: scanPresentation, cleanup: .idle) { progress, _ in
                         VStack(alignment: .trailing, spacing: 1) {
                             Text((progress?.foldersChecked ?? 0).formatted())
                                 .elephantoOdometer(progress.map { Double($0.foldersChecked) }, localInStaticLayout: true)
@@ -21539,9 +21884,9 @@ struct StorageReviewView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func liveCacheOperationBytes(_ progress: PersonalCacheScanProgress?) -> Int64 {
+    private func liveCacheOperationBytes(_ progress: PersonalCacheScanProgress?, movedBytes: Int64 = 0) -> Int64 {
         if cleaning {
-            return max(0, PersonalCacheReviewAccounting.total([reviewAccounting.readyBytes, reviewAccounting.reviewBytes]) - cleanupMovedBytes)
+            return max(0, PersonalCacheReviewAccounting.total([reviewAccounting.readyBytes, reviewAccounting.reviewBytes]) - movedBytes)
         }
         return progress?.bytes(in: reviewLocations) ?? 0
     }
@@ -21549,8 +21894,9 @@ struct StorageReviewView: View {
     private func cacheReviewTotal(measured: Bool, total: Int64) -> some View {
         // During Rescan the map and category breakdown retain the last completed
         // snapshot. Its headline must describe that same snapshot until publication.
-        CacheScanReadout(source: busy && !cleaning && !measured ? scanPresentation : .idle) { progress in
-            let bytes = busy && cleaning ? max(0, total - cleanupMovedBytes)
+        CacheScanReadout(source: busy && !cleaning && !measured ? scanPresentation : .idle,
+                         cleanup: cleaning && cacheMapSummaryVisible ? cleanupPresentation : .idle) { progress, sample in
+            let bytes = busy && cleaning ? max(0, total - sample.movedBytes)
                 : busy && !measured ? liveCacheOperationBytes(progress) : total
             let text = busy && !measured && bytes == 0 ? "Scanning…"
                 : busy || measured ? formatted(bytes) : scanUnavailable || cacheScanFailed ? "Scan unavailable" : "Ready to scan"
@@ -22340,27 +22686,29 @@ struct StorageReviewView: View {
     }
 
     private func cleanupSelectionSummary(count: Int, selectedBytes: Int64, includesDownloads: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                if busy { ReviewOperationProgress(tint: cleaning ? ReviewPalette.deletion : accent) }
-                RollingStorageSizeText(text: busy
-                     ? (cleanupRefreshingTotals ? "Rescan in progress"
-                        : cleaning ? "Moving to Trash… · \(cleanupProgress) of \(cleanupTotal)" : "Scan in progress")
-                     : (count == 0 ? "Nothing selected" : "\(count) selected · estimated"), bytes: Int64(cleaning ? cleanupProgress : count))
-                    .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.mute(colorScheme))
-                    .lineLimit(1)
+        CacheScanReadout(source: .idle, cleanup: cleaning ? cleanupPresentation : .idle) { _, sample in
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    if busy { ReviewOperationProgress(tint: cleaning ? ReviewPalette.deletion : accent) }
+                    RollingStorageSizeText(text: busy
+                         ? (cleanupRefreshingTotals ? "Rescan in progress"
+                            : cleaning ? "Moving to Trash… · \(sample.completed) of \(sample.total)" : "Scan in progress")
+                         : (count == 0 ? "Nothing selected" : "\(count) selected · estimated"), bytes: Int64(cleaning ? sample.completed : count))
+                        .font(.system(size: 12.5)).foregroundStyle(ReviewPalette.mute(colorScheme))
+                        .lineLimit(1)
+                }
+                .frame(height: 16, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                RollingStorageSizeText(text: cleaning ? formatted(sample.movedBytes) + " moved" : cleanupRefreshingTotals ? formatted(measuredBytes) : count == 0 ? "0 KB" : formatted(selectedBytes), bytes: cleaning ? sample.movedBytes : cleanupRefreshingTotals ? measuredBytes : selectedBytes)
+                    .font(.system(size: fullPage ? 20 : 18, weight: .bold)).monospacedDigit()
+                ProgressView(value: Double(sample.completed), total: Double(max(1, sample.total)))
+                    .progressViewStyle(.linear).tint(ReviewPalette.deletion)
+                    .frame(maxWidth: 180).frame(height: 4)
+                    .opacity(cleaning && !cleanupRefreshingTotals ? 1 : 0)
+                    .accessibilityHidden(!cleaning || cleanupRefreshingTotals)
+                    .accessibilityLabel(includesDownloads ? "Review items processed" : "Cache folders processed")
+                    .accessibilityValue("\(sample.completed) of \(sample.total)")
             }
-            .frame(height: 16, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            RollingStorageSizeText(text: cleaning ? formatted(cleanupMovedBytes) + " moved" : cleanupRefreshingTotals ? formatted(measuredBytes) : count == 0 ? "0 KB" : formatted(selectedBytes), bytes: cleaning ? cleanupMovedBytes : cleanupRefreshingTotals ? measuredBytes : selectedBytes)
-                .font(.system(size: fullPage ? 20 : 18, weight: .bold)).monospacedDigit()
-            ProgressView(value: Double(cleanupProgress), total: Double(max(1, cleanupTotal)))
-                .progressViewStyle(.linear).tint(ReviewPalette.deletion)
-                .frame(maxWidth: 180).frame(height: 4)
-                .opacity(cleaning && !cleanupRefreshingTotals ? 1 : 0)
-                .accessibilityHidden(!cleaning || cleanupRefreshingTotals)
-                .accessibilityLabel(includesDownloads ? "Review items processed" : "Cache folders processed")
-                .accessibilityValue("\(cleanupProgress) of \(cleanupTotal)")
         }
     }
 
@@ -23268,9 +23616,9 @@ struct StorageReviewView: View {
         cacheCleanupCompletion = nil
         cleanupRefreshingTotals = false
         cleanupOutcomeSymbol = nil
-        cleanupProgress = 0
-        cleanupMovedBytes = 0
-        cleanupTotal = pendingCleanup.count
+        let progress = CacheCleanupProgress(total: pendingCleanup.count)
+        let presentation = CacheCleanupPresentation(progress.latest)
+        cleanupPresentation = presentation
         let preparationSeconds = cleanupPreparationSeconds
         let moveStarted = ProcessInfo.processInfo.systemUptime
         let confirmedAt = cleanupConfirmedAt ?? moveStarted
@@ -23299,23 +23647,28 @@ struct StorageReviewView: View {
                     if !parentIsVisible { releaseDisappearedCacheResources() }
                 }
             }
+            // Sample only the readouts. Never enqueue a main-actor task per move
+            // or rebuild the full selected-folder inventory for each counter tick.
+            let sampling = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(nanoseconds: 75_000_000) }
+                    catch { return }
+                    guard !Task.isCancelled, cleaning, cleanupRun == run else { return }
+                    if parentIsVisible { presentation.publish(progress.latest) }
+                }
+            }
             let outcome = await Task.detached(priority: .userInitiated) {
                 beforeOperation?()
                 let cleaned = PersonalCacheCleanupMetrics.$activeMoves.withValue(moves) {
                     store.clean(selected, reviewedIDs: reviewedIDs, protectionOverrides: protectionOverrides, progress: { completed, total in
-                        Task { @MainActor in
-                            guard cleaning, cleanupRun == run else { return }
-                            cleanupProgress = completed
-                            cleanupTotal = total
-                        }
+                        progress.record(completed: completed, total: total)
                     }, movedBytes: { bytes in
-                        Task { @MainActor in
-                            guard cleaning, cleanupRun == run else { return }
-                            cleanupMovedBytes = max(cleanupMovedBytes, bytes)
-                        }
+                        progress.record(movedBytes: bytes)
                     })
                 }
                 await MainActor.run {
+                    sampling.cancel()
+                    if cleaning && cleanupRun == run { presentation.publish(progress.latest) }
                     // Verify after the last move, without waiting for the receipt
                     // or for the selected cache folders to be refreshed.
                     trashSizing?.endCacheCleanupSizing(sizingRun)

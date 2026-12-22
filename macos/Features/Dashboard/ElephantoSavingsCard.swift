@@ -376,7 +376,7 @@ struct ElephantoSavingsCard: View {
     }
     private func calculationReason(_ value: RetainedSavingsMeasurement) -> some View {
         HStack(spacing: 12) {
-            ElephantoInfoIcon().frame(width: 24, height: 24).accessibilityHidden(true)
+            ElephantoInfoIcon().frame(width: 24, height: 24).elephantoRowAdornment().accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(pricedPlan(value).map { "Why \($0.label) Plan?" } ?? "How this is calculated")
                     .font(.system(size: bodySize, weight: .semibold))

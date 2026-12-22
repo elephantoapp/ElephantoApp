@@ -709,7 +709,7 @@ struct ElephantoLocalSearchActions: View {
                 .quickHelp("Clear the query and return to the unfiltered list.")
             }
             Button(action: focus) {
-                Text("⇧⌘F").font(.system(size: 10, weight: .medium)).fixedSize()
+                Text("⇧⌘F").font(.system(size: 10, weight: .medium)).fixedSize().elephantoHoverAdornment()
             }
             .buttonStyle(.plain)
             .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -2387,11 +2387,13 @@ extension RemindersContentView {
             searchField(compact: compact)
                 .frame(width: compact ? 262 : 352)
             userProfileHeader(compact: compact)
-                .padding(.trailing, 10)
+                // Keep the Search reservation unchanged while aligning the
+                // profile's trailing edge with the other page header controls.
                 .frame(width: SidebarUserName.profileReservedWidth(compact: compact) + 10, alignment: .trailing)
                 .layoutPriority(1)
         }
         .frame(maxWidth: .infinity, minHeight: compact ? 44 : 48, alignment: .trailing)
+        .background(NativeLayoutMarker("search-profile-header-layout").allowsHitTesting(false))
         .offset(y: -4)
         .onReceive(NotificationCenter.default.publisher(for: .elephantoFocusSearch)) { _ in
             if showingSyncHistory {
@@ -2450,6 +2452,7 @@ extension RemindersContentView {
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(isSearchPresented ? blue : borderColor, lineWidth: isSearchPresented ? 1.5 : 1)
+                .elephantoHoverAdornment()
         }
         .modifier(ElephantoSearchNoResultsFeedback(token: isSearchPresented && !isDismissingSearch
             ? searchController.noResultsFeedbackToken(text: searchText, location: searchLocation,

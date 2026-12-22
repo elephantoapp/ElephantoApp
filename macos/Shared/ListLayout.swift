@@ -10,15 +10,60 @@ struct ElephantoHeaderDisclosure {
     let value: String
     let help: String
     let action: () -> Void
+    var shinyAccessory: Bool = false
+}
+
+// The stationary keyboard button already tracks the whole header, including presses.
+// Share only that state with the passive pill, never its wide row's compactness.
+private struct HeaderHoverRelay: View {
+    @Environment(\.elephantoControlHover) private var hover
+    @Binding var accessory: ElephantoControlHover
+
+    var body: some View {
+        Color.clear.contentShape(Rectangle())
+            .onChange(of: hover) { value in
+                accessory = .init(hovered: value?.hovered == true, pressed: value?.pressed == true)
+            }
+            .onDisappear { accessory = .init() }
+    }
+}
+
+private struct ListHeaderDisclosure: ViewModifier {
+    let disclosure: ElephantoHeaderDisclosure
+    @State private var accessory = ElephantoControlHover()
+
+    func body(content: Content) -> some View {
+        content.environment(\.elephantoControlHover, accessory)
+            .elephantoHeaderDisclosure(disclosure, accessory: $accessory)
+    }
 }
 
 extension View {
     func elephantoHeaderDisclosure(_ disclosure: ElephantoHeaderDisclosure?) -> some View {
+        elephantoHeaderDisclosure(disclosure, accessory: nil)
+    }
+
+    @ViewBuilder
+    func elephantoListHeaderDisclosure(_ disclosure: ElephantoHeaderDisclosure?) -> some View {
+        if let disclosure {
+            modifier(ListHeaderDisclosure(disclosure: disclosure))
+        } else {
+            self
+        }
+    }
+
+    fileprivate func elephantoHeaderDisclosure(_ disclosure: ElephantoHeaderDisclosure?,
+                                               accessory: Binding<ElephantoControlHover>?) -> some View {
         background {
             if let disclosure {
                 KeyboardButton(action: disclosure.action) {
-                    Color.clear.contentShape(Rectangle())
+                    if let accessory {
+                        HeaderHoverRelay(accessory: accessory)
+                    } else {
+                        Color.clear.contentShape(Rectangle())
+                    }
                 }
+                .customHoverHighlight(when: disclosure.shinyAccessory)
                 .buttonStyle(.plain).elephantoKeyboardFocusable()
                 .keyboardControlLabel(disclosure.label)
                 .accessibilityValue(disclosure.value)
@@ -521,12 +566,16 @@ extension RemindersContentView {
                     .accessibilityAddTraits(.isHeader)
                     .allowsHitTesting(headerDisclosure == nil)
                 if !accessoryBesideTitle { Spacer() }
-                headerAccessory()
+                if headerDisclosure != nil {
+                    headerAccessory().elephantoRowAdornment()
+                } else {
+                    headerAccessory()
+                }
                 if accessoryBesideTitle { Spacer() }
             }
             .padding(.horizontal, ElephantoSectionMetrics.inset)
             .frame(minHeight: ElephantoSectionMetrics.headerHeight)
-            .elephantoHeaderDisclosure(headerDisclosure)
+            .elephantoListHeaderDisclosure(headerDisclosure)
             .elephantoSectionHeaderBackground(tint: color)
 
             ElephantoSectionDivider()

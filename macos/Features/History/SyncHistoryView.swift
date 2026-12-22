@@ -469,7 +469,10 @@ struct SyncHistoryView: View {
                 .background(dismissalPalette.fill.opacity(canDismissAll ? (colorScheme == .dark ? 0.14 : 0.08) : 0.035), in: Capsule())
                 .overlay(Capsule().strokeBorder(dismissalPalette.border.opacity(canDismissAll ? 0.24 : 0.08), lineWidth: 1).allowsHitTesting(false))
                 .elephantoClickableShape(cornerRadius: 14)
+                .modifier(ElephantoNativeCompactHoverGlow(
+                    tint: dismissalPalette.border, radius: 14, marker: "sync-history-dismiss-all-glow"))
             }
+                .customHoverHighlight()
                 .buttonStyle(.plain).elephantoKeyboardFocusable()
                 .keyboardControlLabel("Dismiss all \(sectionTitle) entries")
                 .accessibilityIdentifier("SyncHistoryDismissAll")
@@ -500,9 +503,13 @@ struct SyncHistoryView: View {
             .foregroundStyle(section == value && accentTheme == .lime ? palette.ink : Color.primary)
             .padding(.horizontal, 10).padding(.vertical, 7)
             .elephantoBalancedGlass(tint: palette.fill, radius: 9, surface: .control)
+            .modifier(ElephantoNativeCompactHoverGlow(
+                tint: section == value ? accentTheme.filledHoverBorder(for: colorScheme) : palette.border,
+                radius: 9, marker: value == .activity ? "sync-history-activity-glow" : "sync-history-errors-glow"))
             // Plain buttons otherwise leave gaps between text, badge and padding.
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
+        .customHoverHighlight()
         .onHorizontalMove { direction in
             selectSection(direction > 0 ? .errors : .activity)
         }
@@ -607,7 +614,7 @@ struct SyncHistoryView: View {
                 ? "sync-history-size-column-heading" : "sync-history-day-summary-" + String(day.id.timeIntervalSince1970))),
             isExpanded: dayIsExpanded(day.id),
             eventSummary: section == .errors ? "\(day.rows.count) issue\(day.rows.count == 1 ? "" : "s") · \(summary.runCount) attempt\(summary.runCount == 1 ? "" : "s")" : nil,
-            highlightsOnHover: true)
+            highlightsOnHover: true, usesNativeButtonHover: true)
         }.customHoverHighlight().buttonStyle(.plain).elephantoKeyboardFocusable()
             .keyboardControlLabel((!dayIsExpanded(day.id) ? "Expand" : "Collapse") + " Sync History for "
                 + day.id.formatted(.dateTime.month(.wide).day().year()))
@@ -1145,6 +1152,10 @@ struct SyncHistoryDateHeader: View {
     var isExpanded: Bool? = nil
     var eventSummary: String? = nil
     var highlightsOnHover = false
+    // Notifications uses its existing native button tracking area.
+    // History preserves its SwiftUI hover route and the same painted shape.
+    var usesNativeButtonHover = false
+    @Environment(\.elephantoControlHover) private var buttonHover
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var colorScheme
@@ -1206,10 +1217,11 @@ struct SyncHistoryDateHeader: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(calendarPalette.fill.opacity(highlightsOnHover && hovered && enabled ? (dark ? 0.10 : 0.075) : 0))
+                .fill(calendarPalette.fill.opacity(highlightsOnHover && enabled
+                    && (usesNativeButtonHover ? buttonHover?.hovered == true : hovered) ? (dark ? 0.10 : 0.075) : 0))
                 .allowsHitTesting(false)
         }
-        .onHover { hovered = $0 }
+        .onHover { if !usesNativeButtonHover { hovered = $0 } }
         .shadow(color: calendarPalette.fill.opacity(dark ? 0.05 : 0.06), radius: 4, y: 2)
         .padding(.vertical, 3)
         .accessibilityElement(children: .ignore)
@@ -1228,6 +1240,7 @@ struct SyncHistoryDateHeader: View {
             .padding(.horizontal, 9).padding(.vertical, 6)
             .background(calendarPalette.fill.opacity(dark ? 0.16 : 0.08), in: Capsule())
             .fixedSize()
+            .elephantoRowAdornment()
         } else {
             Color.clear.frame(width: 24, height: 1)
         }

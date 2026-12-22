@@ -34,6 +34,19 @@ struct AIModelInventory {
             return comparable == other
         }
     }
+    /// Only recognized owning Mac apps are eligible for native artwork.
+    /// Libraries and unknown stores have no single owning application.
+    static func owningApplicationName(for store: String) -> String? {
+        switch store {
+        case "Ollama", "LM Studio", "GPT4All", "Jan", "DiffusionBee", "Draw Things": store
+        default: nil
+        }
+    }
+
+    static func owningApplicationBundleIdentifier(for store: String) -> String? {
+        store == "Ollama" ? "com.electron.ollama" : nil
+    }
+
     private struct FileIdentity: Hashable {
         let device: dev_t
         let inode: ino_t

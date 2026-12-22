@@ -46,11 +46,12 @@ struct FinderFolderLink: View {
     var breadcrumbTint: Color? = nil
     var usesBreadcrumbs = true
     var revealsParentOnChevronHover = false
+    var expandsOnPathHover = false
     let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        if revealsParentOnChevronHover && fillsAvailableWidth {
+        if (revealsParentOnChevronHover || expandsOnPathHover) && fillsAvailableWidth {
             RestoreArchiveBreadcrumbLineHost(alignment: alignment) { linkControl }
         } else {
             linkControl.frame(maxWidth: fillsAvailableWidth ? .infinity : nil, minHeight: 20, alignment: alignment)
@@ -62,7 +63,8 @@ struct FinderFolderLink: View {
             Group {
                 if usesBreadcrumbs, !path.isEmpty {
                     FolderPathBreadcrumbLabel(path: path, title: title, tint: breadcrumbTint ?? tint,
-                                              revealsParentOnChevronHover: revealsParentOnChevronHover)
+                                              revealsParentOnChevronHover: revealsParentOnChevronHover,
+                                              expandsOnPathHover: expandsOnPathHover)
                 } else {
                     Text(path.isEmpty ? "No folder selected" : (displayText ?? path))
                         .foregroundStyle(hovering && !path.isEmpty ? AnyShapeStyle(tint)
@@ -78,7 +80,7 @@ struct FinderFolderLink: View {
         }
         // The archive breadcrumb owns one shade across the entire sliding path.
         // A second hover fill would stop at the compact Finder button's edge.
-        .customHoverHighlight(when: revealsParentOnChevronHover && usesBreadcrumbs && !path.isEmpty)
+        .customHoverHighlight(when: (revealsParentOnChevronHover || expandsOnPathHover) && usesBreadcrumbs && !path.isEmpty)
         .buttonStyle(.plain)
         .elephantoKeyboardFocusable()
         .environment(\.elephantoControlSoundOnActivation, true)
@@ -95,6 +97,7 @@ struct FinderFolderLink: View {
 private struct RestoreArchiveBreadcrumbLine {
     let coordinate: Namespace.ID
     let width: CGFloat
+    let trailing: Bool
 }
 private struct RestoreArchiveBreadcrumbLineKey: EnvironmentKey {
     static let defaultValue: RestoreArchiveBreadcrumbLine? = nil
@@ -109,7 +112,8 @@ private extension EnvironmentValues {
 /// Allocate the existing spare line space outside the Finder button. It
 /// supplies paint coordinates only, not an expanded action or a size request
 /// for any of the adaptive breadcrumb candidates.
-private struct RestoreArchiveBreadcrumbLineHost<Content: View>: View {
+// Also used by the History timeline's recorded file and destination links.
+struct RestoreArchiveBreadcrumbLineHost<Content: View>: View {
     let alignment: Alignment
     @ViewBuilder let content: () -> Content
     @Namespace private var coordinate
@@ -117,7 +121,7 @@ private struct RestoreArchiveBreadcrumbLineHost<Content: View>: View {
 
     var body: some View {
         content()
-            .environment(\.restoreArchiveBreadcrumbLine, RestoreArchiveBreadcrumbLine(coordinate: coordinate, width: width))
+            .environment(\.restoreArchiveBreadcrumbLine, RestoreArchiveBreadcrumbLine(coordinate: coordinate, width: width, trailing: alignment.horizontal == .trailing))
             .frame(maxWidth: .infinity, minHeight: 20, alignment: alignment)
             .coordinateSpace(name: coordinate)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -130,6 +134,7 @@ struct FolderPathBreadcrumbLabel: View {
     var title = "Folder"
     var tint: Color = .accentColor
     var revealsParentOnChevronHover = false
+    var expandsOnPathHover = false
     var searchQuery = ""
     private var segmentQuery: String { searchQuery.replacingOccurrences(of: "/", with: " ") }
     @Environment(\.colorScheme) private var colorScheme
@@ -169,6 +174,8 @@ struct FolderPathBreadcrumbLabel: View {
                 currentFolder(folders.last ?? path)
             }
         }
+        .modifier(HoverExpandingFolderBreadcrumb(path: path, title: title, tint: tint,
+            enabled: expandsOnPathHover && !path.isEmpty && !parentPath.isEmpty && components.count > 1))
         .background(NativeLayoutMarker("folder-breadcrumb-leading-" + title))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(path)
@@ -226,6 +233,83 @@ struct FolderPathBreadcrumbLabel: View {
             .overlay {
                 if marksLayout { NativeLayoutMarker("folder-breadcrumb-current-" + title) }
             }
+    }
+}
+
+/// A history breadcrumb retains its exact compact layout, click target and
+/// color. The full-path reveal is an independent clipped paint layer, so even
+/// a right-aligned path can expand into existing space without moving rows.
+private struct HoverExpandingFolderBreadcrumb: ViewModifier {
+    let path: String
+    let title: String
+    let tint: Color
+    let enabled: Bool
+    @Environment(\.restoreArchiveBreadcrumbLine) private var line
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var controlEnabled
+    @Environment(\.storageWorkspaceIsVisible) private var visible
+    private var motion = ElephantoMotion()
+    @State private var expanded = false
+    @State private var hovered = false
+    @State private var transition: Task<Void, Never>?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content
+                // Retain the compact layout, but do not paint its shaded chip beneath the reveal.
+                .opacity(expanded ? 0 : 1)
+                .overlay {
+                    GeometryReader { geometry in
+                        let trailing = line?.trailing == true
+                        let rect = line.map { geometry.frame(in: .named($0.coordinate)) }
+                        let available = line.map { lane in
+                            trailing ? (rect?.maxX ?? geometry.size.width)
+                                : lane.width - (rect?.minX ?? 0)
+                        } ?? geometry.size.width
+                        let width = max(geometry.size.width, available.isFinite ? available : geometry.size.width)
+                        if expanded, width > 0, geometry.size.height > 0 {
+                            Text(path)
+                                .fontWeight(.semibold).foregroundStyle(ElephantoReadableTint(tint))
+                                .lineLimit(1).truncationMode(.middle)
+                                .padding(.horizontal, 6)
+                                // Shade the fitted text, not the full available lane. The compact
+                                // chip and native hover wash are suppressed while this is visible.
+                                .frame(height: geometry.size.height)
+                                .background(tint.opacity(scheme == .dark ? 0.19 : 0.09),
+                                            in: RoundedRectangle(cornerRadius: 5))
+                                .background(NativeLayoutMarker("folder-breadcrumb-path-expanded-" + title).allowsHitTesting(false))
+                                .frame(width: width, height: geometry.size.height,
+                                    alignment: trailing ? .trailing : .leading)
+                                .offset(x: trailing ? geometry.size.width - width : 0)
+                                .transition(.opacity)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+                .background(StorageIntroHoverRegion(identifier: "folder-breadcrumb-path-hover-" + title,
+                    enabled: controlEnabled && visible) { point in changeHover(point != nil) })
+                .onChange(of: controlEnabled) { if !$0 { reset() } }
+                .onChange(of: path) { _ in reset() }
+                .onDisappear { reset() }
+        } else { content }
+    }
+
+    private func changeHover(_ inside: Bool) {
+        guard hovered != inside else { return }
+        hovered = inside
+        transition?.cancel()
+        transition = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(inside ? 300 : 240)) } catch { return }
+            guard !Task.isCancelled, hovered == inside else { return }
+            withAnimation(motion.enabled ? .easeInOut(duration: 0.29) : nil) { expanded = inside }
+            transition = nil
+        }
+    }
+
+    private func reset() {
+        transition?.cancel(); transition = nil
+        hovered = false; expanded = false
     }
 }
 

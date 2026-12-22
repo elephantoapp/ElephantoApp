@@ -513,15 +513,18 @@ struct RestoreDestinationOptions: View {
             } icon: {
                 Image(systemName: selected ? "checkmark" : symbol)
                     .foregroundStyle(ElephantoReadableTint(choicePalette.ink))
+                    .elephantoRowAdornment()
             }
             .font(.subheadline.weight(selected ? .semibold : .regular))
                 .frame(maxWidth: .infinity, minHeight: 26)
                 .elephantoBalancedGlass(tint: choicePalette.fill, radius: 6, surface: .badge)
                 .background(selected ? choicePalette.fill.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? choicePalette.border.opacity(0.28) : .clear))
+                .modifier(ElephantoNativeCompactHoverGlow(tint: choicePalette.border, radius: 6,
+                    marker: "restore-destination-hover-" + title))
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .customHoverHighlight().buttonStyle(.plain)
         .elephantoClickableShape(cornerRadius: 6)
         .elephantoKeyboardFocusable()
         .accessibilityValue(selected ? "Selected" : "Not selected")
@@ -893,8 +896,8 @@ private struct RestoreBrowseContent: View {
                                         .frame(width: 16, height: 40)
                                         .background(.thinMaterial, in: Capsule())
                                         .overlay(Capsule().strokeBorder(resizePalette.border.opacity(colorScheme == .dark ? 0.30 : 0.20)))
+                                        .elephantoHoverAdornment()
                                         .overlay(NativeLayoutMarker("restore-divider-grip-layout").allowsHitTesting(false))
-                                        .elephantoIconHoverFeedback()
                                         .accessibilityHidden(true)
                                         .allowsHitTesting(false)
                                 }
@@ -1006,9 +1009,26 @@ private struct RestoreBrowseContent: View {
                         if point.id != points.last?.id { Divider().frame(width: 336) }
                     }
                 } label: {
+                    // The outer bezel, shine and moving face share one exact
+                    // rounded rectangle; the three-point bezel inset is not a second button.
                     restoreMenuLabel(selectedPointTitle,
                                      icon: "calendar")
+                        .padding(3)
+                        .elephantoBalancedGlass(tint: blue, radius: 9)
+                        .background(colorScheme == .dark ? Color(red: 0.12, green: 0.17, blue: 0.24) : blue.opacity(0.055),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(ElephantoCardBorder.color(for: colorScheme), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        }
+                        .background(NativeLayoutMarker("restore-point-bezel"))
+                        .modifier(ElephantoNativeCompactHoverGlow(
+                            tint: StorageWorkspacePalette.explorerAccent(accentTheme, colorScheme),
+                            radius: 9, marker: "restore-point-glow"))
+                        .elephantoClickableShape(cornerRadius: 9)
                 }
+                .customHoverHighlight()
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .elephantoKeyboardFocusable()
@@ -1016,15 +1036,6 @@ private struct RestoreBrowseContent: View {
                 .disabled(points.isEmpty || model.isDiscovering || model.isRefreshingContents || model.isRestoring)
                 .keyboardControlLabel("Restore point")
                 .quickHelp("Choose the latest backup or one of the retained dated archives.")
-            }
-            .padding(3)
-            .elephantoBalancedGlass(tint: blue, radius: 9)
-            .background(colorScheme == .dark ? Color(red: 0.12, green: 0.17, blue: 0.24) : blue.opacity(0.055),
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(ElephantoCardBorder.color(for: colorScheme), lineWidth: 1)
-                    .allowsHitTesting(false)
             }
         }
         .modifier(FolderPickerHeaderStyle())
@@ -1122,7 +1133,6 @@ private struct RestoreBrowseContent: View {
         .padding(.horizontal, compact ? 9 : 12)
         .frame(minHeight: 30)
         .contentShape(Rectangle())
-        .elephantoClickableShape(cornerRadius: 7)
     }
 
     private var restorePointsHelp: String {
@@ -1498,6 +1508,7 @@ private struct RestoreBrowseContent: View {
                     Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ElephantoSecondaryText()).frame(width: 14, height: 14)
                         .accessibilityHidden(true)
+                        .elephantoHoverAdornment()
                         .overlay(NativeLayoutMarker("restore-file-search-icon-layout").allowsHitTesting(false))
                     ElephantoNativeSearchInput(text: $fileSearchDraft, isFocused: $fileSearchFocused,
                         compact: true, dark: colorScheme == .dark, onLimitRejected: showFileSearchLimitFeedback,
@@ -1786,7 +1797,8 @@ private struct RestoreBrowseContent: View {
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 26)
             }
-            .buttonStyle(ElephantoAccentProminentButtonStyle())
+            .customHoverHighlight()
+            .buttonStyle(ElephantoAccentProminentButtonStyle(shinyHoverMarker: "restore-selected-hover"))
             .elephantoKeyboardFocusable()
             .controlSize(.regular)
             .disabled(!model.hasSelection || model.isRestoring || model.isLoading || model.livePageLoading || model.error != nil)
@@ -2116,11 +2128,10 @@ private struct RestoreBrowseContent: View {
                     Text("This archive is encrypted").font(.title2.weight(.semibold))
                     Text("Unlock to search, preview and select files. Use your archive password or recovery key.")
                         .multilineTextAlignment(.center).foregroundStyle(ElephantoSecondaryText())
-                    KeyboardButton("Unlock Archive", systemImage: "lock.open") {
+                    RestoreUnlockArchiveAction {
                         requestedUnlockPointID = model.currentPoint?.id
                         presentRequestedUnlockIfReady()
                     }
-                    .buttonStyle(ElephantoAccentProminentButtonStyle()).elephantoKeyboardFocusable()
                     .disabled(model.isRestoring || model.isDiscovering || (!model.isLoading && !model.isArchiveLocked))
                     Text("Archive details remain visible. File contents stay locked.")
                         .font(ElephantoTypography.supporting).foregroundStyle(ElephantoSecondaryText())
@@ -2348,7 +2359,7 @@ private struct RestoreRowSlideButton: View {
                     Capsule().strokeBorder(accent.opacity(0.55 * emphasis), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
-                .background(StorageIntroHoverRegion(identifier: marker + "-hover", enabled: enabled) {
+                .background(StorageIntroHoverRegion(identifier: marker + "-hover", enabled: enabled, slidesCaption: true) {
                     expanded = $0 != nil
                 })
                 .contentShape(Capsule())
@@ -2362,7 +2373,7 @@ private struct RestoreRowSlideButton: View {
             .quickHelp(expanded && revealWidth > 0 ? "" : help)
             .environment(\.elephantoMotionOverride, false) // The slide replaces the button's symbol bounce.
         }
-        .animation(enabled ? motion.feedback : nil, value: expanded)
+        .animation(enabled ? motion.captionSlide : nil, value: expanded)
         .onChange(of: enabled) { if !$0 { expanded = false } }
         .onDisappear { expanded = false }
     }
@@ -2414,9 +2425,11 @@ private struct RestorePointHeaderActions: View {
                         .elephantoBalancedGlass(tint: fill ?? tint, radius: 10, surface: .control)
                         .background((fill ?? tint).opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder((border ?? tint).opacity(0.16)))
+                        .modifier(ElephantoNativeCompactHoverGlow(tint: border ?? tint, radius: 10,
+                            marker: "restore-change-location-hover"))
                         .contentShape(RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.plain)
+                .customHoverHighlight().buttonStyle(.plain)
                 .elephantoClickableShape(cornerRadius: 10)
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel("Edit archive location in Elephanto Plan")
@@ -5408,5 +5421,17 @@ final class RestoreBrowserModel: ObservableObject {
             }
             throw error
         }
+    }
+}
+
+/// The locked Restore card owns authorization; this button only draws and forwards the action.
+struct RestoreUnlockArchiveAction: View {
+    let action: () -> Void
+
+    var body: some View {
+        KeyboardButton("Unlock Archive", systemImage: "lock.open", action: action)
+            .customHoverHighlight()
+            .buttonStyle(ElephantoAccentProminentButtonStyle(shinyHoverMarker: "restore-unlock-archive-hover"))
+            .elephantoKeyboardFocusable()
     }
 }

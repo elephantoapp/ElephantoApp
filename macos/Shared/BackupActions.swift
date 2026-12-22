@@ -108,6 +108,9 @@ struct InstalledScheduleStatusBadge: View {
         .fixedSize(horizontal: true, vertical: false)
         .frame(minHeight: ElephantoControlMetrics.standardHeight)
         .background(NativeLayoutMarker("plan-action-installed-status"))
+        .modifier(ElephantoCompactHoverGlow(active: isHovered,
+            tint: presentation.usesAppAccent ? accentTheme.border(for: scheme) : presentation.color,
+            radius: 7, marker: "plan-status-hover-glow"))
         .scaleEffect(isHovered && motion.enabled ? 1.025 : 1)
         .contentTransition(.opacity)
         .animation(motion.feedback, value: presentation.title)
@@ -148,7 +151,7 @@ struct PauseScheduleOptionsView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .elephantoNativeControlGlass()
+            .elephantoInputGlass()
             .elephantoClickableShape(cornerRadius: 6)
             .keyboardControlLabel("Pause option")
             .labelsHidden()
@@ -239,7 +242,7 @@ struct PauseScheduleOptionsView: View {
                         .monospacedDigit()
                         .frame(width: 24, alignment: .center)
                 }
-                .fixedSize().elephantoNativeControlGlass()
+                .fixedSize().elephantoInputGlass()
                 .accessibilityLabel("Pause duration count")
                 .quickHelp("Choose how many \(durationUnit.title(for: durationCount).lowercased()) to pause.")
 
@@ -292,7 +295,11 @@ struct PauseScheduleOptionsView: View {
 /// and removal colors remain independent of the chosen app accent.
 struct PlanScheduleActionButtonStyle: ButtonStyle {
     enum Kind: Equatable { case outline, stop, remove, discard }
-    var kind: Kind = .outline
+    let kind: Kind
+    init(kind: Kind = .outline) {
+        self.kind = kind
+    }
+
     @Environment(\.elephantoAccentTheme) private var accentTheme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var enabled
@@ -326,9 +333,12 @@ struct PlanScheduleActionButtonStyle: ButtonStyle {
                         : outlined ? outlineColor.opacity(configuration.isPressed ? 0.8 : 0.5) : .clear, lineWidth: 1)
                     .allowsHitTesting(false)
             }
+            .modifier(ElephantoNativeCompactHoverGlow(tint: outlineColor, radius: 7,
+                marker: "plan-schedule-action-glow"))
             .opacity(enabled || inactiveOutline ? 1 : 0.5)
             .scaleEffect(configuration.isPressed && enabled && motion.enabled ? 0.98 : 1)
             .animation(motion.feedback, value: configuration.isPressed)
+            .elephantoControlFace(pressed: configuration.isPressed)
             .elephantoClickableShape(cornerRadius: 7)
     }
 }
@@ -456,6 +466,7 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .discard))
         .elephantoKeyboardFocusable()
         .disabled(!controller.canDiscardScheduleChanges)
@@ -486,7 +497,8 @@ extension RemindersContentView {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .buttonStyle(ElephantoAccentProminentButtonStyle(verticalPadding: 6))
+            .customHoverHighlight()
+            .buttonStyle(ElephantoAccentProminentButtonStyle(verticalPadding: 6, shinyHoverMarker: "plan-prominent-action-glow"))
             .elephantoKeyboardFocusable()
             .keyboardControlLabel(controller.scheduleActionTitle)
             .disabled(!controller.canSubmitSchedule)
@@ -509,6 +521,7 @@ extension RemindersContentView {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .outline))
         .elephantoKeyboardFocusable()
         .disabled(scheduleControlUnavailable || controller.selectedScheduleIsPaused)
@@ -529,6 +542,7 @@ extension RemindersContentView {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .outline))
         .elephantoKeyboardFocusable()
         .disabled(scheduleControlUnavailable)
@@ -547,7 +561,8 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(ElephantoAccentProminentButtonStyle())
+        .customHoverHighlight()
+        .buttonStyle(ElephantoAccentProminentButtonStyle(shinyHoverMarker: "plan-prominent-action-glow"))
         .elephantoKeyboardFocusable()
         .disabled(controller.isWorking)
         .keyboardControlLabel("Activate Schedule")
@@ -560,6 +575,7 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .remove))
         .elephantoKeyboardFocusable()
         .keyboardControlLabel("Remove Elephanto Scheduler")
@@ -572,6 +588,7 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .stop))
         .elephantoKeyboardFocusable()
         .disabled(scheduleControlUnavailable)
@@ -594,6 +611,7 @@ extension RemindersContentView {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .outline))
         .elephantoKeyboardFocusable()
         .disabled(scheduleControlUnavailable || controller.selectedScheduleIsPaused)
@@ -614,6 +632,7 @@ extension RemindersContentView {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .outline))
         .elephantoKeyboardFocusable()
         .disabled(scheduleControlUnavailable)
@@ -632,7 +651,8 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(ElephantoAccentProminentButtonStyle())
+        .customHoverHighlight()
+        .buttonStyle(ElephantoAccentProminentButtonStyle(shinyHoverMarker: "plan-prominent-action-glow"))
         .elephantoKeyboardFocusable()
         .disabled(controller.isWorking)
         .keyboardControlLabel("Activate Schedule")
@@ -686,6 +706,7 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .remove))
         .elephantoKeyboardFocusable()
         .keyboardControlLabel("Remove Elephanto Scheduler")
@@ -698,6 +719,7 @@ extension RemindersContentView {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
+        .customHoverHighlight()
         .buttonStyle(PlanScheduleActionButtonStyle(kind: .stop))
         .elephantoKeyboardFocusable()
         .disabled(scheduleControlUnavailable)

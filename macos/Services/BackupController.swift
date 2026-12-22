@@ -1075,7 +1075,7 @@ final class BackupController: ObservableObject {
     }
 
     var canConfirmNewPlanArchiveSettings: Bool {
-        newPlanArchiveSettingsRequired && !isWorking && hasVisitedNewPlanScheduleInfo
+        newPlanArchiveSettingsRequired && !isWorking && canEditPlanArchivalRefresh
             && planSetupCompletion.isComplete
     }
 
@@ -1262,6 +1262,13 @@ final class BackupController: ObservableObject {
         !isNewElephantoPlan || planSetupCompletion.foldersComplete
     }
 
+    /// Step 3 is available only after the new draft has verified folders and
+    /// an explicitly reviewed, valid schedule. Saved plans retain their controls.
+    var canEditPlanArchivalRefresh: Bool {
+        !isNewElephantoPlan || (hasVisitedNewPlanScheduleInfo && hasChosenNewPlanSyncMode
+            && planSetupProgress.isStepComplete(2))
+    }
+
     /// Records the user opening Schedule Info separately from explicit mode choice.
     /// A visit alone does not mark its settings reviewed or complete its progress indicator.
     func visitNewPlanScheduleInfo() {
@@ -1295,7 +1302,10 @@ final class BackupController: ObservableObject {
     func recordPlanSetupReview(step: Int) {
         guard isNewElephantoPlan, step == 2 || step == 3 else { return }
         if step == 2 && !canEditPlanScheduleInfo { return }
-        if step == 3 && newPlanArchiveSettingsRequired { confirmedNewPlanArchiveSettings = nil }
+        if step == 3 {
+            guard canEditPlanArchivalRefresh else { return }
+            if newPlanArchiveSettingsRequired { confirmedNewPlanArchiveSettings = nil }
+        }
         planSetupReviewedSteps.insert(step)
     }
 
@@ -1318,9 +1328,7 @@ final class BackupController: ObservableObject {
             return .init(title: "Check the schedule dates",
                 guidance: "Choose a future stop date after the start date, or turn off the stop date.")
         }
-        if isNewElephantoPlan && hasVisitedNewPlanScheduleInfo && !hasChosenNewPlanSyncMode {
-            return .init(title: "Choose a sync mode", guidance: "Select Live, Snapshot, or Archive Only to continue.", isError: false)
-        }
+        // The selector, tooltip and step guidance already explain the required choice.
         return nil
     }
 

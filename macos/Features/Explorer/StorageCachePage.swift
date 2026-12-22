@@ -335,19 +335,43 @@ struct StorageOverviewMap: View {
 
 }
 
+/// Resizing a tracking surface can deliver another entry at the unchanged
+/// window position. A caption that just closed must wait for pointer movement.
+struct CaptionHoverReentryGate {
+    private var exitPoint: CGPoint?
+
+    mutating func exited(at point: CGPoint) { exitPoint = point }
+    mutating func reset() { exitPoint = nil }
+
+    mutating func allowsEntry(at point: CGPoint) -> Bool {
+        guard let exitPoint else { return true }
+        guard abs(exitPoint.x - point.x) > 0.5 || abs(exitPoint.y - point.y) > 0.5 else { return false }
+        reset()
+        return true
+    }
+}
+
 /// A tracking surface only; it cannot intercept clicks or add a keyboard stop.
 struct StorageIntroHoverRegion: NSViewRepresentable {
     let identifier: String
     var enabled = true
+    var slidesCaption = false
+    var reportsNormalizedLocation = false
     let onMove: (CGPoint?) -> Void
     func makeNSView(context: Context) -> View { View() }
     func updateNSView(_ view: View, context: Context) {
         view.identifier = NSUserInterfaceItemIdentifier(identifier)
-        view.onMove = onMove; view.enabled = enabled
+        view.onMove = onMove; view.slidesCaption = slidesCaption
+        view.reportsNormalizedLocation = reportsNormalizedLocation; view.enabled = enabled
     }
     final class View: NSView {
         var onMove: ((CGPoint?) -> Void)?
-        var enabled = true { didSet { if oldValue != enabled { updateTrackingAreas() } } }
+        var slidesCaption = false
+        var reportsNormalizedLocation = false
+        var enabled = true { didSet {
+            if oldValue != enabled { reentryGate.reset(); updateTrackingAreas() }
+        } }
+        private var reentryGate = CaptionHoverReentryGate()
         private var area: NSTrackingArea?
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -364,10 +388,25 @@ struct StorageIntroHoverRegion: NSViewRepresentable {
             let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self, userInfo: nil)
             addTrackingArea(area); self.area = area
         }
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); updateTrackingAreas() }
-        override func mouseMoved(with event: NSEvent) { if enabled { onMove?(convert(event.locationInWindow, from: nil)) } }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow(); reentryGate.reset(); updateTrackingAreas()
+        }
+        override func mouseMoved(with event: NSEvent) {
+            guard enabled, !slidesCaption || reentryGate.allowsEntry(at: event.locationInWindow) else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            if reportsNormalizedLocation {
+                guard bounds.width > 0, bounds.height > 0 else { onMove?(nil); return }
+                onMove?(CGPoint(x: (point.x - bounds.minX) / bounds.width,
+                                y: (point.y - bounds.minY) / bounds.height))
+            } else {
+                onMove?(point)
+            }
+        }
         override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-        override func mouseExited(with event: NSEvent) { onMove?(nil) }
+        override func mouseExited(with event: NSEvent) {
+            if slidesCaption { reentryGate.exited(at: event.locationInWindow) }
+            onMove?(nil)
+        }
     }
 }
 
@@ -425,26 +464,551 @@ struct StorageQuickLocationsLayout: Layout {
     }
 }
 
-/// Hover changes only the painted chip; reserved space keeps the row still.
-struct StorageQuickLocationChip: View {
+/// Keep the original six home shortcuts in their current first-page slots.
+/// Additional locations follow in the same physical horizontal scroll document.
+struct StorageQuickLocationRailLayout: Layout {
+    let viewportWidth: CGFloat
+    let firstPageCount = 6 // the heading is fixed outside the scroll document
+
+    func makeCache(subviews: Subviews) -> [CGSize] {
+        subviews.map { $0.sizeThatFits(.unspecified) }
+    }
+    private func widths(_ sizes: [CGSize]) -> [CGFloat] {
+        let first = sizes.prefix(firstPageCount)
+        let extra = max(0, viewportWidth - first.reduce(0) { $0 + $1.width })
+            / CGFloat(max(1, first.count))
+        return sizes.enumerated().map { index, size in
+            size.width + (index < firstPageCount ? extra : 0)
+        }
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache sizes: inout [CGSize]) -> CGSize {
+        CGSize(width: widths(sizes).reduce(0, +), height: sizes.map(\.height).max() ?? 34)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache sizes: inout [CGSize]) {
+        var x = bounds.minX
+        for (index, width) in widths(sizes).enumerated() {
+            subviews[index].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: sizes[index].height))
+            x += width
+        }
+    }
+}
+
+enum StorageQuickLocationOrder {
+    static let preferenceKey = "storageQuickLocationOrder"
+    static var defaults: [StorageExplorerQuickLocation] {
+        StorageExplorerQuickLocation.initialShortcuts + [.mailAttachments]
+    }
+    static func items(saved: String) -> [StorageExplorerQuickLocation] {
+        var result: [StorageExplorerQuickLocation] = []
+        for raw in saved.split(separator: ",") {
+            guard let item = StorageExplorerQuickLocation(rawValue: String(raw)),
+                  defaults.contains(item), !result.contains(item) else { continue }
+            result.append(item)
+        }
+        result.append(contentsOf: defaults.filter { !result.contains($0) })
+        return result
+    }
+    static func saved(_ items: [StorageExplorerQuickLocation]) -> String {
+        items.map(\.rawValue).joined(separator: ",")
+    }
+    static func moving(_ item: StorageExplorerQuickLocation, to destination: StorageExplorerQuickLocation,
+                       in items: [StorageExplorerQuickLocation]) -> [StorageExplorerQuickLocation] {
+        guard item != destination, items.contains(item), let index = items.firstIndex(of: destination) else { return items }
+        var result = items.filter { $0 != item }
+        result.insert(item, at: index)
+        return result
+    }
+}
+
+/// Like sidebar arrangement, only a secondary click enters arrange mode.
+/// Ordinary button clicks and horizontal trackpad scroll remain native.
+private struct StorageQuickLocationArrangeClick: NSViewRepresentable {
+    let title: String
+    let enabled: Bool
+    let arrange: () -> Void
+    final class Target: NSView {
+        var enabled = false
+        var arrange: (() -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard enabled, let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown ||
+                    (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+            else { return nil }
+            return super.hitTest(point)
+        }
+        override func rightMouseDown(with event: NSEvent) { arrange?() }
+        override func mouseDown(with event: NSEvent) { arrange?() }
+        override func isAccessibilityElement() -> Bool { false }
+    }
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ target: Target, context: Context) {
+        target.identifier = NSUserInterfaceItemIdentifier("storage-quick-arrange-" + title)
+        target.enabled = enabled; target.arrange = arrange
+    }
+}
+
+/// Scope-local dismissal: no global input monitoring, and outside clicks keep
+/// their original destination. Escape finishes only this visible arrangement.
+enum StorageQuickLocationDragRouting {
+    static func slot(at x: CGFloat, centers: [CGFloat]) -> Int? {
+        guard x.isFinite else { return nil }
+        return centers.indices.min { abs(centers[$0] - x) < abs(centers[$1] - x) }
+    }
+    static func edgeStep(x: CGFloat, width: CGFloat) -> CGFloat {
+        guard x.isFinite, width.isFinite, width > 0 else { return 0 }
+        let edge = min(32, width / 3)
+        let leading = max(0, min(1, (edge - x) / edge))
+        let trailing = max(0, min(1, (x - (width - edge)) / edge))
+        return 18 * (trailing - leading)
+    }
+    static func boundedCenter(_ proposed: CGFloat, viewport: CGRect, paintedWidth: CGFloat) -> CGFloat {
+        let half = min(max(0, paintedWidth) / 2, viewport.width / 2)
+        guard proposed.isFinite else { return viewport.midX }
+        return min(viewport.maxX - half, max(viewport.minX + half, proposed))
+    }
+}
+
+private struct StorageQuickLocationArrangementDismiss: NSViewRepresentable {
+    let finish: () -> Void
+    let select: (StorageExplorerQuickLocation) -> Void
+    let move: (StorageExplorerQuickLocation, CGFloat, CGFloat, Int?) -> Void
+    let drop: () -> Void
+    func makeNSView(context: Context) -> Observer { Observer() }
+    func updateNSView(_ view: Observer, context: Context) {
+        view.identifier = NSUserInterfaceItemIdentifier("explorer-quick-locations-arranging")
+        view.finish = finish; view.select = select; view.move = move; view.drop = drop
+    }
+    static func dismantleNSView(_ view: Observer, coordinator: ()) { view.stop() }
+    final class Observer: NSView {
+        var finish: (() -> Void)?
+        var select: ((StorageExplorerQuickLocation) -> Void)?
+        var move: ((StorageExplorerQuickLocation, CGFloat, CGFloat, Int?) -> Void)?
+        var drop: (() -> Void)?
+        private var monitor: Any?
+        private var timer: Timer?
+        private weak var scroll: NSScrollView?
+        private var choice: StorageExplorerQuickLocation?
+        private var start: NSPoint?
+        private var pointer: NSPoint?
+        private var centers: [CGFloat] = []
+        private var grabOffset: CGFloat = 0
+        private var faceWidth: CGFloat = 0
+        private var lastSlot: Int?
+        private var isDragging = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+        private func targets(in root: NSView) -> [StorageQuickLocationArrangeClick.Target] {
+            let own = (root as? StorageQuickLocationArrangeClick.Target).map { [$0] } ?? []
+            return own + root.subviews.flatMap { targets(in: $0) }
+        }
+        private func item(_ target: StorageQuickLocationArrangeClick.Target) -> StorageExplorerQuickLocation? {
+            guard let name = target.identifier?.rawValue,
+                  name.hasPrefix("storage-quick-arrange-") else { return nil }
+            return StorageExplorerQuickLocation(rawValue: String(name.dropFirst("storage-quick-arrange-".count)))
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow(); stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      !self.isHiddenOrHasHiddenAncestor, self.bounds.width > 0, self.bounds.height > 0
+                else { return event }
+                if event.type == .keyDown {
+                    guard event.keyCode == 53 else { return event }
+                    self.endDrag(); self.finish?()
+                    return nil
+                }
+                let inside = self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+                if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+                    if !inside { self.endDrag(); self.finish?() }
+                    return event
+                }
+                switch event.type {
+                case .leftMouseDown:
+                    guard inside else { self.endDrag(); self.finish?(); return event }
+                    return self.beginDrag(event.locationInWindow) ? nil : event
+                case .leftMouseDragged:
+                    guard self.choice != nil else { return event }
+                    self.pointer = event.locationInWindow
+                    if !self.isDragging, let start = self.start,
+                       hypot(start.x - event.locationInWindow.x, start.y - event.locationInWindow.y) >= 3 {
+                        self.isDragging = true
+                        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+                            MainActor.assumeIsolated { self?.tick(allowScroll: true) }
+                        }
+                        self.timer = timer; RunLoop.main.add(timer, forMode: .common)
+                    }
+                    if self.isDragging { self.tick(allowScroll: false) }
+                    return nil
+                case .leftMouseUp:
+                    guard self.choice != nil else { return event }
+                    self.pointer = event.locationInWindow
+                    if self.isDragging { self.tick(allowScroll: false) }
+                    self.endDrag(); return nil
+                default: return event
+                }
+            }
+        }
+        private func beginDrag(_ point: NSPoint) -> Bool {
+            guard let content = window?.contentView,
+                  let target = targets(in: content).first(where: { target in
+                      guard target.enabled, !target.isHiddenOrHasHiddenAncestor,
+                            let clip = target.enclosingScrollView?.contentView else { return false }
+                      return target.convert(target.bounds, to: nil).contains(point)
+                          && clip.convert(clip.bounds, to: nil).contains(point)
+                  }), let picked = item(target), let scroll = target.enclosingScrollView,
+                  let document = scroll.documentView else { return false }
+            let all = targets(in: document).filter { item($0) != nil }
+            let initial = all.map { $0.convert($0.bounds, to: document).midX }.sorted()
+            guard initial.count == StorageQuickLocationOrder.defaults.count else { return false }
+            self.endDrag(); self.scroll = scroll; choice = picked
+            start = point; pointer = point; centers = initial
+            let pickedRect = target.convert(target.bounds, to: nil)
+            grabOffset = point.x - pickedRect.midX
+            // The physical slot reserves 6pt at each horizontal edge.
+            // Retain the original face width throughout this held drag.
+            faceWidth = max(1, pickedRect.width - 12)
+            lastSlot = StorageQuickLocationDragRouting.slot(at: document.convert(point, from: nil).x, centers: centers)
+            select?(picked)
+            return true
+        }
+        private func tick(allowScroll: Bool) {
+            guard isDragging, let pointer, let choice, let scroll, let document = scroll.documentView,
+                  !isHiddenOrHasHiddenAncestor else { return }
+            if window?.isKeyWindow == true, NSApp.isActive { NSCursor.closedHand.set() }
+            let clip = scroll.contentView
+            if allowScroll {
+                let location = clip.convert(pointer, from: nil)
+                // Scroll only the horizontal document, even when the mouse is
+                // held still at the trailing or leading edge.
+                let step = StorageQuickLocationDragRouting.edgeStep(x: location.x - clip.bounds.minX, width: clip.bounds.width)
+                let lower = document.bounds.minX
+                let upper = max(lower, document.bounds.maxX - clip.bounds.width)
+                let previous = clip.bounds.origin
+                let next = min(upper, max(lower, previous.x + step))
+                if abs(next - previous.x) > 0.01 {
+                    clip.scroll(to: NSPoint(x: next, y: previous.y))
+                    scroll.reflectScrolledClipView(clip)
+                }
+            }
+            let docX = document.convert(pointer, from: nil).x
+            let slot = StorageQuickLocationDragRouting.slot(at: docX, centers: centers)
+            let nextSlot = slot == lastSlot ? nil : slot
+            guard targets(in: document).contains(where: { item($0) == choice }) else { return }
+            // Fixed viewport coordinate, never relative to the moving slot.
+            // Neither the reorder animation nor scrolling moves this face twice.
+            let visibleRect = clip.convert(clip.bounds, to: nil)
+            let center = StorageQuickLocationDragRouting.boundedCenter(pointer.x - grabOffset,
+                viewport: visibleRect, paintedWidth: faceWidth * 1.10)
+            if let slot { lastSlot = slot }
+            move?(choice, center - visibleRect.minX, faceWidth, nextSlot)
+        }
+        private func endDrag() {
+            timer?.invalidate(); timer = nil
+            if isDragging, window?.isKeyWindow == true, NSApp.isActive,
+               NSCursor.current === NSCursor.closedHand {
+                if let pointer, let clip = scroll?.contentView,
+                   clip.convert(clip.bounds, to: nil).contains(pointer) {
+                    NSCursor.pointingHand.set()
+                } else { NSCursor.arrow.set() }
+            }
+            if choice != nil { drop?() }
+            scroll = nil; choice = nil; start = nil; pointer = nil
+            centers = []; lastSlot = nil; grabOffset = 0; faceWidth = 0; isDragging = false
+        }
+        func stop() {
+            endDrag()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
+
+/// A dial tick belongs to a real slot transition, never to raw mouse motion.
+@MainActor enum StorageQuickLocationDragDial {
+    static func moved(_ feedback: StorageMapDialFeedbackState, from: Int, to: Int,
+                      at time: TimeInterval, enabled: Bool) -> Bool {
+        guard from != to else { return false }
+        _ = feedback.crossed(String(from), at: time, enabled: false)
+        return feedback.crossed(String(to), at: time, enabled: enabled)
+    }
+}
+
+/// Native scrolling reveals the overflow without changing preferences. Only
+/// an explicit arrangement gesture or action mutates the saved order.
+struct StorageQuickLocationsRail: View {
+    let selected: (StorageExplorerQuickLocation) -> Bool
+    let available: (StorageExplorerQuickLocation) -> Bool
+    let help: (StorageExplorerQuickLocation) -> String
+    var interactionEnabled: Bool
+    let activate: (StorageExplorerQuickLocation) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(StorageQuickLocationOrder.preferenceKey) private var savedOrder = ""
+    @AppStorage(StorageMapDialSound.preferenceKey) private var mapDialSoundEnabled = true
+    @AppStorage("controlSoundsEnabled") private var controlSoundsEnabled = true
+    @State private var dragDialFeedback = StorageMapDialFeedbackState()
+    @State private var arranging = false
+    @State private var selection: StorageExplorerQuickLocation?
+    @State private var draggingChoice: StorageExplorerQuickLocation?
+    @State private var dragCenterX: CGFloat = 0
+    @State private var dragFaceWidth: CGFloat = 0
+    @State private var draftOrder: [StorageExplorerQuickLocation]?
+    private var motion = ElephantoMotion()
+    private var items: [StorageExplorerQuickLocation] {
+        draftOrder ?? StorageQuickLocationOrder.items(saved: savedOrder)
+    }
+
+    private var heading: some View {
+        Label {
+            Text("Quick Locations").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(StorageWorkspacePalette.ink(scheme))
+        } icon: {
+            Image(systemName: "location").foregroundStyle(ElephantoReadableTint(.blue))
+                .background(NativeLayoutMarker("explorer-home-quick-locations-icon"))
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .padding(.trailing, 4).accessibilityHidden(true)
+        .background(NativeLayoutMarker("explorer-home-quick-locations-label"))
+    }
+
+    private func begin(_ item: StorageExplorerQuickLocation) {
+        guard interactionEnabled else { return }
+        draftOrder = StorageQuickLocationOrder.items(saved: savedOrder)
+        selection = item; arranging = true
+        NotificationCenter.default.post(name: .elephantoDismissQuickHelp, object: nil)
+    }
+    private func persistDraft() {
+        guard let draftOrder,
+              draftOrder != StorageQuickLocationOrder.items(saved: savedOrder) else { return }
+        savedOrder = StorageQuickLocationOrder.saved(draftOrder)
+    }
+    private func finishDrag() {
+        persistDraft()
+        // A held drag is over: the blue selected face belongs only to the
+        // active drag, not the resting pill. A deliberate keyboard selection
+        // can still be made and remains usable in arrangement mode.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if draggingChoice != nil { selection = nil }
+            draggingChoice = nil; dragCenterX = 0; dragFaceWidth = 0
+        }
+    }
+    private func finish() {
+        finishDrag(); arranging = false; selection = nil; draftOrder = nil
+    }
+    private func move(_ item: StorageExplorerQuickLocation, to target: StorageExplorerQuickLocation) {
+        guard arranging, interactionEnabled else { return }
+        let current = items
+        let updated = StorageQuickLocationOrder.moving(item, to: target, in: current)
+        guard updated != current else { return }
+        if draggingChoice == item, let from = current.firstIndex(of: item),
+           let to = updated.firstIndex(of: item),
+           StorageQuickLocationDragDial.moved(dragDialFeedback, from: from, to: to,
+               at: ProcessInfo.processInfo.systemUptime,
+               enabled: mapDialSoundEnabled && controlSoundsEnabled) {
+            StorageMapDialSound.play()
+        }
+        // Only animate the discrete slot change. Pointer paint still tracks
+        // every native event, and preferences are written once on drop.
+        withAnimation(motion.enabled ? .easeOut(duration: 0.12) : nil) { draftOrder = updated }
+        if draggingChoice == nil { persistDraft() }
+    }
+    private func moveSelection(_ delta: Int) {
+        guard let selection, let index = items.firstIndex(of: selection),
+              items.indices.contains(index + delta) else { return }
+        move(selection, to: items[index + delta])
+    }
+    private func chip(_ choice: StorageExplorerQuickLocation) -> some View {
+        StorageQuickLocationChip(title: choice.rawValue,
+            selected: arranging ? selection == choice : selected(choice),
+            symbol: choice.symbol, fillsAvailableWidth: true,
+            arrangementPhase: arranging ? Double(StorageQuickLocationOrder.defaults.firstIndex(of: choice) ?? 0) * 0.65 : nil,
+            arrangementDragging: draggingChoice == choice) {
+            guard interactionEnabled else { return }
+            if arranging { selection = choice }
+            else if available(choice) { activate(choice) }
+        }
+        // Moving pills must never repeatedly open and dismiss Quick Help.
+        .quickHelp(arranging ? "" : help(choice))
+        .disabled(!interactionEnabled || (!arranging && !available(choice)))
+        .overlay { StorageQuickLocationArrangeClick(title: choice.rawValue, enabled: interactionEnabled) {
+            if arranging { finish() } else { begin(choice) }
+        } }
+        .accessibilityHint(arranging ? "Drag or use Left and Right to change the order. Escape finishes." : "Swipe left for more locations. Right-click to arrange.")
+        .accessibilityAction(named: Text(arranging ? "Finish arranging Quick Locations" : "Arrange Quick Locations")) {
+            if arranging { finish() } else { begin(choice) }
+        }
+        .accessibilityActions {
+            if arranging {
+                Button("Move Earlier") { selection = choice; moveSelection(-1) }
+                Button("Move Later") { selection = choice; moveSelection(1) }
+            }
+        }
+        .onMoveCommand { direction in
+            guard arranging else { return }
+            selection = choice
+            if direction == .left { moveSelection(-1) }
+            else if direction == .right { moveSelection(1) }
+        }
+        .zIndex(draggingChoice == choice ? 1 : 0)
+        .transaction { if draggingChoice == choice { $0.animation = nil } }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 0) {
+                heading.fixedSize(horizontal: true, vertical: false)
+                GeometryReader { geometry in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        StorageQuickLocationRailLayout(viewportWidth: geometry.size.width) {
+                            ForEach(items) { choice in chip(choice) }
+                        }
+                        .background(NativeLayoutMarker("explorer-home-quick-locations-row"))
+                    }
+                    .overlay(alignment: .topLeading) {
+                        // Keep a real native slot in the row; paint the held
+                        // pill exactly once in a separate viewport layer.
+                        if let choice = draggingChoice, dragFaceWidth > 0 {
+                            let scale = StorageQuickLocationDragPose.scale(dragging: true, motionEnabled: motion.enabled)
+                            let lift = StorageQuickLocationDragPose.lift(dragging: true, motionEnabled: motion.enabled)
+                            let paintedWidth = dragFaceWidth * scale
+                            let center = StorageQuickLocationDragRouting.boundedCenter(dragCenterX,
+                                viewport: CGRect(origin: .zero, size: geometry.size), paintedWidth: paintedWidth)
+                            StorageQuickLocationChipFace(title: choice.rawValue, selected: true,
+                                symbol: choice.symbol, fillsAvailableWidth: true, highlighted: false, showsMarkers: false)
+                                .frame(width: dragFaceWidth, height: 28)
+                                .scaleEffect(scale)
+                                .frame(width: paintedWidth, height: 28 * scale)
+                                .background(NativeLayoutMarker("storage-quick-chip-dragging-" + choice.rawValue))
+                                .position(x: center, y: geometry.size.height / 2 - lift)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                                .transaction { $0.animation = nil }
+                        }
+                    }
+                }
+                .frame(height: 34)
+                .clipped()
+                .background(NativeLayoutMarker("explorer-home-quick-locations-viewport"))
+            }
+            .frame(height: 34)
+        }
+        .background {
+            if arranging {
+                StorageQuickLocationArrangementDismiss(finish: { finish() }, select: { selection = $0 },
+                    move: { choice, center, width, slot in
+                        guard arranging, interactionEnabled else { return }
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            if draggingChoice != choice { draggingChoice = choice }
+                            if dragCenterX != center { dragCenterX = center }
+                            if dragFaceWidth != width { dragFaceWidth = width }
+                        }
+                        if let slot, items.indices.contains(slot), items[slot] != choice {
+                            move(choice, to: items[slot])
+                        }
+                    }, drop: { finishDrag() })
+            }
+        }
+        .onExitCommand { if arranging { finish() } }
+        .onChange(of: interactionEnabled) { if !$0 { finish() } }
+        .onDisappear { finish() }
+    }
+}
+
+/// iPhone-style arrangement cues animate only paint, with no moving hit targets.
+struct StorageQuickLocationWiggle: ViewModifier {
+    let active: Bool
+    let phase: Double
+    static func angle(elapsed: TimeInterval, phase: Double, enabled: Bool) -> Double {
+        guard enabled, elapsed.isFinite, phase.isFinite else { return 0 }
+        return 1.25 * sin(elapsed * 2 * .pi / 0.34 + phase)
+    }
+    func body(content: Content) -> some View {
+        // One stable view identity even when the dragged item stops wiggling.
+        // Pausing instead of swapping the content avoids a glass re-render.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { timeline in
+            content.rotationEffect(.degrees(Self.angle(
+                elapsed: timeline.date.timeIntervalSinceReferenceDate, phase: phase, enabled: active)))
+        }
+    }
+}
+
+/// The 28-point painted pill has a 34-point reserved rail. A 10% lift pose
+/// fits that space without changing slot, scroll, hit or drag geometry.
+enum StorageQuickLocationDragPose {
+    static func scale(dragging: Bool, motionEnabled: Bool) -> CGFloat {
+        dragging && motionEnabled ? 1.10 : 1
+    }
+    static func lift(dragging: Bool, motionEnabled: Bool) -> CGFloat {
+        dragging && motionEnabled ? 1.25 : 0
+    }
+}
+
+/// A single clipped highlight over a compact control. No repeating shimmer,
+/// no effect on sizes or hit testing, and no native wash beneath the glow.
+struct ElephantoCompactHoverGlow: ViewModifier {
+    let active: Bool
+    let tint: Color
+    let radius: CGFloat
+    let marker: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+    private var motion = ElephantoMotion()
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if active && enabled {
+                Group {
+                    if radius == .infinity { paint(Capsule()) }
+                    else { paint(RoundedRectangle(cornerRadius: radius)) }
+                }
+                .background(NativeLayoutMarker(marker))
+                .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .animation(motion.feedback, value: active && enabled)
+    }
+
+    private func paint<S: InsettableShape>(_ shape: S) -> some View {
+        shape.fill(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.13 : 0.17),
+            tint.opacity(0.09), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay(shape.strokeBorder(tint, lineWidth: 1))
+    }
+}
+
+/// Use the existing native hover owner for compact labels and styles.
+struct ElephantoNativeCompactHoverGlow: ViewModifier {
+    let tint: Color
+    let radius: CGFloat
+    let marker: String
+    @Environment(\.elephantoControlHover) private var hover
+
+    func body(content: Content) -> some View {
+        content.modifier(ElephantoCompactHoverGlow(active: hover?.hovered == true,
+            tint: tint, radius: radius, marker: marker))
+    }
+}
+
+/// Shared graphic without an action, hover registration or additional native target.
+private struct StorageQuickLocationChipFace: View {
     let title: String
     let selected: Bool
-    var symbol: String? = nil
-    var fillsAvailableWidth = false
-    let action: () -> Void
+    let symbol: String?
+    let fillsAvailableWidth: Bool
+    let highlighted: Bool
+    var showsMarkers = true
     @Environment(\.colorScheme) private var scheme
     @Environment(\.elephantoAccentTheme) private var accentTheme
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
-    private var motion = ElephantoMotion()
-    @State private var hovered = false
-    private var highlighted: Bool { hovered && enabled && workspaceIsVisible }
     var body: some View {
-        KeyboardButton(action: action) {
             HStack(spacing: 5) {
                 if let symbol {
                     Image(systemName: symbol).accessibilityHidden(true)
-                        .background(NativeLayoutMarker("storage-quick-chip-icon-" + title))
+                        .background { if showsMarkers { NativeLayoutMarker("storage-quick-chip-icon-" + title) } }
                 }
                 Text(title)
             }
@@ -458,20 +1022,61 @@ struct StorageQuickLocationChip: View {
                 .background(accentTheme == .lime ? (selected ? accentTheme.fill(for: scheme) : highlighted ? accentTheme.subtleSurface(for: scheme) : Color.clear) : selected ? (highlighted ? Color(red: 0.10, green: 0.37, blue: 0.76) : Color(red: 0.06, green: 0.30, blue: 0.65))
                     : highlighted ? Color.blue.opacity(scheme == .dark ? 0.24 : 0.14) : Color.clear, in: Capsule())
                 .overlay(Capsule().strokeBorder(StorageWorkspacePalette.line(scheme), lineWidth: 1))
-                .background(NativeLayoutMarker("storage-quick-chip-painted-" + title))
+                .modifier(ElephantoCompactHoverGlow(active: highlighted && showsMarkers,
+                    tint: selected ? accentTheme.filledHoverBorder(for: scheme) : StorageWorkspacePalette.explorerAccent(accentTheme, scheme),
+                    radius: 14,
+                    marker: "storage-quick-chip-glow-" + title))
+                .background { if showsMarkers { NativeLayoutMarker("storage-quick-chip-painted-" + title) } }
+    }
+}
+
+/// Hover changes only the painted chip; reserved space keeps the row still.
+struct StorageQuickLocationChip: View {
+    let title: String
+    let selected: Bool
+    var symbol: String? = nil
+    var fillsAvailableWidth = false
+    var arrangementPhase: Double? = nil
+    var arrangementDragging = false
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var accentTheme
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
+    private var motion = ElephantoMotion()
+    @State private var hovered = false
+    private var highlighted: Bool { hovered && enabled && workspaceIsVisible && arrangementPhase == nil }
+    var body: some View {
+        KeyboardButton(action: action) {
+            StorageQuickLocationChipFace(title: title, selected: selected,
+                symbol: symbol, fillsAvailableWidth: fillsAvailableWidth, highlighted: highlighted)
+                .modifier(StorageQuickLocationWiggle(active: arrangementPhase != nil && !arrangementDragging &&
+                    enabled && workspaceIsVisible && motion.enabled, phase: arrangementPhase ?? 0))
+                .opacity(arrangementDragging ? 0 : 1)
+                .animation(nil, value: arrangementDragging)
         }
+        .customHoverMotion()
+        // KeyboardButton.customHoverHighlight(true) disables the native wash.
+        // Never re-enable that second paint layer in arrangement mode.
         .customHoverHighlight()
+        .maintainsHandCursorOnHover()
         .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 14)
         .keyboardControlLabel("Scan " + title + " in Storage Explorer")
         .accessibilityValue(selected ? "Selected" : "Not selected")
-        .scaleEffect(highlighted && motion.enabled ? 1.08 : 1)
+        .scaleEffect(highlighted && motion.enabled && arrangementPhase == nil ? 1.08 : 1)
         .animation(motion.enabled ? .easeInOut(duration: 0.18) : nil, value: highlighted)
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(StorageIntroHoverRegion(identifier: "storage-quick-chip-hover-" + title,
-            enabled: enabled && workspaceIsVisible) { hovered = $0 != nil })
+            enabled: enabled && workspaceIsVisible && arrangementPhase == nil) { hovered = $0 != nil })
         .background(NativeLayoutMarker("storage-quick-chip-slot-" + title))
         .background { if highlighted { NativeLayoutMarker("storage-quick-chip-highlight-" + title) } }
+        .background {
+            if selected && arrangementPhase != nil { NativeLayoutMarker("storage-quick-chip-arranged-selected-" + title) }
+        }
         .background(NativeLayoutMarker("storage-quick-chip-scale-" + title + (highlighted && motion.enabled ? "-grown" : "-rest")))
+        // The disabled hover region does not deliver an exit on every
+        // arrangement transition. Never resurrect a stale pre-drag hover.
+        .onChange(of: arrangementPhase != nil) { _ in hovered = false }
         .onChange(of: workspaceIsVisible) { if !$0 { hovered = false } }
         .onChange(of: enabled) { if !$0 { hovered = false } }
         .onDisappear { hovered = false }
@@ -791,12 +1396,24 @@ struct StorageWorkspaceScanStart: View {
     }
 }
 
+/// Magnetic paint uses normalized stationary tracking coordinates. The
+/// existing control's click, focus, hover lift and tilt remain unchanged.
+enum StorageIntroScanMagnet {
+    static func offset(at normalized: CGPoint?, enabled: Bool) -> CGSize {
+        guard enabled, let p = normalized, p.x.isFinite, p.y.isFinite else { return .zero }
+        let x = min(1, max(-1, 2 * p.x - 1))
+        let y = min(1, max(-1, 2 * p.y - 1))
+        return CGSize(width: 4 * x, height: 1.5 * y)
+    }
+}
+
 private struct StorageIntroScanButton: View {
     let cacheReview: Bool
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
     @Environment(\.storageWorkspaceIsVisible) private var visible
     @State private var hovered = false
+    @State private var magnet = CGSize.zero
     private var motion = ElephantoMotion()
     private var highlighted: Bool { hovered && enabled && visible }
     private var grows: Bool { highlighted && motion.enabled }
@@ -818,21 +1435,55 @@ private struct StorageIntroScanButton: View {
                 // As on the cards, the button owns the full zoom footprint at rest.
                 .scaleEffect(motion.enabled && !grows ? 1 / 1.08 : 1)
                 .animation(motion.enabled ? .easeInOut(duration: 0.18) : nil, value: highlighted)
+                .overlay(NativeLayoutMarker("storage-intro-scan-magnet-face-" + suffix).allowsHitTesting(false))
+                .offset(motion.enabled && enabled && visible ? magnet : .zero)
+                .animation(motion.enabled ? .spring(response: 0.25, dampingFraction: 1) : nil, value: magnet)
                 .contentShape(Rectangle())
         }
+        // This control owns its zoom/highlight; use the same hover state to
+        // lift and tilt its painted face once, without moving its hit area.
+        .customHoverMotion()
         .customHoverHighlight()
-        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 9)
+        .buttonStyle(StorageIntroScanHoverStyle(hovered: highlighted, suffix: suffix))
+        .elephantoClickableShape(cornerRadius: 9)
         .keyboardControlLabel(cacheReview ? "Scan cache folders" : "Scan large files and folders")
         .quickHelp(cacheReview ? "Measure cache folders before choosing what to clear." : "Measure the selected folder and show its files, with a map when enabled.")
         .background(StorageIntroHoverRegion(identifier: "storage-intro-scan-hover-" + suffix,
-            enabled: enabled && visible) { hovered = $0 != nil })
+            enabled: enabled && visible, reportsNormalizedLocation: true) { point in
+                hovered = point != nil
+                let next = StorageIntroScanMagnet.offset(at: point, enabled: enabled && visible && motion.enabled)
+                if magnet != next { magnet = next }
+            })
         .background {
             if highlighted { NativeLayoutMarker("storage-intro-scan-highlight-" + suffix) }
+            if magnet != .zero && grows { NativeLayoutMarker("storage-intro-scan-magnet-moving-" + suffix) }
         }
         .background(NativeLayoutMarker("storage-intro-scan-motion-" + suffix + (grows ? "-grown" : "-rest")))
-        .onChange(of: enabled) { if !$0 { hovered = false } }
-        .onChange(of: visible) { if !$0 { hovered = false } }
-        .onDisappear { hovered = false }
+        .onChange(of: enabled) { if !$0 { hovered = false; magnet = .zero } }
+        .onChange(of: visible) { if !$0 { hovered = false; magnet = .zero } }
+        .onChange(of: motion.enabled) { if !$0 { magnet = .zero } }
+        .onDisappear { hovered = false; magnet = .zero }
+    }
+}
+
+private struct StorageIntroScanHoverStyle: ButtonStyle {
+    let hovered: Bool
+    let suffix: String
+    @Environment(\.isEnabled) private var enabled
+    private var motion = ElephantoMotion()
+
+    func makeBody(configuration: Configuration) -> some View {
+        let state = ElephantoControlHover(hovered: hovered)
+        let pose = state.pose(enabled: enabled, motionEnabled: motion.enabled, pressedByStyle: configuration.isPressed)
+        return configuration.label
+            .elephantoControlFace(pressed: configuration.isPressed)
+            .environment(\.elephantoControlHover, state)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .overlay {
+                if pose.lift > 0 && pose.tilt > 0 {
+                    NativeLayoutMarker("storage-intro-scan-lift-tilt-" + suffix).allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -874,6 +1525,7 @@ private struct StorageHomeShortcutCard: View {
                 .animation(motion.enabled ? .easeInOut(duration: 0.18) : nil, value: highlighted)
                 .contentShape(Rectangle())
         }
+        .customHoverMotion()
         .customHoverHighlight()
         .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 14)
         .keyboardControlLabel(controlLabel)
@@ -1221,6 +1873,7 @@ struct StorageCachePage: View {
     var folderChooser: ((URL) -> URL?)? = nil
     var onWorkspaceStarted: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.elephantoAccentTheme) private var workspaceAccentTheme
     @Environment(\.elephantoQuickHelpEnabled) private var parentHelpEnabled
     @Environment(\.storageWorkspaceIsVisible) private var workspaceIsVisible
     @Environment(\.storageExplorerProgressScanner) private var configuredProgressScanner
@@ -1272,7 +1925,13 @@ struct StorageCachePage: View {
                         }
                             .frame(minWidth: 154)
                             .modifier(StorageWorkspaceControl(primary: tab == choice))
+                            .background(NativeLayoutMarker("workspace-tab-face-" + choice.rawValue))
+                            .modifier(ElephantoNativeCompactHoverGlow(
+                                tint: tab == choice ? workspaceAccentTheme.filledHoverBorder(for: scheme)
+                                    : StorageWorkspacePalette.explorerAccent(workspaceAccentTheme, scheme),
+                                radius: 9, marker: "workspace-tab-glow-" + choice.rawValue))
                     }
+                    .customHoverHighlight()
                     .onHorizontalMove { direction in tab = direction > 0 ? .cache : .explorer }
                     .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 9)
                     .keyboardControlLabel("Open " + choice.rawValue + " tab")
@@ -1351,24 +2010,53 @@ private struct ExplorerHeaderBackButton: View {
 
     var body: some View {
         let expanded = hovered && enabled
-        KeyboardButton(action: action) {
-            ExplorerIconSlideLabel(symbol: "house", caption: label,
-                captionWidth: expanded ? Self.expandedWidth - Self.collapsedWidth : 0,
-                height: 31, iconWidth: 22, iconSize: 14,
-                glyphMarker: "explorer-header-home-glyph", captionMarker: "explorer-header-back-caption")
-                .overlay(NativeLayoutMarker("explorer-header-back-icon").allowsHitTesting(false))
+        ExplorerCaptionSlideProgress(animatableData: expanded ? 1 : 0) { progress in
+            let reveal = (Self.expandedWidth - Self.collapsedWidth) * progress
+            return KeyboardButton(action: action) {
+                ExplorerIconSlideLabel(symbol: "house", caption: label,
+                    captionWidth: reveal, height: 31, iconWidth: 22, iconSize: 14,
+                    glyphMarker: "explorer-header-home-glyph", captionMarker: "explorer-header-back-caption",
+                    highlighted: expanded)
+                    .overlay(NativeLayoutMarker("explorer-header-back-icon").allowsHitTesting(false))
+            }
+            // Use the same stable hover owner for the explicit fill and the shared
+            // control pose. Do not depend on the separately resized keyboard anchor.
+            .customHoverHighlight()
+            .customHoverMotion()
+            .maintainsHandCursorOnHover()
+            .buttonStyle(ExplorerHeaderBackHoverStyle(hovered: expanded))
+            .elephantoClickableShape(cornerRadius: 8)
+            .keyboardControlLabel(label)
+            .frame(width: Self.collapsedWidth + reveal)
+            .background(StorageIntroHoverRegion(identifier: "explorer-header-back-hover", enabled: enabled, slidesCaption: true) {
+                hovered = $0 != nil
+            })
+            .frame(width: Self.expandedWidth, alignment: .trailing)
         }
-        .customHoverHighlight()
-        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 8)
-        .keyboardControlLabel(label)
-        .background(StorageIntroHoverRegion(identifier: "explorer-header-back-hover", enabled: enabled) {
-            hovered = $0 != nil
-        })
-        // The right edge stays put. The house leads the label inside the same clickable surface.
-        .frame(width: Self.expandedWidth, alignment: .trailing)
-        .animation(motion.feedback, value: expanded)
+        .animation(motion.captionSlide, value: expanded)
         .onChange(of: enabled) { if !$0 { hovered = false } }
         .onDisappear { hovered = false }
+    }
+}
+
+/// Apply the common 5-degree tilt and 1.5-point lift to the painted button
+/// while keeping its native hit area, highlight and caption layout independent.
+private struct ExplorerHeaderBackHoverStyle: ButtonStyle {
+    let hovered: Bool
+    @Environment(\.isEnabled) private var enabled
+    private var motion = ElephantoMotion()
+
+    func makeBody(configuration: Configuration) -> some View {
+        let state = ElephantoControlHover(hovered: hovered)
+        let pose = state.pose(enabled: enabled, motionEnabled: motion.enabled, pressedByStyle: configuration.isPressed)
+        return configuration.label
+            .elephantoControlFace(pressed: configuration.isPressed)
+            .environment(\.elephantoControlHover, state)
+            .overlay {
+                if pose.lift > 0 && pose.tilt > 0 {
+                    NativeLayoutMarker("explorer-header-back-lift-tilt").allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -1474,6 +2162,10 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
     var mapStart: Double?
     var mapEnd: Double?
     var mapDepth = -1
+    /// Presentation-only provenance from a measured app bundle or recognized
+    /// model owner; never inferred from an unmeasured/synthetic map label.
+    var appIconIdentity: LargeReviewTrash.Identity? = nil
+    var modelIconStore: String? = nil
 
     /// A chart aggregate can reveal a real measured row without creating a
     /// synthetic selectable folder for its display-only hierarchy.
@@ -1487,6 +2179,7 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
             var target: String?
             var modifiedAt: Date?
             var isDirectory = false
+            var appIconIdentity: LargeReviewTrash.Identity?
             var children: [String: Branch] = [:]
         }
         let tree = Branch()
@@ -1506,6 +2199,7 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
             branch.target = item.id
             branch.modifiedAt = item.modifiedAt
             branch.isDirectory = item.isDirectory
+            branch.appIconIdentity = item.mapAppIconIdentity
         }
         func node(_ branch: Branch, path: String, name: String, depth: Int, tone: Int) -> Self {
             let sorted = branch.children.sorted { $0.key < $1.key }
@@ -1526,7 +2220,7 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
             let hiddenBranch = depth > 0 && (name.hasPrefix(".") || name == "Library")
             return Self(id: path, name: name, bytes: bytes, target: branch.target, tone: tone,
                         children: children, modifiedAt: branch.modifiedAt, hidden: hiddenBranch,
-                        isDirectory: branch.isDirectory || !children.isEmpty)
+                        isDirectory: branch.isDirectory || !children.isEmpty, appIconIdentity: branch.appIconIdentity)
         }
         tree.measured = max(0, totalBytes)
         func colored(_ node: Self, tone: Int, hidden: Bool = false) -> Self {
@@ -1550,10 +2244,11 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
         if let models = snapshot.modelInventory {
             let grouped = Dictionary(grouping: models.models, by: \.store)
             var children = grouped.keys.sorted().map { store in
+                let owningStore = AIModelInventory.owningApplicationName(for: store) == nil ? nil : store
                 var leaves = grouped[store, default: []].map { model in
                     StorageMapNode(id: model.id, name: model.name,
                         bytes: models.exclusiveStoreBytes == nil ? (model.exclusiveBytes ?? model.bytes) : models.exclusiveModelBytes[model.id, default: 0],
-                        target: model.id, modelColorKey: model.id)
+                        target: model.id, modelColorKey: model.id, modelIconStore: owningStore)
                 }
                 if models.sharedModelBytesByStore[store, default: 0] > 0 {
                     leaves.append(StorageMapNode(id: path + "/.ai-shared-models/" + store,
@@ -1562,7 +2257,7 @@ struct StorageMapNode: Identifiable, Sendable, Equatable {
                 let storeID = path + "/.ai-store/" + store
                 return StorageMapNode(id: storeID, name: store,
                     bytes: (models.exclusiveStoreBytes ?? models.storeBytes)[store, default: 0], children: leaves,
-                    modelColorKey: storeID)
+                    modelColorKey: storeID, modelIconStore: owningStore)
             }
             if models.sharedStoreBytes > 0 {
                 children.append(StorageMapNode(id: path + "/.ai-shared-stores", name: "Shared across model stores",
@@ -2376,6 +3071,18 @@ final class StorageMapPointerActivation {
     }
 }
 
+/// Interpolate only one bounded scalar, not the intrinsic label width and
+/// trailing alignment independently. Lay out all child geometry at that sample.
+/// Nested control-specific feedback still owns its own lift/tilt animation.
+struct ExplorerCaptionSlideProgress<Content: View>: View, Animatable {
+    var animatableData: CGFloat
+    let content: (CGFloat) -> Content
+
+    var body: some View {
+        content(min(1, max(0, animatableData))).transaction { $0.animation = nil }
+    }
+}
+
 /// A fixed trailing edge lets the glyph travel left with the opening caption.
 /// Keep the same label mounted through entry, reversal and exit.
 struct ExplorerSlideCaption: View {
@@ -2408,6 +3115,7 @@ private struct ExplorerIconSlideLabel: View {
     let iconSize: CGFloat
     let glyphMarker: String
     let captionMarker: String
+    var highlighted = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.elephantoAccentTheme) private var theme
 
@@ -2427,8 +3135,16 @@ private struct ExplorerIconSlideLabel: View {
         .fixedSize(horizontal: true, vertical: false)
         .clipped()
         .elephantoBalancedGlass(tint: accent, radius: 8, surface: .control)
-        .background(accent.opacity(0.07), in: shape)
-        .overlay(shape.strokeBorder(StorageWorkspacePalette.explorerEdge(scheme)))
+        .background {
+            shape.fill(accent.opacity(highlighted ? 0.13 : 0.07))
+        }
+        .overlay(shape.strokeBorder(highlighted ? accent : StorageWorkspacePalette.explorerEdge(scheme))
+            .allowsHitTesting(false))
+        .overlay {
+            if highlighted {
+                NativeLayoutMarker("explorer-header-back-hover-fill").allowsHitTesting(false)
+            }
+        }
         .contentShape(shape)
     }
 }
@@ -2442,22 +3158,24 @@ struct ExplorerMapResetButton: View {
 
     var body: some View {
         let expanded = hovered && enabled && visible
-        KeyboardButton(action: action) {
-            ExplorerIconSlideLabel(symbol: "scope", caption: "Reset map", captionWidth: expanded ? 68 : 0,
-                height: 26, iconWidth: 14, iconSize: 12,
-                glyphMarker: "storage-map-reset-glyph-scope", captionMarker: "storage-map-reset-label")
-                .overlay(NativeLayoutMarker("storage-map-home-icon").allowsHitTesting(false))
+        ExplorerCaptionSlideProgress(animatableData: expanded ? 1 : 0) { progress in
+            let reveal = 68 * progress
+            return KeyboardButton(action: action) {
+                ExplorerIconSlideLabel(symbol: "scope", caption: "Reset map", captionWidth: reveal,
+                    height: 26, iconWidth: 14, iconSize: 12,
+                    glyphMarker: "storage-map-reset-glyph-scope", captionMarker: "storage-map-reset-label")
+                    .overlay(NativeLayoutMarker("storage-map-home-icon").allowsHitTesting(false))
+            }
+            .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 8)
+            .keyboardControlLabel("Return to scanned folder map")
+            .quickHelp("Return to scanned folder")
+            .frame(width: 26 + reveal)
+            .background(StorageIntroHoverRegion(identifier: "storage-map-reset-hover", enabled: enabled && visible, slidesCaption: true) {
+                hovered = $0 != nil
+            })
+            .frame(width: 94, alignment: .trailing)
         }
-        .buttonStyle(.plain).elephantoClickableShape(cornerRadius: 8)
-        .keyboardControlLabel("Return to scanned folder map")
-        .quickHelp("Return to scanned folder")
-        .background(StorageIntroHoverRegion(identifier: "storage-map-reset-hover", enabled: enabled && visible) {
-            hovered = $0 != nil
-        })
-        // Reserve the label space outside the button. Only visible content accepts
-        // clicks as the recenter icon moves left and the label opens under the pointer.
-        .frame(width: 94, alignment: .trailing)
-        .animation(motion.feedback, value: expanded)
+        .animation(motion.captionSlide, value: expanded)
         .onChange(of: enabled && visible) { if !$0 { hovered = false } }
         .onDisappear { hovered = false }
     }
@@ -2980,6 +3698,29 @@ struct StorageSunburstView: View {
             }
         }.overlay(NativeLayoutMarker("storage-map-canvas-layout").allowsHitTesting(false))
     }
+    private func detailSymbol(for node: StorageMapNode) -> some View {
+        let symbol = StorageMapInfoSymbol.name(for: node, home: homeRoot)
+        return Image(systemName: symbol)
+            .font(.system(size: 12)).foregroundStyle(itemColor(node)).frame(width: 16, height: 16)
+            .background(NativeLayoutMarker("storage-map-footer-symbol-" + symbol))
+    }
+
+    @ViewBuilder private func detailArtwork(for node: StorageMapNode) -> some View {
+        if !cacheMode, let store = node.modelIconStore {
+            AIModelStoreRowIcon(store: store, modelID: node.id, tint: itemColor(node),
+                width: 16, height: 16, markerPrefix: "storage-map-model")
+        } else if !cacheMode, let identity = node.appIconIdentity,
+                  node.isDirectory, node.target == node.id, node.id.hasPrefix("/") {
+            ExplorerNativeItemIcon(url: URL(fileURLWithPath: node.id, isDirectory: true),
+                identity: identity, kind: .appBundle, marker: "storage-map-app-artwork-",
+                width: 16, height: 16) {
+                detailSymbol(for: node)
+            }
+        } else {
+            detailSymbol(for: node)
+        }
+    }
+
     private var details: some View {
         let node = hovered ?? highlightedPath.flatMap { $0 == current.id ? current : drawing.nodes[$0] }
         return VStack(alignment: .leading, spacing: 4) {
@@ -3014,10 +3755,10 @@ struct StorageSunburstView: View {
                 }
             } else if let node {
                 HStack(spacing: 6) {
-                    Image(systemName: StorageMapInfoSymbol.name(for: node, home: homeRoot))
-                        .font(.system(size: 12)).foregroundStyle(itemColor(node)).frame(width: 16, height: 16)
-                        .background(NativeLayoutMarker("storage-map-footer-symbol-" + StorageMapInfoSymbol.name(for: node, home: homeRoot)))
+                    detailArtwork(for: node)
+                        .frame(width: 16, height: 16)
                         .overlay(NativeLayoutMarker("storage-map-detail-icon").allowsHitTesting(false))
+                        .allowsHitTesting(false).accessibilityHidden(true)
                     Text(node.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                 }
                 HStack(spacing: 8) {
@@ -3346,6 +4087,7 @@ struct ExplorerActionStyle: ButtonStyle {
             .modifier(StorageWorkspaceControl(primary: primary || destructiveTint != nil,
                 primaryTint: destructiveTint,
                 horizontalPadding: quiet ? 8 : 12, explorerAction: true, quiet: quiet))
+            .elephantoControlFace(pressed: configuration.isPressed)
             .brightness(configuration.isPressed ? -0.08 : 0)
     }
 }
@@ -3374,7 +4116,9 @@ struct StorageWorkspaceControl: ViewModifier {
     var quiet = false
     @State private var hovered = false
 
-    private var highlighted: Bool { explorerAction && enabled && hovered }
+    @Environment(\.elephantoControlHover) private var controlHover
+    private var motion = ElephantoMotion()
+    private var highlighted: Bool { explorerAction && enabled && (controlHover?.hovered ?? hovered) }
     private var accent: Color { StorageWorkspacePalette.explorerAccent(accentTheme, scheme) }
     private var usesLime: Bool { accentTheme == .lime && primaryTint == nil }
     private var labelColor: Color {
@@ -3428,7 +4172,8 @@ struct StorageWorkspaceControl: ViewModifier {
             .contentShape(shape)
         if explorerAction {
             label.overlay(shape.fill(.white.opacity(primary && highlighted ? 0.13 : 0)).allowsHitTesting(false))
-                .onHover { hovered = $0 && enabled }
+                .animation(motion.feedback, value: highlighted)
+                .onHover { if controlHover == nil { hovered = $0 && enabled } }
         } else {
             label
         }

@@ -259,6 +259,7 @@ struct ElephantoPolicyReader: View {
             }
         }
         .frame(width: 720, height: 640)
+        .environment(\.elephantoNativeModalHoverScope, true)
         .environment(\.elephantoNeutralDarkActions, true)
         .elephantoAlert("Unable to Save Policy", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }
@@ -282,13 +283,16 @@ struct ElephantoEULAAcceptanceView: View {
                     HStack(spacing: 10) {
                         KeyboardButton("Save PDF", systemImage: "square.and.arrow.down") {
                             do { try PolicyPDFExport.save(document) } catch { saveError = error.localizedDescription }
-                        }.buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
-                            .controlSize(.small).consistentControlBorder()
+                        }.customHoverHighlight()
+                            .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "license-save-pdf-hover"))
+                            .elephantoKeyboardFocusable().controlSize(.small).consistentControlBorder()
                         KeyboardButton("Privacy Policy", systemImage: ElephantoPolicy.privacy.symbol) { policyToReview = .privacy }
-                            .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
+                            .customHoverHighlight()
+                            .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "license-privacy-hover")).elephantoKeyboardFocusable()
                             .controlSize(.small).consistentControlBorder()
                         KeyboardButton("Support Policy", systemImage: ElephantoPolicy.support.symbol) { policyToReview = .support }
-                            .buttonStyle(ElephantoSecondaryButtonStyle()).elephantoKeyboardFocusable()
+                            .customHoverHighlight()
+                            .buttonStyle(ElephantoSecondaryButtonStyle(shinyHoverMarker: "license-support-hover")).elephantoKeyboardFocusable()
                             .controlSize(.small).consistentControlBorder()
                         Spacer()
                     }
@@ -311,7 +315,8 @@ struct ElephantoEULAAcceptanceView: View {
                     .overlay(NativeLayoutMarker("eula-consent-row").allowsHitTesting(false))
                     HStack {
                         KeyboardButton("Decline & Quit", systemImage: "xmark", action: decline)
-                            .buttonStyle(ElephantoDialogActionStyle(prominent: false))
+                            .customHoverHighlight()
+                            .buttonStyle(ElephantoDialogActionStyle(prominent: false, shinyHoverMarker: "license-decline-hover"))
                             .elephantoKeyboardFocusable().keyboardShortcut(.cancelAction)
                             .disabled(review.agrees)
                         Spacer()
@@ -327,8 +332,9 @@ struct ElephantoEULAAcceptanceView: View {
                             guard let data = review.receipt(document: document) else { return }
                             accept(data)
                         }
-                        .buttonStyle(ElephantoDialogActionStyle(prominent: true)).elephantoKeyboardFocusable()
-                        .keyboardShortcut(.defaultAction).disabled(!review.canAccept)
+                        .customHoverHighlight()
+                        .buttonStyle(ElephantoDialogActionStyle(prominent: true, shinyHoverMarker: "license-accept-hover"))
+                        .elephantoKeyboardFocusable().keyboardShortcut(.defaultAction).disabled(!review.canAccept)
                         .accessibilityIdentifier("accept-eula")
                     }
                 }.padding(.horizontal, 20).padding(.vertical, 14)
@@ -341,6 +347,7 @@ struct ElephantoEULAAcceptanceView: View {
             }
         }
         .frame(width: 760, height: 650)
+        .environment(\.elephantoNativeModalHoverScope, true)
         .environment(\.elephantoNeutralDarkActions, true)
         .sheet(item: $policyToReview) { policy in
             ElephantoPolicyReader(policy: policy) { policyToReview = nil }

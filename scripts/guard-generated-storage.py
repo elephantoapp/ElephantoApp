@@ -2,13 +2,15 @@
 """Bound Elephanto generation without touching live jobs.
 
 check: report current usage and refuse new work above budget.
-run -- COMMAND: preflight, then monitor only the process group we start.
+run -- COMMAND: retire eligible completed QA compiler caches to reach the 45 GB
+startup target, then monitor only the process group we start.
 qa-run -- COMMAND: reclaim older registered QA compiler caches when necessary,
-then monitor the owned command. Release runs use run.
+then monitor the owned command. Release runs use run with the same startup target.
 All sizes are decimal GB. This is a sampled guard, not a filesystem quota.
 """
 import argparse
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 import fcntl
 import json
 import os
@@ -26,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GB = 1_000_000_000
 MAX_ARTIFACT_BYTES = 50 * GB
 QA_ARTIFACT_TARGET = 45 * GB
+DEFAULT_QA_COMPILE_GROWTH = 5 * GB
 QA_COMPILER_CACHES = (
     'Build/Intermediates.noindex',
     'Index.noindex',
@@ -34,8 +37,9 @@ QA_COMPILER_CACHES = (
     'SDKStatCaches.noindex',
 )
 QA_PROTECTED_SUFFIXES = (
-    '.app', '.dmg', '.dSYM', '.xcarchive', '.xcresult', '.xctest',
+    '.app', '.dmg', '.dsym', '.xcarchive', '.xcresult', '.xctest',
     '.xctestrun', '.xcodeproj', '.zip', '.tar', '.tgz', '.gz',
+    '.png', '.heic', '.jpg', '.jpeg', '.mov', '.mp4', '.log',
 )
 MIN_FREE_BYTES = 100 * GB
 MAX_COMMAND_GROWTH_BYTES = 10 * GB
@@ -185,7 +189,9 @@ def contains_qa_evidence(cache):
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
-                if entry.name == '.git' or entry.name.endswith(QA_PROTECTED_SUFFIXES):
+                if (entry.name == '.git'
+                        or entry.name.casefold() in {'evidence', 'receipts', 'screenshots', 'receipt.json'}
+                        or entry.name.lower().endswith(QA_PROTECTED_SUFFIXES)):
                     return True
                 if entry.is_dir(follow_symlinks=False):
                     if entry.stat(follow_symlinks=False).st_dev != device:
@@ -194,11 +200,88 @@ def contains_qa_evidence(cache):
     return False
 
 
-def retire_finished_qa_caches(scratch, active):
+def path_aliases(path):
+    physical = str(path)
+    return {physical, physical.removeprefix('/private') if physical.startswith('/private/tmp/') else physical}
+
+
+def qa_cache_confirmed_idle(folder, cache):
+    """The managed lock is necessary but not sufficient: a manually resumed
+    build may hold an enrolled cache. Inspect only this validated cache with
+    lsof, after a supplemental argv check; never print process details."""
+    try:
+        commands = subprocess.check_output(
+            ['/bin/ps', '-Aww', '-o', 'command='], text=True, timeout=3)
+        if any(candidate in commands for candidate in path_aliases(folder)):
+            return False
+        handles = subprocess.run(['/usr/sbin/lsof', '-nP', '-F', 'p', '+D', str(cache)],
+                                 capture_output=True, timeout=8,
+                                 env={**os.environ, 'LC_ALL': 'C'})
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return False
+    # lsof reports no matches as exit 1. Warnings/errors, any matching
+    # output, or another exit code are not proof of inactivity.
+    return handles.returncode == 1 and not handles.stdout and not handles.stderr
+
+
+def qa_pinned_products(scratch, command):
+    """Keep any managed artifact named in this invocation (including xctestrun
+    and exact app paths), plus the explicit --qa-build-id pinned separately."""
+    protected = set()
+    for alias in path_aliases(scratch):
+        pattern = re.compile(re.escape(alias) + r'/([A-Za-z0-9][A-Za-z0-9_-]{0,79})(?=/|$|["\s])')
+        for argument in command:
+            protected.update(scratch / match[1] for match in pattern.finditer(argument))
+    return protected
+
+
+def qa_xcode_action(command):
+    args = list(command)
+    if args and Path(args[0]).name == 'xcrun':
+        args.pop(0)
+        while args and args[0].startswith('-'):
+            option = args.pop(0)
+            if option in ('--sdk', '-sdk', '--toolchain', '-toolchain') and args:
+                args.pop(0)
+            elif option not in ('--run', '-r'):
+                return None
+    if not args or Path(args[0]).name != 'xcodebuild':
+        return None
+    values = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-destination',
+              '-derivedDataPath', '-resultBundlePath', '-xctestrun', '-sdk', '-arch', '-xcconfig',
+              '-toolchain', '-packagePath', '-testPlan', '-jobs', '-parallel-testing-enabled'}
+    actions = set()
+    options = iter(args[1:])
+    for arg in options:
+        if arg in values:
+            next(options, None)
+        elif arg in {'-dry-run', '-showBuildSettings', '-showdestinations', '-list', '-version'}:
+            return 'read-only'
+        elif arg in {'build', 'build-for-testing', 'test', 'analyze', 'archive', 'test-without-building'}:
+            actions.add(arg)
+    if actions - {'test-without-building'}:
+        return 'compile'
+    if 'test-without-building' in actions:
+        return 'reuse'
+    # Do not guess the action hidden inside unknown wrappers or option sets.
+    return None
+
+
+def qa_growth_bytes(value):
+    try:
+        gb = Decimal(value)
+        if not gb.is_finite() or not 0 <= gb <= Decimal(MAX_COMMAND_GROWTH_BYTES) / GB:
+            raise InvalidOperation
+        return int((gb * GB).to_integral_value(rounding='ROUND_CEILING'))
+    except (InvalidOperation, ValueError):
+        raise argparse.ArgumentTypeError('QA growth forecast must be 0 through 10 decimal GB') from None
+
+
+def retire_finished_qa_caches(scratch, protected, *, current, target):
     """Trim only generated caches from explicitly enrolled, finished QA builds."""
     completed = []
     for folder in scratch.iterdir():
-        if folder == active or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', folder.name):
+        if folder in protected or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', folder.name):
             continue
         marker = folder / '.qa-build-finished'
         try:
@@ -216,20 +299,23 @@ def retire_finished_qa_caches(scratch, active):
                 qa_directory(cache)
             except (FileNotFoundError, StorageLimit):
                 continue
-            if contains_qa_evidence(cache):
+            if contains_qa_evidence(cache) or not qa_cache_confirmed_idle(folder, cache):
                 continue
+            qa_directory(cache)
             if not shutil.rmtree.avoids_symlink_attacks:
                 raise StorageLimit('This Python cannot safely remove a directory tree')
             shutil.rmtree(cache)
             removed.append(str(cache))
         if removed:
             print('Elephanto QA cache retirement: ' + json.dumps(removed), file=sys.stderr, flush=True)
-            if inventory(enforce_artifact_limit=False)['allocatedBytes'] <= QA_ARTIFACT_TARGET:
+            current = inventory(enforce_artifact_limit=False)['allocatedBytes']
+            if current <= target:
                 break
+    return current
 
 
 @contextmanager
-def qa_preflight(build_id):
+def qa_preflight(build_id, expected_growth=0, command=()):
     build = ROOT / 'build'
     qa_directory(build, create=True)
     scratch = build / 'qa-scratch'
@@ -242,15 +328,31 @@ def qa_preflight(build_id):
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise StorageLimit('Another native QA command owns the managed QA scratch space') from error
+            raise StorageLimit('Another guarded generation or native QA command owns the managed QA scratch space') from error
         active = scratch / build_id if build_id else None
         marker = None
         if active:
             qa_directory(active, create=True)
             marker = active / '.qa-build-finished'
-        before = inventory(enforce_artifact_limit=False)
-        if before['allocatedBytes'] > QA_ARTIFACT_TARGET:
-            retire_finished_qa_caches(scratch, active)
+        protected = qa_pinned_products(scratch, command)
+        if active is not None:
+            protected.add(active)
+        allocated = inventory(enforce_artifact_limit=False)['allocatedBytes']
+        if allocated + expected_growth > QA_ARTIFACT_TARGET:
+            allocated = retire_finished_qa_caches(
+                scratch, protected, current=allocated, target=QA_ARTIFACT_TARGET - expected_growth)
+        projected = allocated + expected_growth
+        print('Elephanto QA projection: ' + json.dumps({
+            'allocatedBytes': allocated, 'expectedGrowthBytes': expected_growth,
+            'projectedBytes': projected, 'softTargetBytes': QA_ARTIFACT_TARGET,
+            'hardCapBytes': MAX_ARTIFACT_BYTES, 'softTargetMet': projected <= QA_ARTIFACT_TARGET,
+        }), file=sys.stderr, flush=True)
+        if allocated > QA_ARTIFACT_TARGET:
+            raise StorageLimit(f'Generated use is {allocated / GB:.2f} GB after eligible cache retirement; '
+                               f'new work must start at or below {QA_ARTIFACT_TARGET / GB:.0f} GB')
+        if projected >= MAX_ARTIFACT_BYTES:
+            raise StorageLimit(f'Projected QA use is {projected / GB:.2f} GB after eligible cache retirement; '
+                               f'budget is {MAX_ARTIFACT_BYTES / GB:.0f} GB')
         if marker:
             # Reopening a previous build protects it throughout this command.
             marker.unlink(missing_ok=True)
@@ -310,6 +412,10 @@ def main(argv=None):
     parser.add_argument('--termination-grace-seconds', type=float, default=5,
                         help='Owned child shutdown grace (0 < seconds <= 20); default 5, opt in to 20 for nested shutdown')
     parser.add_argument('--qa-build-id', help='Enroll this QA build directory for later compiler-cache retirement')
+    parser.add_argument('--qa-expected-growth-gb', type=qa_growth_bytes, metavar='GB',
+                        help='qa-run only: declare wrapper compile growth (decimal GB, 0–10); direct Xcode compiles default to 5')
+    parser.add_argument('--expected-growth-gb', type=qa_growth_bytes, metavar='GB',
+                        help='run only: measured packaging or other generation growth (decimal GB, 0–10)')
     parser.add_argument('mode', choices=['check', 'free', 'run', 'qa-run'])
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -320,8 +426,15 @@ def main(argv=None):
         parser.error(args.mode + ' requires -- COMMAND')
     if args.qa_build_id and (args.mode != 'qa-run' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', args.qa_build_id)):
         parser.error('--qa-build-id requires qa-run and a simple folder name')
+    if args.qa_expected_growth_gb is not None and args.mode != 'qa-run':
+        parser.error('--qa-expected-growth-gb requires qa-run')
+    if args.expected_growth_gb is not None and args.mode != 'run':
+        parser.error('--expected-growth-gb requires run')
     if args.mode in ('check', 'free') and command:
         parser.error('Preflight modes do not run commands')
+    xcode_action = qa_xcode_action(command) if args.mode == 'qa-run' else None
+    if xcode_action in ('reuse', 'read-only') and args.qa_expected_growth_gb:
+        parser.error('Recognized Xcode reuse/read-only commands require a zero QA growth forecast')
     try:
         if args.mode == 'check':
             inventory()
@@ -332,9 +445,13 @@ def main(argv=None):
             print(f'Elephanto storage reserve: {available / GB:.2f} GB available; minimum {MIN_FREE_BYTES / GB:.0f} GB')
             return 0
         if args.mode == 'qa-run':
-            with qa_preflight(args.qa_build_id):
+            growth = args.qa_expected_growth_gb
+            if growth is None:
+                growth = DEFAULT_QA_COMPILE_GROWTH if xcode_action == 'compile' else 0
+            with qa_preflight(args.qa_build_id, growth, command):
                 return run_guarded(command, args.termination_grace_seconds)
-        return run_guarded(command, args.termination_grace_seconds)
+        with qa_preflight(None, args.expected_growth_gb or 0, command):
+            return run_guarded(command, args.termination_grace_seconds)
     except (StorageLimit, OSError, subprocess.SubprocessError) as error:
         print('error: Elephanto generation stopped: ' + str(error) +
               '. Keep DMGs, source, backups and current QA evidence. Review generated leftovers before another run; do not auto-retry or raise limits without review.', file=sys.stderr)

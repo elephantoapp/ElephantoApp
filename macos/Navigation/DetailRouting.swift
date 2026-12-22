@@ -348,6 +348,8 @@ extension RemindersContentView {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .customHoverHighlight()
+                .buttonStyle(ElephantoHeaderActionButtonStyle(shinyHoverMarker: "detail-header-now-hover"))
                 .disabled(controller.isWorking || !controller.selectedScheduleCanRunManually)
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel(controller.selectedPlanIsWorking ? "Running" : "Elephanto Now")
@@ -363,6 +365,8 @@ extension RemindersContentView {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                .customHoverHighlight()
+                .buttonStyle(ElephantoHeaderActionButtonStyle(shinyHoverMarker: "detail-header-logs-hover"))
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel("Logs")
                 .quickHelp("Open Elephanto logs.")
@@ -398,6 +402,8 @@ extension RemindersContentView {
                     Label { Text(controller.selectedPlanIsWorking ? "Running" : "Now").font(ElephantoHeaderActionButtonStyle.titleFont) } icon: { Image(systemName: "play") }
                         .lineLimit(1)
                 }
+                .customHoverHighlight()
+                .buttonStyle(ElephantoHeaderActionButtonStyle(shinyHoverMarker: "detail-header-now-hover"))
                 .disabled(controller.isWorking || !controller.selectedScheduleCanRunManually)
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel(controller.selectedPlanIsWorking ? "Running" : "Elephanto Now")
@@ -411,6 +417,8 @@ extension RemindersContentView {
                     Label { Text("Logs").font(ElephantoHeaderActionButtonStyle.titleFont) } icon: { Image(systemName: "doc.text.magnifyingglass") }
                         .lineLimit(1)
                 }
+                .customHoverHighlight()
+                .buttonStyle(ElephantoHeaderActionButtonStyle(shinyHoverMarker: "detail-header-logs-hover"))
                 .elephantoKeyboardFocusable()
                 .keyboardControlLabel("Logs")
                 .quickHelp("Open Elephanto logs.")

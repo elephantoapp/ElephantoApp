@@ -221,8 +221,15 @@ private final class SyncModeButtonCell: NSButtonCell {
                 y: controlView.isFlipped ? card.minY + y : card.maxY - y - height,
                 width: max(0, width), height: max(0, height))
         }
-        if let image = (controlView as? NSButton)?.image {
-            drawImage(image, withFrame: fromTop(x: 8, y: 8, width: 16, height: 16), in: controlView)
+        let button = controlView as? SyncModeButton
+        let symbolFrame = fromTop(x: 8, y: 8, width: 16, height: 16)
+        // The chosen symbol already has its own motion. Keep it independent of hover.
+        if motionElapsed != nil, let image = button?.image {
+            drawImage(image, withFrame: symbolFrame, in: controlView)
+        }
+        let ink = button?.beginHeaderDrawing()
+        if motionElapsed == nil, let image = button?.image {
+            drawImage(image, withFrame: symbolFrame, in: controlView)
         }
         let titleStyle = NSMutableParagraphStyle(); titleStyle.lineBreakMode = .byTruncatingTail
         (motionMode.title as NSString).draw(in: fromTop(x: 29, y: 8, width: card.width - 54, height: 18),
@@ -230,6 +237,7 @@ private final class SyncModeButtonCell: NSButtonCell {
                 .foregroundColor: titleInk, .paragraphStyle: titleStyle])
         choiceMark?.draw(in: fromTop(x: card.width - 21, y: 9, width: 14, height: 14),
             from: .zero, operation: .sourceOver, fraction: 1)
+        ink?.restoreGState()
         let descriptionStyle = NSMutableParagraphStyle(); descriptionStyle.lineBreakMode = .byWordWrapping
         (SyncModeSelectorView.choiceDescription(for: motionMode) as NSString).draw(
             with: fromTop(x: 6, y: 36, width: card.width - 12, height: card.height - 36),
@@ -258,9 +266,14 @@ private final class SyncModeButtonCell: NSButtonCell {
 private final class SyncModeButton: NSButton {
     var keyboardNavigationActive = false
     private let pointerFeedback = KeyboardOutlineView()
+    let hoverMotion = ElephantoNativeHoverMotion()
     // NSButton can be flipped even though the selector drawing the track is not.
     private var pointerRow: NSRect {
         SyncModeSelectorView.choiceRowRect(in: bounds, flipped: isFlipped)
+    }
+
+    func beginHeaderDrawing() -> CGContext? {
+        hoverMotion.beginDrawing(self, in: pointerRow)
     }
 
     /// Match the shared control hover/cursor treatment without intercepting the
@@ -273,6 +286,10 @@ private final class SyncModeButton: NSButton {
         pointerFeedback.drawsKeyboardFocus = false
         pointerFeedback.pointerCornerRadius = ElephantoChoiceMetrics.cornerRadius
         pointerFeedback.pointerFeedbackEnabled = isEnabled
+        pointerFeedback.onPointerMotion = { [weak self] inside, pressed in
+            guard let self else { return }
+            self.hoverMotion.update(self, hovered: inside, pressed: pressed)
+        }
         addSubview(pointerFeedback)
     }
     func updatePointerFeedbackFrame() {
@@ -282,6 +299,7 @@ private final class SyncModeButton: NSButton {
     override var isEnabled: Bool {
         didSet {
             pointerFeedback.pointerFeedbackEnabled = isEnabled
+            if !isEnabled { hoverMotion.reset(self) }
             window?.invalidateCursorRects(for: self)
         }
     }
@@ -473,12 +491,13 @@ final class SyncModeSelectorView: NSView {
         let allowed = window != nil && motionAllowed &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
             !motionTestHost
+        for button in buttons { button.hoverMotion.motionAllowed = allowed }
         guard allowed else {
             motionTimer?.invalidate()
             motionTimer = nil
             for button in buttons {
                 (button.cell as? SyncModeButtonCell)?.motionElapsed = nil
-                button.needsDisplay = true
+                button.hoverMotion.reset(button)
             }
             return
         }
@@ -672,8 +691,7 @@ struct SyncModeSegmentedControl: NSViewRepresentable {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.elephantoQuickHelpEnabled) private var helpEnabled
     @Environment(\.elephantoKeyboardNavigationActive) private var keyboardNavigationActive
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    var motion = ElephantoMotion()
     let selection: BackupSyncMode?
     let selectionChanged: (BackupSyncMode) -> Void
 
@@ -683,7 +701,7 @@ struct SyncModeSegmentedControl: NSViewRepresentable {
         control.setHelpEnabled(helpEnabled)
         control.setKeyboardNavigationActive(keyboardNavigationActive)
         control.setInputEnabled(enabled)
-        control.setMotionAllowed(enabled && !reduceMotion && scenePhase == .active)
+        control.setMotionAllowed(motion.enabled)
         control.selectionChanged = { mode in if enabled { selectionChanged(mode) } }
         control.setSelection(selection)
         return control
@@ -694,14 +712,16 @@ struct SyncModeSegmentedControl: NSViewRepresentable {
         control.setHelpEnabled(helpEnabled)
         control.setKeyboardNavigationActive(keyboardNavigationActive)
         control.setInputEnabled(enabled)
-        control.setMotionAllowed(enabled && !reduceMotion && scenePhase == .active)
+        control.setMotionAllowed(motion.enabled)
         control.selectionChanged = { mode in if enabled { selectionChanged(mode) } }
         control.setSelection(selection)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: SyncModeSelectorView, context: Context) -> CGSize? {
         let width = max(0, proposal.width ?? SyncModeSelectorView.wideChoiceMinimumWidth)
-        return CGSize(width: width, height: proposal.height ?? SyncModeSelectorView.preferredHeight(for: width))
+        // One native selector adapts in place. Its natural height follows the
+        // actual width instead of replacing the radio buttons during a reflow.
+        return CGSize(width: width, height: SyncModeSelectorView.preferredHeight(for: width))
     }
 
     static func dismantleNSView(_ control: SyncModeSelectorView, coordinator: ()) {
@@ -710,7 +730,45 @@ struct SyncModeSegmentedControl: NSViewRepresentable {
     }
 }
 
+/// Both the header switch and Step 3 must use the current folder and schedule checks.
+/// A stopped saved plan can still be inspected without editing it.
+@MainActor
+struct PlanArchivalRefresh {
+    let controller: BackupController
+
+    var canToggle: Bool {
+        controller.syncMode != .archiveOnly && controller.canEditPlanArchivalRefresh
+            && (controller.isNewElephantoPlan || !controller.selectedScheduleIsStopped)
+    }
+
+    var canExpand: Bool { controller.refreshEnabled && controller.canEditPlanArchivalRefresh }
+
+    var prerequisiteHint: String? {
+        guard !controller.canEditPlanArchivalRefresh else { return nil }
+        return controller.canEditPlanScheduleInfo
+            ? "Complete Schedule Info in step 2 to enable Archival Refresh."
+            : "Choose valid source and destination folders in step 1 to enable Archival Refresh."
+    }
+
+    func selection(expanded: Binding<Bool>) -> Binding<Bool> {
+        let planID = controller.selectedScheduleID
+        let draft = controller.isNewElephantoPlan
+        let request = draft ? controller.newPlanExternalRequest : nil
+        return Binding(get: { controller.refreshEnabled }, set: { enabled in
+            // A delivered action can outlive its draft or the validation that enabled it.
+            guard controller.selectedScheduleID == planID, controller.isNewElephantoPlan == draft,
+                  !draft || controller.newPlanExternalRequest == request,
+                  canToggle, controller.refreshEnabled != enabled else { return }
+            controller.refreshEnabled = enabled
+            expanded.wrappedValue = enabled
+            controller.recordPlanSetupReview(step: 3)
+        })
+    }
+}
+
 extension RemindersContentView {
+    var planArchivalRefresh: PlanArchivalRefresh { PlanArchivalRefresh(controller: controller) }
+
     @ViewBuilder
     func whereAndWhenGroup(collapsible: Bool, includesBackupRetention: Bool = false) -> some View {
         if let saved = controller.backupConfiguration(useSavedSchedule: true) {
@@ -720,14 +778,14 @@ extension RemindersContentView {
                         label: isHistoryScheduleExpanded ? "Minimize Where and When" : "Expand Where and When",
                         value: isHistoryScheduleExpanded ? "Expanded" : "Collapsed",
                         help: "Show or hide the selected Elephanto's saved folders and schedule.",
-                        action: { playControlSound(); isHistoryScheduleExpanded.toggle() }) : nil,
+                        action: { playControlSound(); isHistoryScheduleExpanded.toggle() }, shinyAccessory: true) : nil,
                       headerAccessory: {
                 if collapsible {
                     HStack(spacing: 6) {
                         Text(isHistoryScheduleExpanded ? "Minimize" : "Expand")
                         Image(systemName: isHistoryScheduleExpanded ? "chevron.up" : "chevron.down")
                     }
-                    .modifier(ElephantoUtilityActionAppearance(tint: blue))
+                    .modifier(ElephantoUtilityActionAppearance(tint: blue, shinyHoverMarker: "history-where-when-disclosure-hover"))
                     .allowsHitTesting(false).accessibilityHidden(true)
                     .background(NativeLayoutMarker("history-where-when-disclosure-layout"))
                 }
@@ -796,7 +854,8 @@ extension RemindersContentView {
             }
             Spacer(minLength: 8)
             if isPath {
-                FinderFolderLink(path: value, title: label, tint: roleColor ?? blue, alignment: .trailing) {
+                FinderFolderLink(path: value, title: label, tint: roleColor ?? blue, alignment: .trailing,
+                                 expandsOnPathHover: true) {
                     controller.openReferencedFolder(path: value, role: label)
                 }
             } else {
@@ -941,13 +1000,12 @@ extension RemindersContentView {
     }
 
     private var syncModeControl: some View {
-        ViewThatFits(in: .horizontal) {
-            syncModeSelector.frame(minWidth: SyncModeSelectorView.wideChoiceMinimumWidth, maxWidth: .infinity)
-                .frame(height: SyncModeSelectorView.preferredHeight(for: SyncModeSelectorView.wideChoiceMinimumWidth))
-            syncModeSelector.frame(minWidth: 0, maxWidth: .infinity)
-                .frame(height: SyncModeSelectorView.preferredHeight(for: 0))
-        }
-        .accessibilityValue(controller.presentedSyncMode?.title ?? "Choose a sync mode")
+        // ViewThatFits created two native radio groups; a layout change could
+        // discard the focused AppKit button or expose a measuring duplicate.
+        // Let the native selector respond to width without changing identity.
+        syncModeSelector.frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityValue(controller.presentedSyncMode?.title ?? "Choose a sync mode")
     }
 
     private var syncModeSelector: some View {
@@ -1054,7 +1112,7 @@ extension RemindersContentView {
     var archivalGroup: some View {
         planSettingsGroup(title: "Archival Refresh", symbol: "archivebox.fill", tint: .orange,
             summary: planArchiveSummary, expanded: planSectionDisclosure($planArchivalExpanded, step: 3),
-            disclosureEnabled: controller.refreshEnabled, archive: true,
+            disclosureEnabled: planArchivalRefresh.canExpand, archive: true,
             headingHelp: "Create dated archives on your chosen schedule. Retention controls how many are kept; older archives are removed only after a new archive succeeds.",
             headerAccessory: AnyView(archivalHeaderControls)) { archivalGroupRows }
         .background(NativeLayoutMarker("plan-archival-section"))
@@ -1088,12 +1146,12 @@ extension RemindersContentView {
                         .accessibilityHidden(true).allowsHitTesting(false)
                         .background(NativeLayoutMarker("plan-archival-header-divider"))
                 }
-                booleanToggle(label: "Backup Refresh/Archival", selection: reviewedPlanSetting(Binding(
-                    get: { controller.refreshEnabled },
-                    set: { enabled in
-                        controller.refreshEnabled = enabled
-                        planArchivalExpanded = enabled
-                    }), step: 3))
+                let control = planArchivalRefresh
+                booleanToggle(label: "Backup Refresh/Archival",
+                              selection: control.selection(expanded: $planArchivalExpanded))
+                    .disabled(!control.canToggle)
+                    .saturation(controller.canEditPlanArchivalRefresh ? 1 : 0)
+                    .accessibilityHint(control.prerequisiteHint ?? "")
                     .background(NativeLayoutMarker("plan-archival-header-toggle"))
             }
         }
@@ -1132,7 +1190,7 @@ extension RemindersContentView {
 
     private var scheduleArchivalSettings: some View {
         // Read live bindings when a child disappears; retain only an explicit collapse in this editor context.
-        let currentExpansion = $planArchivalExpanded
+        let currentExpansion = planSectionDisclosure($planArchivalExpanded, step: 3)
         let currentPage = $selection
         let activeController = controller
         let mountedPlanID = controller.selectedScheduleID

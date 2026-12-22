@@ -470,6 +470,23 @@ private struct SidebarRowHover<Content: View>: View {
 
 /// Play one small symbol-specific response when a navigation row is entered or focused.
 /// The button frame stays still so pointer and keyboard hit targets do not move.
+/// Keep the existing arranged outline, but enlarge only the tile being
+/// physically dragged. The 44-point tile stays inside its fixed 50-point row.
+struct SidebarArrangementDragScale: ViewModifier {
+    let arranged: Bool
+    let dragging: Bool
+    private var motion = ElephantoMotion()
+    static func factor(arranged: Bool, dragging: Bool, motionEnabled: Bool) -> CGFloat {
+        guard arranged else { return 1 }
+        return dragging && motionEnabled ? 1.12 : 1.06
+    }
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(Self.factor(arranged: arranged, dragging: dragging, motionEnabled: motion.enabled))
+            .animation(motion.enabled ? .easeOut(duration: 0.12) : nil, value: dragging)
+    }
+}
+
 private struct SidebarAnimatedIcon: View {
     let item: RemindersSidebarItem
     let compact: Bool
@@ -869,8 +886,11 @@ extension RemindersContentView {
                 playControlSound()
                 openSyncHistory()
             }
-            // Reserve the overhang so the entire badge is inside the hit region.
-            .padding(.trailing, 8)
+            // Shift the portrait four points right within its existing footprint.
+            // The badge stays anchored to the same trailing edge and hit region.
+            .padding(.leading, 4)
+            .padding(.trailing, 4)
+            .background(NativeLayoutMarker("profile-portrait-badge-area").allowsHitTesting(false))
             .overlay(alignment: .topTrailing) {
                 let badge = currentSyncHistoryBadge
                 ZStack {
@@ -972,7 +992,8 @@ extension RemindersContentView {
                             .accessibilityHidden(true)
                     }
                 }
-                .scaleEffect(sidebarArrangeItem == item ? 1.06 : 1)
+                .modifier(SidebarArrangementDragScale(arranged: sidebarArrangeItem == item,
+                    dragging: sidebarDragGestureActive && sidebarArrangeItem == item))
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
                 .contentShape(Rectangle())

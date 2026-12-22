@@ -121,7 +121,7 @@ private struct NativeTimeUnitPicker: View {
 
     var body: some View {
         if accentTheme == .blue {
-            AppKitTimeUnitPicker(title: title, labels: labels, selectedIndex: selectedIndex, onSelect: onSelect).elephantoNativeControlGlass()
+            AppKitTimeUnitPicker(title: title, labels: labels, selectedIndex: selectedIndex, onSelect: onSelect).elephantoInputGlass()
         } else {
             KeyboardValuePicker(title, selection: Binding(get: { selectedIndex }, set: onSelect),
                 values: Array(labels.indices), labels: labels, isBordered: false)
@@ -152,7 +152,7 @@ struct KeyboardValuePicker<Value: Hashable>: View {
 
     var body: some View {
         if accentTheme == .blue {
-            NativeKeyboardValuePicker(title, selection: $selection, values: values, labels: labels, isBordered: isBordered).elephantoNativeControlGlass()
+            NativeKeyboardValuePicker(title, selection: $selection, values: values, labels: labels, isBordered: isBordered).elephantoInputGlass()
         } else {
             KeyboardMenu(customLabel: true, popoverWidth: 220, choiceSpacing: 2, fitsContent: true,
                 initialChoiceLabel: selectedChoiceLabel) {
